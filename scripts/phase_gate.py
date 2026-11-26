@@ -306,8 +306,13 @@ def _prior_done(state, phase):
 
 
 def submit(state, phase, artifacts=None, model_class=None, model_name=None, note=None,
-           session=None):
-    """申请放行某阶段（由**上一阶段所在会话**在 checkpoint 前调用）。"""
+           session=None, inventory=None):
+    """申请放行某阶段（由**上一阶段所在会话**在 checkpoint 前调用）。
+
+    inventory：可选，`scripts/input_inventory.py` 的输出路径。登记后 check_verdict
+    才能核对「手里有材料却没消费」（unconsumed_input）与「声明不用却没理由」；
+    不传则该维度只在 warnings 披露，不参与压档。
+    """
     _require_session(state, session)
     entry = _entry(state, phase)
     if entry["status"] not in {"pending", "rejected"}:
@@ -332,6 +337,24 @@ def submit(state, phase, artifacts=None, model_class=None, model_name=None, note
             raise ValueError(f"阶段 {phase} 的交接产物缺 {detail}："
                              "规划阶段的状态流转不能代替评审/用例/对抗 plan 三件产物")
     entry["artifacts"] = artifacts
+    # v1.50 输入盘点：传入则校验结构并登记 gaps；不传只留痕（旧批次零扰动）。
+    # 压档不在这里做——check_verdict 依 unconsumed_input 压上限。
+    if inventory is not None:
+        path = Path(inventory)
+        if not path.is_absolute() or not path.is_file():
+            raise ValueError(f"输入盘点不存在或不是绝对路径：{inventory}")
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        if not isinstance(data, dict) or data.get("schema") != "input-inventory/1":
+            raise ValueError("输入盘点必须是 input-inventory/1 结构（用 scripts/input_inventory.py 生成）")
+        gaps = data.get("gaps")
+        if not isinstance(gaps, list) or any(not isinstance(g, dict) for g in gaps):
+            raise ValueError("输入盘点 gaps 必须为对象数组")
+        entry["inventory"] = {"state": "provided", "path": str(path.resolve()),
+                              "at": _now(), "gaps": gaps,
+                              "summary": data.get("summary") or {}}
+    else:
+        entry["inventory"] = {"state": "not_provided", "path": None, "at": _now(),
+                              "gaps": [], "summary": {}}
     entry["submitted_at"] = _now()
     entry["routing"] = {
         "declared_class": (_text(model_class, "model_class").lower() if model_class else None),
@@ -595,6 +618,16 @@ def _exploration_check(gate):
         return {"state": "provided", "ceiling": ceiling,
                 "traversal_recorded": all(item["traversal_recorded"] for item in checked),
                 "mandatory_attributes": merged_attrs, "gaps": gaps,
+                # 合并后的严格字段：任一份是 1.1 即按 1.1 看待，缺口逐项合并
+                "input_schema_version": "1.1" if any(item.get("input_schema_version") == "1.1"
+                                                     for item in checked) else "1.0",
+                "measurement_gaps": [x for item in checked for x in item.get("measurement_gaps") or []],
+                "keyboard_recorded": all(bool(item.get("keyboard_recorded")) for item in checked),
+                "signal_probe": {"missing": [f"[{i + 1}] {u}" for i, item in enumerate(checked)
+                                             for u in (item.get("signal_probe") or {}).get("missing") or []],
+                                 "page_units": sum((item.get("signal_probe") or {}).get("page_units", 0)
+                                                   for item in checked),
+                                 "merged": True},
                 "message": "多份分域探索清单合并判定：" + "；".join(
                     f"[{i + 1}{':' + labels[i] if labels[i] else ''}]{item['ceiling']}"
                     for i, item in enumerate(checked)),
@@ -656,6 +689,17 @@ def _exploration_check_one(gate):
                   if v not in ("covered", "not_applicable")]
     if unresolved:
         gaps.append("mandatory_attributes 未闭合=" + ",".join(unresolved))
+    # schema 1.1 的三项结构化缺口（v1.50/v1.51 新增）必须进 gaps：否则上游自报
+    # ceiling=通过 时「自相矛盾从严」看不到它们，测量证据/键盘遍历/信号复测三关
+    # 形同虚设。用字段存在性判定，旧版与手写摘要（无这些键）行为不变。
+    if gate.get("measurement_gaps"):
+        gaps.append("缺结构化测量产物=" + ",".join(str(x) for x in gate["measurement_gaps"][:6]))
+    if gate.get("input_schema_version") == "1.1" and gate.get("keyboard_recorded") is False \
+            and (gate.get("mandatory_attributes") or {}).get("accessibility") != "not_applicable":
+        gaps.append("未记录 EXP-KBD- 键盘遍历条目")
+    probe = gate.get("signal_probe") or {}
+    if probe.get("missing"):
+        gaps.append("未做 EXP-SIG- 抽样复测=" + ",".join(str(x) for x in probe["missing"][:4]))
     if ceiling != "通过" and not gaps:
         # 兜底：上游给出了待核实/不通过却没透出可核对缺口时，把原文带出来，不允许空白原因
         gaps.append(str(gate.get("message") or "gate 判定非通过（原因见 gate.message）"))
@@ -666,6 +710,11 @@ def _exploration_check_one(gate):
     return {"state": "provided", "ceiling": ceiling,
             "traversal_recorded": bool(gate.get("traversal_recorded")),
             "mandatory_attributes": gate.get("mandatory_attributes") or {},
+            # 原样带出三项严格字段，供 check_verdict 的告警与报告首屏核对
+            "input_schema_version": gate.get("input_schema_version"),
+            "measurement_gaps": list(gate.get("measurement_gaps") or []),
+            "keyboard_recorded": gate.get("keyboard_recorded"),
+            "signal_probe": gate.get("signal_probe") or {},
             "gaps": gaps,
             "message": gate.get("message"),
             "reasons": [] if ceiling == "通过" else
@@ -1424,6 +1473,17 @@ REASON_POLICY = {
                            "remedy": "声明实际模型类别（--model-class）"},
     "routing_acknowledged": {"mode": "disclose", "needs_human": False,
                              "remedy": None},
+    "inventory_unregistered": {"mode": "disclose", "needs_human": False,
+                               "remedy": "规划阶段补交 submit --inventory <inventory.json>（不传只披露，不压档）"},
+    "exploration_summary_incomplete": {"mode": "disclose", "needs_human": False,
+                                       "label": "探索摘要严格规则未核对",
+                                       "remedy": "用 exploration_state.py summarize 重新生成 gate 摘要"
+                                                 "（新版摘要自带 input_schema_version，1.1 会核对测量证据、"
+                                                 "键盘遍历与 EXP-SIG- 抽样复测）"},
+    "inventory_unconsumed": {"mode": "downgrade", "needs_human": False,
+                             "remedy": "为盘点中 unconsumed_input 的材料登记 consumed_by，或 declined+理由后重交 --inventory"},
+    "inventory_declined_without_reason": {"mode": "downgrade", "needs_human": False,
+                                          "remedy": "在 inputs.json 的 declined 项补 reason 后重跑 input_inventory.py"},
 }
 
 
@@ -1493,8 +1553,22 @@ def check_verdict(state, assumptions=None, regression=None):
                             "missing_views / mandatory_attributes / EXP-TRAV- 未经机械检查，"
                             "已测类结论上限压待核实"))
     elif explor.get("ceiling") != "通过":
+        # 优先用 gate 的 reasons；没有时回落到 message——否则测量证据/键盘遍历的
+        # 具体缺口会被默认文案吞掉，报告只剩「探索清单不达标」。
+        detail = explor.get("reasons")
+        message = str(explor.get("message") or "").strip()
+        if not detail and message:
+            detail = [message]
         reasons.extend(_hit_each(hits, "exploration_not_met",
-                                 explor.get("reasons") or ["探索清单不达标，结论上限压待核实"]))
+                                 detail or ["探索清单不达标，结论上限压待核实"]))
+    elif explor.get("input_schema_version") not in ("1.0", "1.1") \
+            and explor.get("ceiling") == "通过":
+        # 摘要自报「通过」却没有 schema 标记：无从判断测量证据/键盘遍历/信号复测
+        # 三项 1.1 规则是否被应用过（旧版摘要或手写摘要）。不压档（兼容旧批次），
+        # 但必须可见——否则"门禁通过"可以是纯自报的。
+        warnings.append({"code": "exploration_summary_incomplete",
+                         "message": "探索 gate 摘要无 input_schema_version 标记且自报通过："
+                                    "测量证据/键盘遍历/升级信号复测三项 1.1 规则是否应用无从核对，仅披露"})
     # 采集合规（v1.48.4）：收尾未消费采集 = 采集事实未经结构校验，裁决无法按轨迹复核。
     # 不拒绝历史批次（旧状态文件没有该字段），但把缺口写进原因与上限。
     collection = (state["phases"].get("execute") or {}).get("collection")
@@ -1512,6 +1586,24 @@ def check_verdict(state, assumptions=None, regression=None):
                             "裁决复核与「轨迹为准」缺少输入，结论上限压待核实"))
     reasons.extend(_assumption_reasons(assumptions, hits=hits))
     reasons.extend(_regression_reasons(regression, hits=hits))
+    # 输入盘点（v1.50）：材料是否被消费。不传/旧状态只披露（零扰动）；
+    # unconsumed_input 是「有材料却静默不测」的入口，压待核实。
+    inventory = (state["phases"].get("execute") or {}).get("inventory")
+    if inventory is None or inventory.get("state") != "provided":
+        # disclose 走 warnings 而非 reasons：reasons↔limitations 一一对应的既有不变量
+        # 只容纳 block/downgrade 档，披露项不得混进去。
+        warnings.append({"code": "inventory_unregistered",
+                         "message": "规划→执行交接未登记输入盘点（--inventory）：材料是否被消费未经核对，仅披露"})
+    else:
+        for gap in inventory.get("gaps") or []:
+            code = str(gap.get("code") or "")
+            if code == "unconsumed_input":
+                reasons.append(_hit(hits, "inventory_unconsumed",
+                                    gap.get("message") or "输入材料未登记处置"))
+            elif code == "declined_without_reason":
+                reasons.append(_hit(hits, "inventory_declined_without_reason",
+                                    gap.get("message") or "declined 未写理由"))
+            # input_not_retrievable 属 dataMissing 口径，只在盘点和报告中披露
     routing_warnings = _routing_warnings(state)
     warnings.extend(routing_warnings)
     if any(w["code"] == "routing_mismatch" for w in routing_warnings):
@@ -1714,6 +1806,7 @@ def main(argv=None):
     p.add_argument("--model-name", help="实际模型名（留痕用）")
     p.add_argument("--note")
     p.add_argument("--session", help="本会话标识")
+    p.add_argument("--inventory", help="input-inventory/1（输入盘点，可选；不传只留痕）")
 
     p = sub.add_parser("checkpoint", help="阶段收尾：写交接包并要求结束本会话")
     p.add_argument("state")
@@ -1860,7 +1953,7 @@ def main(argv=None):
         state = load(args.state)
         if args.command == "submit":
             submit(state, args.phase, args.artifact, args.model_class, args.model_name,
-                   args.note, args.session)
+                   args.note, args.session, getattr(args, "inventory", None))
         elif args.command == "checkpoint":
             handoff_dir = (Path(args.handoff_dir) if args.handoff_dir
                            else Path(args.state).parent / "handoff")

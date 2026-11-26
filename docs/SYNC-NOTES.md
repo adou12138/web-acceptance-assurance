@@ -1496,3 +1496,48 @@ v1.47.2 复审（两轮）发现其 G1（`context.allowed_origins`）虽未改�
 - **核对表回填（低）**：`consumer-checklist-v149.md` 六行 G1 复核列由「待复核」回填为复核结论 + grep/测试证据锚点（phase-verdict-check/2 三真实副本 / surface_path CSV / runtime 四产物 / handoff 诊断）。
 - **真实副本补测取证（关闭潜在风险）**：3 个真实旧状态副本（liheng-slider-20261124 / checkin-1037672-20261124 / online-signing-1037575-20261120）只读跑 `check_verdict`——均 `phase-verdict-check/2`、不崩、`ceiling=待核实`、B2 靶点 `pending_inputs` 点名采集缺口（`pending_has_collection=true`）；确认 check-verdict 分支纯读不写状态（`phase_gate.py:1904-1914`）。
 - **版本**：plugin.json 1.49.0→1.49.1（发布后缺陷修复 patch；全量 **928 tests OK**，此前报告 893 为 C2 阶段中途统计数，现更正为实测值）。
+
+### v1.50.0 · 覆盖下限与静默漏测整改（2026-11-25 执行闭环）
+
+- **P0 必选属性文档对齐**：agents 门禁硬前置由「安全/兼容/文案三类」改为六类（+界面样式/交互易用性/基础无障碍），与 `exploration_state.MANDATORY_ATTRIBUTES`、同文件 `:217`、`exploration-runtime.md` 四方一致；新增 `tests/test_v150_coverage_fixes.py` 守卫（中文名↔枚举映射比对，缺类即 fail）。此前按入口契约只裁三类，会把另外三类记 `undeclared` 压档，或误以为可不测——而这正是用户投诉最集中的三块。
+- **P1 缺输入转需求质疑**：`oracle-contract.md` 增「缺输入也是需求可疑点」——无设计稿/有接口需求无契约/被测对象是 Agent 却未走专项，须登记 `source=req_issue` ORC 并进评审待确认，不得让能力块静默不启动；agents 跳间约定同步。边界如实写：质疑发起属流程纪律，机械只覆盖登记后的闭环。
+- **P2 独立专项义务**：`adversarial-testing.md` 增「独立专项的义务登记」——声明要做接口专项/figma 45 维/Agent 专项，须在对抗 plan 登记 `risk=high` SURF（声明即重要性断言，不重要的应裁不适用并写理由，不得标 medium 躲义务）。补的正是 `exploration_runner.py` 自认的缺口：接口类条目不在探索清单、门控靠 Agent 的 `blocked_reason` 自觉。
+- **P3 输入盘点**：新增 `scripts/input_inventory.py`——识别 Figma URL/导出物、OpenAPI/Swagger 契约、`.har` 抓包，核对 `consumed_by` / `declined+理由`，并可读 `runtime-capabilities.json` 的 `design_data` 通道区分「有材料但取不到」（dataMissing 披露）与「有材料但没用」（`unconsumed_input`）。`phase_gate submit --inventory` 可选登记；`check-verdict` 对 `unconsumed_input` 压待核实，未传走 warnings 只披露（不破 reasons↔limitations 一一对应不变量）。
+- **P4 测量证据与键盘遍历（schema 1.1）**：`exploration.json` 支持 `schema_version=1.1`；视觉/无障碍 PASS 须挂结构化测量产物（JSON 含 `kind`/`viewport_width_px`/`scroll_width_px`），不足进 `gate.measurement_gaps`；新增 `EXP-KBD-` 键盘遍历条目，缺失 `gate.keyboard_recorded=false` 并压待核实（`accessibility=not_applicable` 可豁免）。`1.0` 清单只披露、不追溯压档。修的是「截图=测过」导致的升级信号自我封闭。
+- **P5 披露项**：`attack_coverage` 在 plan 有风险面但零 `high` 时输出 `high_risk_surface_absent`（仅披露不压档），防整体定级下调绕开高风险义务。
+- **审核修复（提交前同轮）**：① `_is_measurement_artifact` 兼容 `records/results/items/measurements` 包裹结构——`ui_measure.js`/`ui_metrics.py` 输出常为数组或包裹对象，原实现只认顶层字段会把合法证据判为不合格（假压档）；② `EXP-KBD-` 条目豁免结构化测量要求（键盘遍历证据本就是文本/截图，按原逻辑会被误压）；③ `phase_gate` 的 `exploration_not_met` 优先取 gate `message`，否则 `measurement_gaps`/键盘缺口会被默认文案吞掉、报告看不到具体缺哪些条目；④ `input_inventory` 对 >5MB 契约文件改用 64KB 前缀识别，避免大 OpenAPI 被漏判成 other（假阴性）；⑤ `agents` 补「有输入先盘点」接线——脚本此前无主文档调用入口，等于不会被执行；⑥ README 脚本计数 27→28 并补登记新脚本。
+- **已知未落地（如实披露）**：P4 第 3 层「升级信号未命中后的抽样复测」未实现（需新增压档点与 `ceiling_flag` 守卫，并改 `test_every_gating_reason_carries_matching_flag` 不变量），留待下一轮单列——当前 schema 1.1 只保证「升了级要带测量证据」，不保证「该升未升会被抽查」。（**v1.51.0 已补，见下节**）
+- **版本**：plugin.json 1.49.1→1.50.0；本机全量 **948 passed / 2 skipped / 245 subtests**（Python 3.9，`compileall scripts` 通过）。
+
+### v1.51.0 · P4 第 3 层：升级信号抽样复测（EXP-SIG-）
+
+- **问题**：升级 figma 只由「主体走查命中六类信号」触发。走得越粗，信号越不会出现；信号不出现就不升级，不升级就不用细看——自我闭封闭。产物上「检查后确认无需升级」与「压根没检查」完全无法区分，这是 v1.50 唯一未收口的口子。
+- **机制**：`exploration_state` 新增 `_signal_probe`。抽样池为本批次的页面×状态单元（仅含 visual/usability/accessibility 属性的条目，`EXP-SIG-` 自身排除以防自证）。无 figma 回写痕迹时，按 `sha256(站点 + 页面|状态)` 排序取前 `SIGNAL_SAMPLE_SIZE=2` 个作为必测样本——同站点同清单恒定，改清单顺序不换样本，主体不能自选。
+- **覆盖判定**：`EXP-SIG-` 条目状态 PASS/FAIL、`page_url|state` 命中抽样单元、且写了 `falsify_action`（"什么动作会让信号出现"，防纯 PASS 套话）才计覆盖；`observation` 要求写明六类信号逐条结论（人复核，不做字符串匹配以免逼出套话）。
+- **压档与免测**：`gate.signal_probe.missing` 非空且 schema 1.1 时上限压待核实，message 点名抽样单元与抽样依据。免测两条：`reason=deep_upgrade_recorded`（已有 `figma-ui-parity:7.` 回写，细查义务被升级吸收）、`reason=no_page_units`（纯接口批次）。schema 1.0 输出 `enforced=false`，只披露不追溯压档。**（前一条 v1.52.0 已废除，改逐单元覆盖；后一条保留。）**
+- **接线**：`agents` 在「测量证据与键盘遍历」后补「未命中信号也要留复测痕迹」；`exploration-runtime.md` 新增「升级信号抽样复测（EXP-SIG-）」一节；`output-templates.md` 首屏限档项由三项扩到四项（增 `signal_probe.missing`），明确禁止概括成「已确认无需升级」。
+- **测试**：`tests/test_v150_coverage_fixes.py` 增 `SignalProbeTest` 6 例（缺复测压档、补条目闭合、figma 痕迹免测、纯接口免测、1.0 只披露、抽样与顺序无关）。
+- **版本**：plugin.json 1.50.0→1.51.0；本机全量 **963 passed / 2 skipped / 245 subtests**（Python 3.9，`compileall scripts` 通过）。
+
+### v1.51.1 · 以项目目的为准的审核修复（EXP-SIG- 收口）
+
+审核标准：这条门禁是否真的让「该细看的页面被看过」。逐条找绕过路径，五处修复：
+
+- **撤销上一版自己引入的绕过通道（高）**：v1.51.0 把 `EXP-TRAV-`/`EXP-KBD-` 排除出抽样池，理由是「避免重复劳动」。但这给了捷径——控件遍历本来就该每页一条，把页面条目改名成 `EXP-TRAV-` 即可让池为空，直接免测。更关键的是语义不成立：遍历的 observation 是控件清单，不是六类信号结论，替代不了信号复测。现只排除 `EXP-SIG-` 自身（防自证），遍历/键盘条目留在池内。
+- **升级痕迹收紧为前缀（中高）**：原判定用 `in`，任意位置出现 `figma-ui-parity:7.` 就算已升级，顺手在 observation 里抄一句即可免测。现改为 `strip()` 后**以 `source=figma-ui-parity:7` 开头**（回写契约的前缀形态），并排除 `EXP-SIG-` 条目参与该判定。
+- **抽样种子加入版本（中）**：原种子只有站点，同一站点每批次都抽同两页——若那两页恰好最不容易出信号，复测等于长期复读。现种子为「站点 + application_version」：同版本内恒定、可比；版本一变就换样本。
+- **复测条目必须带页面属性（中）**：原覆盖判定只认状态与单元命中，`attributes=["functional"]` 的条目也算覆盖。现要求至少含 visual/usability/accessibility 之一。
+- **摘要缺字段不再静默（中）**：`phase_gate` 收到 `ceiling="通过"` 但摘要里没有 `signal_probe`（旧版或手写摘要）时，原逻辑完全不看这一维。现输出 `exploration_summary_incomplete` 警告（只披露不压档，兼容旧批次），让「门禁通过」不再可能纯靠自报。
+- **诚实性标注**：`gate.signal_probe.coverage_note` 写明「抽样是下限保证，非全站覆盖率」；message 与 `agents`/`exploration-runtime.md` 同步——50 页抽 2 页，不得据此写「全站无信号」。
+- **版本**：plugin.json 1.51.0→1.51.1；本机全量 **964 passed / 2 skipped / 245 subtests**（Python 3.9，`compileall scripts` 通过）。
+
+### v1.52.0 · EXP-SIG- 逐单元化 + 严格缺口接进闸门（目的导向复核第二轮）
+
+- **全局免测废除（高）**：v1.51.x 只要清单里存在任意一条 figma 回写条目，整批抽样复测义务即消失。实测后果：在最容易的一页做一次升级，其余 49 页全部免测——恰好复现「不升级就不用细看」的反向版本。改为**逐单元认定**：某单元的 figma 回写只免该单元，其它抽中单元仍需 EXP-SIG-。`reason` 由 `deep_upgrade_recorded/no_upgrade_trace` 收敛为 `sampled`（整体免测只剩 `no_page_units`）；新增 `deep_covered` / `probed_covered` / `deep_ids` 供核对。
+- **复测条目不得建池（高）**：新实现一度把 EXP-SIG- 条目也纳入抽样池，等于另编两个页面写两条复测就能挤掉真样本。现 EXP-SIG- 只计入所在单元的覆盖、不建池；指向未盘点单元的复测列进 `orphan_probed` 并写进 `coverage_note`。
+- **盘点过薄显形（中）**：`pool_exhausted`（页面×状态单元数 ≤ 抽样量）为真时，抽样即全量，缺口在**盘点**而非抽样——`coverage_note` 与压档 message 直接点名，避免「抽中单元全部复测过」被读成「全站无信号」。
+- **phase_gate 白名单补齐（高，本轮最实质）**：`_exploration_check_one` 原先只核对 `ready_pending`/`missing_views`/`thin_views`/`failed_items`/`traversal_recorded`/`mandatory_attributes`。v1.50 的 `measurement_gaps`、`keyboard_recorded` 与 v1.51 的 `signal_probe.missing` **从未进 gaps**——上游自报 `verdict_ceiling=通过` 时，「自相矛盾从严」那道防线看不见它们，三项 1.1 规则整块静默。现三项并入 gaps 并原样带出；键盘项只在 `input_schema_version=1.1` 且未裁 `accessibility=not_applicable` 时压档，旧批次与手写摘要（无该标记）行为不变。
+- **摘要标记与告警纠偏（中）**：gate 新增 `input_schema_version`（1.0/1.1）；v1.51.1 那条 `exploration_summary_incomplete` 判据是 `"signal_probe" not in explor`，而 `explor` 存的是 `_exploration_check_one` 的返回值、从不带该键——**每批次都会误报**。现按标记缺失 + 自报通过判定，并在 `REASON_POLICY` 注册为 disclose 档（补 remedy，与 `inventory_unregistered` 同构）。
+- **多份分域清单合并（中）**：合并结果聚合 `measurement_gaps`、`keyboard_recorded`（取最严）、`signal_probe.missing`（带 `[n]` 域标）与 `input_schema_version`（任一份为 1.1 即 1.1），防止跨域批次把严格缺口洗成通过。
+- **测试**：`SignalProbeTest` 增逐单元与诚实性 6 例（升级只免本页、深度痕迹须为前缀、ghost 页面不建池、无 falsify_action/纯 functional/BLOCKED 的复测条目不计覆盖）；新增 `ExplorationStrictGapTest` 5 例锁住闸门接线（信号/测量缺口顶不住自报通过、键盘仅 1.1 压档、未标记摘要只披露）；新增 `SignalProbeDocContractTest` 3 例锁文档口径。
+- **版本**：plugin.json 1.51.1→1.52.0；本机全量 **978 passed / 2 skipped / 245 subtests**（Python 3.9，`compileall scripts` 通过）。

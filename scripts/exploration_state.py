@@ -5,7 +5,7 @@ API：summarize(data) 严格校验并返回派生摘要；export_csv(data, outpu
 访问错误抛 OSError。CLI：python exploration_state.py input.json --output new.csv，
 成功向 stdout 输出 JSON 摘要，输入/工具错误向 stderr 输出原因并以 2 退出。
 
-输入根字段仅 schema_version="1.0"、context、items。context 必须含非空字符串
+输入根字段 schema_version("1.0"/"1.1")、context、items，可选 attribute_rulings/view_scope。context 必须含非空字符串
  target_url/application_version/environment。items 可为空；每项必须含 id、非空
  requirement_ids 字符串数组、page_url、role、viewport（如 1440x900 的非空描述）、
  state、action、risk(high/medium/low)、status(NOT_RUN/PASS/FAIL/BLOCKED/SKIPPED)、
@@ -31,7 +31,8 @@ CSV 是派生检查视图，每项可出现在多个视角，整体 planned/coun
 security/data/recovery/compatibility；性能=performance。数组/证据用 JSON 单元格保存。
 CSV 中疑似公式的文本单元格添加前导单引号，防止表格应用执行；JSON 摘要及源
 内容保留原文。输出必须为 .csv，父目录已存在，拒绝覆盖。摘要含 gate：仍有可执行
-未执行项、必查视角无记录或缺控件遍历条目（EXP-TRAV-）时 verdict_ceiling 为待核实，限制报告结论上限；门禁不
+未执行项、必查视角无记录、缺控件遍历条目（EXP-TRAV-）或缺 EXP-SIG- 抽样复测
+（schema 1.1，见 _signal_probe）时 verdict_ceiling 为待核实，限制报告结论上限；门禁不
 替代缺陷与证据判定。摘要只表达已提供的清单进度，不判定业务或总体门禁；正式结论
 仍需断言与证据内容复核。仅有 ID/记录绝不等于业务通过。
 """
@@ -156,6 +157,54 @@ def _evidence(paths, name):
     return result
 
 
+# v1.50 测量证据（schema 1.1）：视觉/无障碍的 PASS 不能只挂截图——截图证明不了
+# 「测过」，也证明不了「没测到信号」。必须至少一份结构化测量产物（ui_measure.js
+# 记录或 ui_metrics.py 判定），这样「没发现信号」才是「仪器跑过且没报到」，
+# 而不是「压根没测」。1.0 清单保持兼容，只披露不压档。
+MEASUREMENT_ATTRS = {"visual", "accessibility"}
+MEASUREMENT_KEYS = ("kind", "viewport_width_px", "scroll_width_px")
+SCHEMA_VERSIONS = ("1.0", "1.1")
+KEYBOARD_PREFIX = "EXP-KBD-"
+# v1.51 升级信号抽样复测（P4 第 3 层）：主体五视角走查命中六类信号（键盘走不通/
+# 对比度不足/焦点不可见/CLS/首响慢/断点溢出）才升级 figma；走查粗糙时"一个都没命中"
+# 与"压根没看"在产物上完全一样——不升级于是永远不需要细看，形成自我封闭。
+# 治法是给"没有升级"这个结论加机械前提：有页面的批次要么留下 figma 7.xx 回写痕迹
+# （已升级=已细查），要么对按站点哈希抽出的页面×状态单元各登记一条 EXP-SIG- 复测
+# 条目。抽样由脚本定，主体不能挑好测的单元。
+SIGNAL_PREFIX = "EXP-SIG-"
+SIGNAL_DEPTH_MARK = "source=figma-ui-parity:7"
+SIGNAL_SAMPLE_SIZE = 2
+PAGE_ATTRS = {"visual", "usability", "accessibility"}
+
+
+def _has_measurement_keys(node):
+    return isinstance(node, dict) and any(key in node for key in MEASUREMENT_KEYS)
+
+
+def _is_measurement_artifact(path):
+    """结构化测量产物判定：兼容单条记录与常见包裹（records/results/items/measurements）。
+
+    只认 JSON 且至少含一个测量字段；截图/文本一律不算——这是本条口径的全部意义。
+    """
+    p = Path(path)
+    if p.suffix.lower() != ".json":
+        return False
+    try:
+        data = json.loads(p.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, UnicodeError):
+        return False
+    if _has_measurement_keys(data):
+        return True
+    if isinstance(data, list):
+        return any(_has_measurement_keys(node) for node in data[:3])
+    if isinstance(data, dict):
+        for key in ("records", "results", "items", "measurements"):
+            seq = data.get(key)
+            if isinstance(seq, list) and any(_has_measurement_keys(node) for node in seq[:3]):
+                return True
+    return False
+
+
 def _acknowledged(row):
     """承认项（next_action + owner 齐备）才算出囗；缺字段的一律仍按待执行计。"""
     value = row.get("acknowledged_unexplored")
@@ -163,7 +212,68 @@ def _acknowledged(row):
             and bool(str(value.get("owner") or "").strip()))
 
 
-def _gate(rows, executed_views, executed_cells=None, rulings=None, view_scope=None):
+def _signal_probe(rows, salt, strict):
+    """升级信号的抽样复测登记：返回必测单元、已覆盖、缺口与诚实性标注。
+
+    抽样池是本批次的页面×状态单元（含界面/易用/无障碍属性的条目）。`EXP-SIG-` 条目
+    **不建池**，只计入它所在单元的复测痕迹——否则另编两个页面写两条 EXP-SIG- 就能
+    挤掉真样本；指向池外单元的复测单列为 orphan_probed。控件遍历与键盘遍历条目**留在池内**
+    ——它们的 observation 是控件清单，不是六类信号结论，替代不了复测；若排除，把页面条目
+    改名成 EXP-TRAV- 就能让池为空，等于开一条免测捷径。
+    抽样按 sha256(站点 + 版本 + 单元) 排序取前 SIGNAL_SAMPLE_SIZE 个：同版本内恒定、
+    主体改不掉；版本一变就换样本，避免每批次都复测同一页。
+    覆盖按**逐单元**认定：该单元有 figma 7.xx 回写条目（observation 以
+    `source=figma-ui-parity:7` 开头）或带 falsify_action 的 EXP-SIG- 条目才算已覆盖。
+    一条回写只免它自己那一页——全局免测会让"在最容易的页做一次升级"洗掉整批义务。
+    """
+    pool, probed, deep_ids = {}, {}, []
+    for row in rows:
+        if not set(row["attributes"]) & PAGE_ATTRS:
+            continue
+        unit, ident = f'{row["page_url"]}|{row["state"]}', str(row["id"])
+        if ident.startswith(SIGNAL_PREFIX):
+            # 复测条目**不建池**：否则另编两个页面写两条 EXP-SIG- 就能挤掉真样本。
+            # 指向池外单元的复测单列为 orphan，让"对着没盘点过的页面交差"可见。
+            if row["status"] in {"PASS", "FAIL"} and str(row.get("falsify_action") or "").strip():
+                probed.setdefault(unit, []).append(ident)
+            continue
+        slot = pool.setdefault(unit, [])
+        if row["status"] in {"PASS", "FAIL"} \
+                and str(row["observation"]).strip().startswith(SIGNAL_DEPTH_MARK):
+            # 回写契约形态的 figma 结论，按**它自己的单元**计入，不作全局免测
+            slot.append(ident)
+            deep_ids.append(ident)
+    page_units = sorted(pool)
+    base = {"enforced": strict, "page_units": len(page_units),
+            "sampled": [], "covered": [], "missing": [], "deep_ids": sorted(deep_ids)}
+    if not page_units:
+        return dict(base, required=False, reason="no_page_units",
+                    orphan_probed=sorted(probed),
+                    detail="清单无界面/易用/无障碍条目，按纯接口批次处理，不要求信号复测")
+    picked = sorted(page_units,
+                    key=lambda unit: hashlib.sha256(f"{salt}\x00{unit}".encode("utf-8")).hexdigest())[:SIGNAL_SAMPLE_SIZE]
+    deep_covered = [unit for unit in picked if pool[unit]]
+    probed_covered = [unit for unit in picked if not pool[unit] and unit in probed]
+    covered = [unit for unit in picked if unit in deep_covered or unit in probed_covered]
+    missing = [unit for unit in picked if unit not in covered]
+    orphan = sorted(unit for unit in probed if unit not in pool)
+    exhausted = len(page_units) <= SIGNAL_SAMPLE_SIZE
+    note = "抽样为下限保证，非全站覆盖率；报告不得据此写「全站无信号」"
+    if exhausted:
+        note += (f"；本批次只登记了 {len(page_units)} 个页面×状态单元，抽样即全量——"
+                 "这说明盘点只有这些单元，若被测站点页面更多，缺口在盘点而非抽样")
+    if orphan:
+        note += "；存在指向未盘点单元的复测条目：" + "、".join(orphan)
+    return dict(base, required=True, reason="sampled", sampled=picked,
+                covered=covered, missing=missing, sample_size=len(picked),
+                deep_covered=deep_covered, probed_covered=probed_covered,
+                pool_exhausted=exhausted, orphan_probed=orphan, coverage_note=note,
+                detail="未命中升级信号的批次须对抽样单元留 EXP-SIG- 复测条目，"
+                       "或由该单元的 figma 7.xx 回写覆盖（逐单元计，一条回写只免它自己那页）")
+
+
+def _gate(rows, executed_views, executed_cells=None, rulings=None, view_scope=None,
+          measurement_gaps=None, strict=False, target_url=None, version=None):
     """按已提供清单计算执行门禁：未消费候选、必查视角覆盖不足、缺控件遍历条目或存在 FAIL 时降低结论上限。
 
     SKIPPED / BLOCKED 属于"已留痕但未执行"，不能使必查视角计为已覆盖；
@@ -180,6 +290,8 @@ def _gate(rows, executed_views, executed_cells=None, rulings=None, view_scope=No
     view_scope = view_scope or {}
     executed_cells = executed_cells or {view: set() for view in VIEWS}
     ready = [row["id"] for row in rows if row["status"] == "NOT_RUN" and not row["side_effect_pending"] and not row["blocked_reason"].strip() and not _acknowledged(row)]
+    # 升级信号抽样复测（v1.51）：行内说明见 _signal_probe；此处只负责把缺口并入
+    # 上限判定与 gate 字段，避免"没升级"被当成"确认无需升级"。
     # 如实登记"看到可疑但还没设计探针"不该被罚：实测中同一份清单只把 3 条观察写成
     # NOT_RUN，结论就从「通过」掉到「待核实」——等于"写下我还没查就自己降级"。
     # 带 next_action + owner 的承认项单列跟踪，不计入 ready_pending；缺字段仍计入。
@@ -213,6 +325,10 @@ def _gate(rows, executed_views, executed_cells=None, rulings=None, view_scope=No
     traversal_items = [row for row in rows if str(row.get("id", "")).startswith("EXP-TRAV-")]
     traversal_pending = sum(1 for row in traversal_items if row["status"] == "NOT_RUN")
     traversal_recorded = bool([row for row in traversal_items if row["status"] != "NOT_RUN"])
+    keyboard_items = [row for row in rows if str(row.get("id", "")).startswith(KEYBOARD_PREFIX)]
+    keyboard_pending = sum(1 for row in keyboard_items if row["status"] == "NOT_RUN")
+    keyboard_recorded = bool([row for row in keyboard_items if row["status"] != "NOT_RUN"])
+    probe = _signal_probe(rows, f"{target_url or ''}\x00{version or ''}", strict)
     failed = [row["id"] for row in rows if row["status"] == "FAIL"]
     # 必选义务（v3 G08）：副作用未决、必选质量属性被阻塞/未执行、必选页面未遍历，
     # 都不能因其余视角已有 PASS 而放行结论上限。非必选项仍只披露不阻断。
@@ -268,6 +384,25 @@ def _gate(rows, executed_views, executed_cells=None, rulings=None, view_scope=No
     elif not traversal_recorded:
         ceiling = "待核实"
         message = "清单中无控件遍历条目（EXP-TRAV- 前缀）：按 exploration-runtime.md 的控件遍历约定补充条目或写明不适用理由；技术结论上限为待核实"
+    elif (strict and not keyboard_recorded
+          and (rulings or {}).get("accessibility", {}).get("state") != "not_applicable"):
+        ceiling = "待核实"
+        message = ("schema 1.1 清单无键盘遍历条目（EXP-KBD- 前缀）：键盘走不通/焦点不可见"
+                   "无法由量化仪器测出，须按 Tab 走一遍主流程并记录焦点顺序；"
+                   "纯接口批次可在 attribute_rulings 裁 accessibility=not_applicable 后省略")
+    elif strict and measurement_gaps:
+        ceiling = "待核实"
+        message = ("视觉/无障碍 PASS 未挂结构化测量产物：" + "、".join(measurement_gaps[:6])
+                   + "（须挂 ui_measure.js 记录或 ui_metrics.py 判定；截图不能证明测过）")
+    elif strict and probe["missing"]:
+        ceiling = "待核实"
+        message = ("未命中升级信号却无抽样复测记录：" + "、".join(probe["missing"])
+                   + f"（从 {probe['page_units']} 个页面×状态单元按站点+版本哈希抽 "
+                   f"{probe['sample_size']} 个，主体不可自选；抽样是下限保证，不是全站覆盖率）；"
+                   "须对抽中单元各留一条 EXP-SIG- 复测条目（PASS/FAIL + falsify_action，"
+                   "observation 写明六类信号逐条结论），或让该单元出现 figma 7.xx 回写条目"
+                   + ("；注意本批次只登记了 " + str(probe["page_units"])
+                      + " 个单元，抽样即全量——先核对盘点是否漏页" if probe["pool_exhausted"] else ""))
     elif failed:
         ceiling = "待核实"
         message = f"存在{len(failed)}项FAIL条目：不得写“通过”，须按缺陷必选性与闭环状态判为“不通过”或“待核实”"
@@ -279,6 +414,9 @@ def _gate(rows, executed_views, executed_cells=None, rulings=None, view_scope=No
         message = "无未消费候选、必查视角均有记录且含控件遍历条目；仍须按缺陷、断言和证据判定，不代表已通过"
     ready_set = set(ready)
     report_gate = {
+        # 下游（phase_gate）据此区分「1.1 严格批次的缺口」与「旧版/手写摘要」——
+        # 没有这个标记，收尾只带 ceiling 时无法判断哪些 1.1 字段本应被核对。
+        "input_schema_version": "1.1" if strict else "1.0",
         "ready_pending": len(ready),
         "ready_pending_ids": ready,
         "ready_high_risk": sum(1 for row in rows if row["id"] in ready_set and row["risk"] == "high"),
@@ -297,6 +435,10 @@ def _gate(rows, executed_views, executed_cells=None, rulings=None, view_scope=No
                           for view, attrs in VIEWS.items()},
         "traversal_pending": traversal_pending,
         "traversal_recorded": traversal_recorded,
+        "keyboard_recorded": keyboard_recorded,
+        "keyboard_pending": keyboard_pending,
+        "measurement_gaps": list(measurement_gaps or []),
+        "signal_probe": probe,
         "mandatory_attributes": mandatory_status,
         "verdict_ceiling": ceiling,
         "message": message,
@@ -349,10 +491,16 @@ def _next_actions(rows, gate, failed):
 
 
 def summarize(data):
-    """校验单份探索输入，返回当前进度、候选 ID、检查视角和带证据指纹的记录。"""
+    """校验单份探索输入，返回当前进度、候选 ID、检查视角和带证据指纹的记录。
+
+    schema_version=1.1 额外要求：视觉/无障碍 PASS 挂结构化测量产物、存在
+    EXP-KBD- 键盘遍历条目（纯接口批次以 accessibility=not_applicable 豁免）；
+    未命中升级信号且无 figma 回写时，须有 EXP-SIG- 复测条目覆盖哈希抽中的页面单元。
+    """
     _object(data, {"schema_version", "context", "items"}, {"attribute_rulings", "view_scope"}, "root")
-    if data["schema_version"] != "1.0":
-        raise ValueError("schema_version: 必须为字符串 1.0")
+    if data["schema_version"] not in SCHEMA_VERSIONS:
+        raise ValueError("schema_version: 必须为字符串 1.0 或 1.1（1.1 启用测量证据与键盘遍历校验）")
+    strict_measurement = data["schema_version"] == "1.1"
     rulings = data.get("attribute_rulings")
     if rulings is not None:
         if not isinstance(rulings, dict):
@@ -392,7 +540,7 @@ def summarize(data):
     origin = _origin(context["target_url"], "context.target_url")
     if not isinstance(data["items"], list):
         raise ValueError("items: 必须为数组")
-    rows, seen = [], set()
+    rows, seen, measurement_gaps = [], set(), []
     for number, item in enumerate(data["items"]):
         name = f"items[{number}]"
         _object(item, ITEM_FIELDS, ITEM_OPTIONAL, name)
@@ -439,10 +587,16 @@ def summarize(data):
             _text(item["blocked_reason"], name + ".blocked_reason")
         row = copy.deepcopy(item)
         row["evidence"] = _evidence(item["evidence_paths"], name + ".evidence_paths")
+        if (strict_measurement and item["status"] == "PASS"
+                and not str(item["id"]).startswith(KEYBOARD_PREFIX)
+                and set(item["attributes"]) & MEASUREMENT_ATTRS
+                and not any(_is_measurement_artifact(entry["path"]) for entry in row["evidence"])):
+            measurement_gaps.append(item["id"])
         rows.append(row)
     rows.sort(key=lambda row: (RISKS[row["risk"]], row["id"]))
     report = {
         "schema_version": "1.0",
+        "input_schema_version": data["schema_version"],
         "context": copy.deepcopy(context),
         "planned": len(rows),
         "counts": {status: sum(row["status"] == status for row in rows) for status in sorted(STATUSES)},
@@ -460,7 +614,9 @@ def summarize(data):
     }
     report["gate"] = _gate(rows, report["executed_views"],
                            {view: set(cells) for view, cells in report["executed_cells"].items()},
-                           data.get("attribute_rulings"), data.get("view_scope"))
+                           data.get("attribute_rulings"), data.get("view_scope"),
+                           measurement_gaps, strict_measurement,
+                           context["target_url"], context["application_version"])
     return report
 
 
