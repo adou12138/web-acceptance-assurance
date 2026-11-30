@@ -143,6 +143,31 @@ class ReferenceLinkTests(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, text, f"浏览器通道文档缺少关键约束：{needle}")
 
+    def test_readme_inventory_matches_disk(self):
+        """README 的文件条目与计数必须与磁盘一致。
+
+        动因：合并 v1.55/v1.56 后磁盘有 34 个脚本、23 份 references 文档，README 仍写
+        「28 项」且 `gate_absent_check.py`/`delivery_ledger_binding.py`/`iteration_delta.py`/
+        `observation_to_lead.py`/`self-check.md` 五项零提及——按 README 找入口的人不会知道
+        门禁缺席检测和双自检清单存在，等于新增能力少一条被用到的通道。
+        """
+        readme = read(ROOT / "README.md")
+        scripts = sorted(p.name for p in (ROOT / "scripts").iterdir() if p.is_file())
+        missing_scripts = [name for name in scripts if name not in readme]
+        self.assertEqual(missing_scripts, [], f"README scripts 清单需登记：{missing_scripts}")
+        self.assertIn(f"**scripts/（{len(scripts)} 项", readme,
+                      f"README scripts 标题计数需等于磁盘文件数（磁盘 {len(scripts)}）")
+        self.assertIn(f"包级 {len(scripts)} 个脚本", readme,
+                      "「发现能力工具箱」条目的脚本数需与磁盘一致")
+        self.assertIn(f"的 {len(scripts)} 个脚本不驱动浏览器", readme,
+                      "「能力边界」条目的脚本数需与磁盘一致")
+        refs = sorted(p.name for p in REFERENCES.iterdir() if p.is_file())
+        missing_refs = [name for name in refs if name not in readme]
+        self.assertEqual(missing_refs, [], f"README references 清单需登记：{missing_refs}")
+        schemas = [p.name for p in (REFERENCES / "schemas").iterdir() if p.is_file()]
+        self.assertIn(f"**references/（{len(refs) + len(schemas)} 项）**", readme,
+                      "README references 计数口径 = 顶层文档 + schemas 文件数")
+
 
 if __name__ == "__main__":
     unittest.main()

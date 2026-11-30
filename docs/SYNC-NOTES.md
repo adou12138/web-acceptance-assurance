@@ -1793,3 +1793,42 @@ v1.54 有界自迭代 loop 的修复批，源自对增量口径的影响范围�
   不宣称原文核对具备强制力（只读起步，warning 不改变退出码）；不宣称已消除容器内
   滚动误报（仅对齐声明）。
 - **版本**：plugin.json 1.56.1 → 1.56.2；tag v1.56.2。
+
+### v1.56.2 后补记（2026-11-30）：合并后「记录 vs 仓库实际」两处不符修复
+
+`feat/v1.56-substance` 已 FF 合入 main 并推送（`d843282..1066a08`）后，按同一准绳复查记录与实际，
+发现两处只写在文档里、仓库里没有的东西。不改任何脚本逻辑与门禁判定。
+
+- **补打缺失的 tag**：本节上方 v1.56.2 节与提交 `1066a08` 的 message 均写「tag v1.56.2」，
+  但 `git ls-remote --tags` 当时最新只到 `v1.56.1`——tag 从未创建。现按既有惯例补**轻量 tag**
+  `v1.56.2` → `1066a08`（已验证该提交的 `plugin.json` 即 `1.56.2`），推送后远端 tag 41 个、
+  与本地集合零差异。同类问题此前已在 v1.54.0 出现过一次。
+- **README 条目与计数补齐**：合并带来 5 个新交付物，SYNC-NOTES 已登记，README 文件导航漏登记
+  ——`scripts/gate_absent_check.py`（R9 门禁缺席检测）、`scripts/delivery_ledger_binding.py`
+  （S10 交付-台账绑定）、`scripts/iteration_delta.py`（S2 迭代增量与水位线）、
+  `scripts/observation_to_lead.py`（专项观察→OBS-ACT-）、`references/self-check.md`（R11 双自检）。
+  实测磁盘：`scripts/` 34 个文件（32 `.py` + 2 `.js`）而 README 标题写「28 项」、同一行只列举 30 个；
+  `references/` 顶层 23 份文档 + 5 个 schema = 28 项而标题写「27 项」；「包级 28 个脚本」
+  「`scripts/` 的 28 个脚本不驱动浏览器」两处同步为 34；`tests/` 计数 881 → 1138（`--collect-only` 实测）。
+  漏登记的实际代价：按 README 找入口的读者不知道门禁缺席检测与双自检清单存在，等于 v1.55 新增能力
+  少一条被用到的通道。
+- **守卫测试**：`tests/test_reference_links.py` 新增 `test_readme_inventory_matches_disk`，
+  逐名校验 README 是否登记磁盘上的每个脚本与每份顶层 references，并锁定三处计数表述。
+  **反向验证过有效性**：把 `git show HEAD:README.md`（修改前版本）喂进同一判据，恰好报出
+  4 个漏登记脚本 + 1 个漏登记 reference + 计数不命中，不是空转断言。既有
+  `test_every_reference_has_a_backlink` 抓不到这类漂移——它只要求文档在语料里被**任意一处**提到，
+  而 `self-check.md` 已被 agents 回链，故 README 漏登记时仍通过。
+- **首败留痕（未复现，不改判为已修）**：本轮全量共跑 3 次——
+  63.75s 绿（1136 passed / 2 skipped）、69.71s **1 failed**
+  （`tests/test_execution_ledger.py::ExecutionLedgerTests::test_documented_cli_lifecycle`，
+  1135 passed）、57.44s 绿（1136 passed）。复现尝试：该文件单跑 6 轮均 52 passed、
+  该用例定点重跑 20 次均通过，合计 26 次全绿；因首败那轮只截了汇总行，**没有留下 traceback**。
+  已排除两类解释：本环境 pytest 8.4.2 只装 `pytest-subtests`（无 `pytest-randomly`/`-xdist`），
+  且包内无 `pytest.ini`，执行顺序确定；`setUp` 用 `tempfile.TemporaryDirectory()` + `addCleanup`
+  隔离，磁盘无残留 `cli-round`。该用例要起 5 次子进程解释器，暂按环境瞬时失败登记。
+  **下次复现时用 `-q --tb=short -rf` 取断言行再定性**，不在定性前放宽或删该用例。
+- **回退**：`git revert` 本提交；tag 不随 revert 消失，需另用 `git tag -d v1.56.2` 与
+  `git push origin :refs/tags/v1.56.2`。
+- **本版不宣称的能力**：不升 plugin.json 版本号（纯文档与守卫测试，判据未动），本节是 v1.56.2
+  的后补记而非新版本；不宣称 v1.55/v1.56 的检出效果已验证——E1 首轮 20 run 全部环境阻塞、
+  E2 两臂均无有效执行数据，README 有效性状态页仍按原样披露。
