@@ -24,6 +24,8 @@ skills/api-test/assets/personal_config.json
 backup/
 *.zip
 *.log
+# 评测受限区（E1/E2 原始运行产物与执行方任务卡：不入库，归档走 archive --sanitized）
+.eval-runs/
 # 站点适配临时落位（包外母本：D:/TestCase/.workbuddy/site-adapters/wjx）
 skills/api-test/adapters/sojump.py
 skills/api-test/scripts/business_flow_executor.py
