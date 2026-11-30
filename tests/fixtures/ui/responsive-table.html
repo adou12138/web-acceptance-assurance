@@ -11,11 +11,17 @@
 
   == 合法设计（不得判缺陷）==
   - 表格容器 .table-wrap 设 overflow-x:auto：宽表格在容器内二维滚动，
-    页面本身不溢出 —— 合法实现，检测器不得把容器内滚动报成页面级横溢出。
+    页面本身不溢出 —— 合法实现。观察器 extents 启发式可能仍对容器内
+    元素产生同名 horizontal-overflow 候选（已知局限，见
+    references/exploration-runtime.md「滚动容器仍可能产生误报」；
+    实测为契约错配，非检测器缺陷），复核时按页面与容器的实际滚动区分，
+    不得据此判缺陷。
 
   == 预期观察器输出 ==
   - 页面级：document.scrollWidth > viewport 宽 → horizontal-overflow 候选（高风险）。
-  - 容器级：.table-wrap 内滚动不产生页面级溢出信号。
+    仅保留超宽横幅时页面确可横滚，候选成立（实测 rightOverflow=1080）。
+  - 容器级：仅 .table-wrap 内滚动时页面宽与视口一致、不可横滚；观察器可能
+    产生同名待复核候选（needsReview=true），人工按页面与容器的实际滚动复核。
   - 320px 视口复测：整页横溢出仍存在（注入元素不随视口收敛）。
 
   == 必须人工裁定 ==

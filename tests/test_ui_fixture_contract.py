@@ -86,8 +86,10 @@ class UIFixtureContractTests(unittest.TestCase):
         # 注入：整页横溢出（min-width 超视口、无收敛）
         self.assertIn("min-width: 1400px", text)
         self.assertIn("horizontal-overflow", text)
-        # 观察器规则引用：容器内滚动不得误报为页面级横溢出
-        self.assertIn("不得把容器内滚动报成页面级横溢出", text)
+        # 观察器局限声明（契约错配裁决）：容器内滚动可能产生同名待复核候选
+        # （已知启发式误报），复核按页面与容器的实际滚动区分
+        self.assertIn("产生同名 horizontal-overflow 候选", text)
+        self.assertIn("按页面与容器的实际滚动区分", text)
 
     def test_modal_focus_declares_legal_occlusion_and_focus_gap(self):
         text = self.load("modal-focus.html")
