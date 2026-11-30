@@ -11,12 +11,12 @@
 - **与 E1 的关系**：独立一组，**不占 20 run**，不进检出主指标分母；两组成果分别写入 README 有效性状态页，不合并分母、不互相外推。
 - `comparable=false`（样本/环境/预算不一致）时不强行对比，只并排呈现计数。
 
-## 2. 五指标口径与数据源（全部来自本版已有产物，不新造采集）
+## 2. 指标口径与数据源（原五指标，其一已降级；全部来自本版已有产物，不新造采集）
 
 | 指标 | 口径 | 数据源 |
 |---|---|---|
 | `ready_consumed_ratio` | 100 turns 内消费的 ready 项 / 开工时 ready 总数 | `exploration_state.summarize()["ready"]`（行号随版本变化，以函数返回为准，当前约 `exploration_state.py:603`）+ 执行台账 |
-| `agent_steps_per_batch` | 推进一批所需 Agent 步数，基线 vs 改造后 | **未运行**：执行台账没有步数事件，不得写 0 冒充已测 |
+| `agent_steps_per_batch` | **不适用（2026-11-30 降级，不计入指标集）**：执行台账没有步数事件且无可靠采集方案——补埋点等于让 Agent 自报步数、可被操纵，与「机制可测才设指标」冲突；本行保留只为说明为何不测，**不得写 0 冒充已测** | — |
 | `blocked_by_capability_rate` | 因通道缺失记 BLOCKED 的项占比及 `recovery` 完整率 | `runtime-capabilities.json` + 探索清单 |
 | `auto_approval_ratio` | 走 `readonly_lead` 自动续批的判定次数 / 自动续批判定总次数 | `budget-consumption.json` 的 `auto_judgements` 事件（每次判定都记，含 `auto=false` 与 reasons）+ `auto_approval`（经 `amendment_class.classify()` + `is_blocking()` 双层凭据校验）；分母必须有独立判定记录，不能只靠 `auto_approval` 分子；编排期判定（`plan-*`）只保留最近一次，反复重排不虚增分母 |
 | `budget_stop_compliance` | 停机记录含「已消耗量 + 剩余义务 + 影响」三要素的批次占比 | `batch-plan.stop_conditions`（三条收敛：`queue_empty` / `increment_zero` / `budget_exhausted`；一条安全联锁：`side_effect_pending`）+ `loop-log.jsonl` 的 `stop` 记录 |
@@ -45,4 +45,4 @@
 5. 预算记录完整（三口径无「未申报」缺口，或缺口已单列披露），且 loop 每轮已把消耗写回账本（`recorded_through_seq` 前进；停机判定基于写回前累计，耗尽至多滞后一轮）；
 6. 每轮 `new_case_ids` / `new_surf_ids` / `method_counts` / `new_fail_count` 有披露——只有执行数、没有新增格与新增 FAIL，不能回答「覆盖是否扩大、发现了什么」。
 
-检出对照不在本判据内：若要做「有界循环 vs 人工轮次」的检出比较，另立 M2 矩阵并单独授权预算；在此之前任何文档不得写「提升检出」。
+检出对照不在本判据内：若要做「有界循环 vs 人工轮次」的检出比较，另立 M2 矩阵（`docs/evals-baseline/m2-protocol.md`）并单独授权预算；在此之前任何文档不得写「提升检出」。
