@@ -92,6 +92,13 @@ def convert(collect, action_id, tc_ref, page_url, evidence, report_class):
         blind_spot.append("观察钩子未安装：初始加载期异常未采集")
     if collect.get("collectError"):
         blind_spot.append(f"采集异常：{str(collect.get('collectError'))[:160]}")
+    # 窗口归属披露（受控试点 2026-11-30 实测缺口）：旧产物只有累计 findings 时，
+    # 命中的判定可能是历史窗口/动作前事件——转换仍保留事实与线索，但必须在记录
+    # 里披露「窗口归属待核对」，不得静默当作本窗口新增。有 windowFindings 或本就
+    # 无 finding 可归属时不需要此披露。
+    if collect.get("windowFindings") is None and findings:
+        blind_spot.append("旧产物无 windowFindings：窗口归属待核对"
+                          "（已回退累计 findings，复核须人工核对 cursor 与事件时间）")
 
     leads, candidates = [], []
     real_failure = report_class == "real-failure"

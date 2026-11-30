@@ -54,6 +54,26 @@ class ConversionTests(unittest.TestCase):
         self.assertEqual(len(candidates), 1)
         self.assertIn("旧版产物错误", record["lead"]["suspicion"])
 
+    def test_legacy_input_discloses_window_attribution(self):
+        """受控试点实测缺口回归（2026-11-30）：旧产物只有累计 findings 时，记录必须在
+        blind_spot 披露「窗口归属待核对」，不得静默当作本窗口新增。"""
+        finding = {"dimension": "7.35", "property": "js-error", "symptom": "归属不明错误",
+                   "status": "confirmed"}
+        # 旧输入：无 windowFindings 字段 + 有 finding → 必须披露
+        record, _ = otl.convert(collect_doc([finding]), "ACT-L1", "TC-L",
+                                "https://t.example/f", "e.png", "real-failure")
+        self.assertTrue(any("窗口归属待核对" in s for s in record.get("blind_spot", [])))
+        # 新输入：windowFindings 存在（哪怕为空）→ 不需要该披露
+        doc = collect_doc([finding])
+        doc["windowFindings"] = [finding]
+        record2, _ = otl.convert(doc, "ACT-L2", "TC-L",
+                                 "https://t.example/f", "e.png", "real-failure")
+        self.assertFalse(any("窗口归属待核对" in s for s in record2.get("blind_spot", [])))
+        # 旧输入但本就无 finding 可归属 → 无归属问题，不披露
+        record3, _ = otl.convert(collect_doc([]), "ACT-L3", "TC-L",
+                                 "https://t.example/f", "e.png", "background-noise")
+        self.assertFalse(any("窗口归属待核对" in s for s in record3.get("blind_spot", [])))
+
     def test_real_failure_converts_to_lead_and_pending_candidate(self):
         finding = {"dimension": "7.35", "property": "runtime-js-error",
                    "symptom": "未捕获 TypeError", "status": "confirmed",
