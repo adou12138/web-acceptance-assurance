@@ -148,6 +148,76 @@ check('resolveUrl 拒绝 javascript:', resolveUrl('javascript:void(0)', BASE) ==
            f('7.36', 'js-error', { kind: 'js-error', text: 'E' })));
 }
 
-console.log('----');
-console.log('pass=' + pass + ' fail=' + fail);
-process.exit(fail ? 1 : 0);
+/* ---- 动作窗口：collectRuntime 透传 + runtimeWindowSummary 计数口径 ----
+ * 首败（92adbbd，实跑见 .eval-runs/window-fix-92adbbd/firstfail/）：collectRuntime
+ * 漏传采集器 windowFindings 列表，runtimeWindow.windowFindings 恒 0——窗口内
+ * 1 条标记错误被记成空窗，且与采集不可用不可区分。 */
+{
+  const { collectRuntime, runtimeWindowSummary } = driver;
+  const fakePage = (evaluateImpl) => ({ evaluate: evaluateImpl });
+
+  (async () => {
+    // 有效采集：windowFindings 列表原样透传
+    const withWin = await collectRuntime(fakePage(() => JSON.stringify({
+      findings: [{ dimension: '7.35' }],
+      windowFindings: [{ dimension: '7.35', raw: { text: 'liheng-window-audit-marked-error-001' } }],
+      hooksInstalled: true, interactionsObserved: 1,
+      sinceLastRead: { errors: 1, requests: 1 },
+      cursor: { errors: 1, requests: 1 },
+      newEvents: { errors: [{ kind: 'js-error' }], requests: [] },
+    })));
+    check('collectRuntime 透传 windowFindings 列表',
+      Array.isArray(withWin.windowFindings) && withWin.windowFindings.length === 1,
+      JSON.stringify(withWin.windowFindings));
+    check('runtimeWindowSummary 有效窗口计数=实际列表长度',
+      runtimeWindowSummary(withWin).windowFindings === 1
+        && runtimeWindowSummary(withWin).newEvents.errors === 1
+        && runtimeWindowSummary(withWin).newEvents.requests === 0,
+      JSON.stringify(runtimeWindowSummary(withWin)));
+
+    // 有效空窗：列表为空 → 0（不是 null）
+    const emptyWin = await collectRuntime(fakePage(() => JSON.stringify({
+      findings: [], windowFindings: [], hooksInstalled: true, interactionsObserved: 1,
+      cursor: { errors: 0, requests: 2 }, newEvents: { errors: [], requests: [] },
+    })));
+    check('有效空窗 windowFindings=0',
+      runtimeWindowSummary(emptyWin).windowFindings === 0,
+      JSON.stringify(runtimeWindowSummary(emptyWin)));
+
+    // 钩子未装：采集器不带 windowFindings 字段 → null（不可用，不与空窗混淆）
+    const noHook = await collectRuntime(fakePage(() => JSON.stringify({
+      findings: [], hooksInstalled: false, interactionsObserved: 0,
+    })));
+    check('钩子未装（缺字段）windowFindings=null',
+      noHook.windowFindings === null && runtimeWindowSummary(noHook).windowFindings === null,
+      JSON.stringify(runtimeWindowSummary(noHook)));
+
+    // 采集器自身错误状态透传：不得把报错的空结果伪装成有效采集
+    const collectorErr = await collectRuntime(fakePage(() => JSON.stringify({
+      findings: [], hooksInstalled: true, interactionsObserved: 0, collectError: 'install-phase-failed',
+    })));
+    check('采集器 collectError 透传（runtimeValid 判无效）',
+      collectorErr.collectError === 'install-phase-failed' && !driver_stepValid(collectorErr),
+      JSON.stringify(collectorErr));
+
+    // evaluate 抛错：windowFindings=null + collectError 留因（catch 分支）
+    const threw = await collectRuntime(fakePage(() => { throw new Error('context destroyed'); }));
+    check('evaluate 抛错 → windowFindings=null 且 collectError 留因',
+      threw.windowFindings === null && threw.collectError.indexOf('context destroyed') !== -1
+        && threw.findings.length === 0,
+      JSON.stringify(threw));
+
+    // noop（未导航）：无字段 → null
+    check('noop 落地（无字段）windowFindings=null',
+      runtimeWindowSummary({ hooksInstalled: false, collectError: 'noop-未导航' }).windowFindings === null);
+  })().then(() => {
+    console.log('----');
+    console.log('pass=' + pass + ' fail=' + fail);
+    process.exit(fail ? 1 : 0);
+  }, (e) => { console.log('[FAIL] collectRuntime 异步用例异常: ' + e); process.exit(1); });
+}
+
+function driver_stepValid(rt) {
+  // 与 run_journeys.cjs runtimeValid 同口径：钩子装上、无采集错误、观测到交互
+  return !!(rt && rt.hooksInstalled && !rt.collectError && rt.interactionsObserved > 0);
+}

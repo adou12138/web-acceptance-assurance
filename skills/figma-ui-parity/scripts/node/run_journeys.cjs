@@ -248,15 +248,37 @@ async function collectRuntime(page) {
       sinceLastRead: (parsed && parsed.sinceLastRead) || null,
       cursor: (parsed && parsed.cursor) || null,
       newEvents: (parsed && parsed.newEvents) || null,
-      collectError: null,
+      // 窗口计数修复（首败见 .eval-runs/window-fix-92adbbd/firstfail/）：此前本函数
+      // 漏传采集器的 windowFindings 列表，步骤输出读 landed.windowFindings 恒为
+      // undefined → runtimeWindow.windowFindings 恒 0——「窗口内有 1 条标记错误」
+      // 被记成空窗，且与「采集不可用」不可区分。现在按采集器实际列表透传：
+      // 有效采集时为数组（空窗=[]），未装钩/缺字段时为 null（不可用）。
+      windowFindings: (parsed && Array.isArray(parsed.windowFindings)) ? parsed.windowFindings : null,
+      // 采集器自带的 collectError（安装/采集阶段异常）原样透传：覆盖前的 null 会把
+      // 「采集器报错但返回了空结果」伪装成有效采集，runtimeValid 据 collectError 判 pending。
+      collectError: (parsed && parsed.collectError) || null,
     };
   } catch (e) {
     return {
       findings: [], hooksInstalled: false, interactionsObserved: 0,
       sinceLastRead: null, cursor: null, newEvents: null,
+      windowFindings: null,
       collectError: String((e && e.message) || e).slice(0, 200),
     };
   }
+}
+
+/** 动作窗口摘要（纯函数）：windowFindings 以**实际列表长度**为准——
+ *  有效采集且列表为空输出 0；缺字段/未装钩/采集失败/未导航（noop）时输出 null，
+ *  明确不可用，不与有效空窗混淆。 */
+function runtimeWindowSummary(landed) {
+  return {
+    cursor: landed.cursor, sinceLastRead: landed.sinceLastRead,
+    newEvents: landed.newEvents
+      ? { errors: landed.newEvents.errors.length, requests: landed.newEvents.requests.length }
+      : null,
+    windowFindings: Array.isArray(landed.windowFindings) ? landed.windowFindings.length : null,
+  };
 }
 
 /* 该轮运行期观测是否有效：钩子没装上 / 一次交互都没观测到 / 采集抛错，
@@ -584,7 +606,7 @@ async function main() {
         if (step.clicked && !step.noop) visits += 1;
         // 落地页的运行期观测（7.35–7.38 归其自身维度）
         const landed = step.noop
-          ? { findings: [], hooksInstalled: false, interactionsObserved: 0, collectError: 'noop-未导航' }
+          ? { findings: [], hooksInstalled: false, interactionsObserved: 0, windowFindings: null, collectError: 'noop-未导航' }
           : await collectRuntime(page);
         const landedRuntime = landed.findings;
         const landedValid = runtimeValid(landed);
@@ -602,13 +624,7 @@ async function main() {
           runtimeCollectError: landed.collectError,
           // M4 验收修订：动作窗口游标与增量落产物——消费方据 cursor/sinceLastRead
           // 核对每条事件的窗口归属，按 windowFindings 入账时不重复、不混入历史窗口。
-          runtimeWindow: {
-            cursor: landed.cursor, sinceLastRead: landed.sinceLastRead,
-            newEvents: landed.newEvents
-              ? { errors: landed.newEvents.errors.length, requests: landed.newEvents.requests.length }
-              : null,
-            windowFindings: (landed.windowFindings || []).length,
-          },
+          runtimeWindow: runtimeWindowSummary(landed),
         });
         stepFindings.forEach(f => allFindings.push(f));
         landedRuntime.forEach(f => allFindings.push(f));
@@ -688,4 +704,4 @@ if (require.main === module) {
   main().catch(e => { console.error('FATAL', String(e)); process.exit(1); });
 }
 
-module.exports = { parseUrl, resolveUrl, isCandidateLink, planVisits, stepFinding, looksLikeLogin, dedupeKey };
+module.exports = { parseUrl, resolveUrl, isCandidateLink, planVisits, stepFinding, looksLikeLogin, dedupeKey, collectRuntime, runtimeWindowSummary };

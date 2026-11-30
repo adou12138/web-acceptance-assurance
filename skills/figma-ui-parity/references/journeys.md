@@ -23,6 +23,13 @@ node scripts/node/run_journeys.cjs --url "https://起始页" --out ./parity-test
 - `journeys.json`：旅程、步骤、状态与汇总；
 - `journey_findings.json`：findings 平面清单，`normalize_evidence.py` 可直接消费。同一缺陷经不同路径到达按「维度 + 属性 + 页面」去重，出现次数记在 `occurrences` 上（`summary.findingsRaw` 保留去重前总数）。
 
+每个步骤带 `runtimeWindow`（动作窗口游标，供消费方核对窗口归属、防跨步骤重复入账）：
+
+- `cursor` / `sinceLastRead`：采集器增量游标；`newEvents` 为本窗口新增事件**按类别计数**（`errors` / `requests`）；
+- `windowFindings`：**本窗口新增判定条数**，以采集器实际透传的列表长度为准——有效采集且列表为空输出 `0`（有效空窗）；
+- 未装钩、缺字段、采集失败（`runtimeCollectError` 非空，含采集器自身透传的错误）或未导航（noop）时输出 `null`：明确不可用，**不得与有效空窗 0 混淆**，相关维度按 notRun/pending 处理；
+- `runtimeFindings` 保留**累计**判定视图，兼容既有消费方；入账与线索转换以 `newEvents` / `windowFindings` 为准。
+
 ## 二、候选链接的 sound 边界
 
 只走**真实存在**的链接，不猜业务路径。以下一律跳过并可在排查时留痕：
