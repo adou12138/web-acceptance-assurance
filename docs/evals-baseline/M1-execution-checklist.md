@@ -57,7 +57,41 @@
 
 受限区路径占位：`<受限区>/runs/<fixture>/<arm>/<repeat>/`（实跑前由评测者在本机建立并填实）。
 
-## 5. 可执行命令（参数按 `blind_eval.py` 1283–1327 行核对）
+## 5. 正式复跑前逐夹具就绪实测（评测方硬前置）
+
+> 依据修改方案（`docs/web-qa-workflow-improvement-plan.md` B 项）补充。首轮 20 run 全 BLOCKED 的根因是被测入口从未部署（见 `M1-result.md`「复跑条件」）。本节只补操作流程，**不改冻结矩阵、协议与答案键**——`blind_eval.py` 的 `protocol_hash()` 对 `detection-protocol.md` 全文取哈希，协议文件不动，夹具/重复数/阈值/预算照旧。
+
+### 5.1 准备范围
+
+- **E1**：按 `M1-result.md` 复跑条件 1，按 5 个夹具的 `spec.json` 实现并部署本地受控入口（含埋入缺陷形态）；执行方获得 URL 与测试数据，不知埋点位置（盲测保持）。
+- **E2**：已部署受控样本（复跑条件同 `autonomy-result.md`）；原教学样本首轮记录保留，重跑时登记实际对应的部署版本与条件，**同一样本交给两臂**。
+- 评测方同时核对两臂所需环境（浏览器通道、端口、账号）可等价使用——配对差值建立在"同条件换做法"上。
+
+### 5.2 逐入口实测登记（不是可达性检查）
+
+评测方从**两臂实际会使用的环境和通道**逐入口检查，每个夹具/样本登记以下字段。E1 按矩阵逐夹具登记，E2 单独留档：
+
+| 登记项 | 说明 |
+|---|---|
+| 夹具/样本 ID + 版本 | 与 `spec.json` / 部署记录对应 |
+| 入口 URL | 实测可用的完整 URL |
+| 角色 | 两臂各自使用的账号/角色 |
+| 数据初态 | 部署完成后的数据状态 |
+| 预期正常结果 | 一条能证明"页面真的在跑"的正常路径结果 |
+| 真实读回 | 从入口**实际读回数据**（读到的内容，非状态码） |
+| 重置结果 | 重置操作后初态恢复的实测证据 |
+| 证据路径 | 存评测方受限区，预检产物独立归档 |
+
+**首页能打开或 HTTP 200 只能说明可达性**，不构成就绪。任一登记失败——缺入口、页面身份错配、缺角色、数据无法读回、无法重置——对应评测**保持待运行**，并在本清单登记恢复条件；待后续部署/数据恢复后另启新轮，首轮 BLOCKED 记录与预检记录保留。
+
+### 5.3 就绪后进入执行
+
+1. 五个夹具全部就绪才重新派发 E1 正式矩阵；E2 依据自己的样本单独判断就绪，不与 E1 捆绑排期。
+2. 就绪且已复位后，用既有 `prepare` + `verify` 生成并核对**新的**运行目录（不覆盖首轮 BLOCKED 产物，第 4 节隔离规则照旧）。
+3. 按第 3 节分臂与交错、第 6 节命令、预算与计分流程执行；执行方只接收允许的题面、入口 URL、角色与数据使用说明。
+4. 预检轨迹与答案留在评测方受限区；正式运行与首轮记录分别保存；公开归档沿用 `archive --sanitized`。
+
+## 6. 可执行命令（参数按 `blind_eval.py` 1283–1327 行核对）
 
 ```bash
 # 1) 逐 run prepare + verify（执行方只见题面）
@@ -90,7 +124,7 @@ python scripts/blind_eval.py archive --matrix docs/evals-baseline/run-matrix.jso
   --results <受限区>/runs --out docs/evals-baseline/runs/M1-2026-11-20 --sanitized
 ```
 
-## 6. 必披露项（法定 5 项，按 `run-matrix.json required_disclosure`）
+## 7. 必披露项（法定 5 项，按 `run-matrix.json required_disclosure`）
 
 1. 两臂 run 数；
 2. 夹具/协议哈希是否一致；
@@ -100,7 +134,7 @@ python scripts/blind_eval.py archive --matrix docs/evals-baseline/run-matrix.jso
 
 主指标（配对 blocker/major 检出差值 B−A）、误报差值、成本差值**另列**，不混入必披露法定项，也不称"六项"。
 
-## 7. 去敏验收判据与解读纪律
+## 8. 去敏验收判据与解读纪律
 
 - 归档验收：`index.json` 的 `sanitized=true` + `contains_answer_ids=false` + `isolation_issues=0`（`contains_answer_key` 在 `blind_eval.py:1265` 硬编码 False，不作鉴别判据）。
 - 禁止：单 run 升格"全面有效"；样本 <10 报百分比；`comparable=false` 强行对比；只报检出不报误报；夹具结果外推全类型缺陷。
