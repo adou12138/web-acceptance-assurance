@@ -116,13 +116,13 @@ def verify_quotes(data, material_text, material_version=None):
             if not quote.strip():
                 continue  # 空引文由既有结构校验报错，此处跳过
             needle = re.sub(r"\s+", "", quote)
-            line_no = None
-            if needle and needle in haystack:
-                start = haystack.index(needle)
-                line_no = next((ln for ln, s, e in line_intervals if s <= start < e), None)
+            # 单次定位：idx>=0 即命中，行号回查复用同一 idx（避免重复全量扫描）
+            idx = haystack.find(needle) if needle else -1
+            line_no = (next((ln for ln, s, e in line_intervals if s <= idx < e), None)
+                       if idx >= 0 else None)
             result = {
                 "acceptance_id": aid, "ref_index": j, "source": source,
-                "status": "found" if needle in haystack else "missing",
+                "status": "found" if idx >= 0 else "missing",
                 "line": line_no,
             }
             if material_version:

@@ -704,4 +704,4 @@ if (require.main === module) {
   main().catch(e => { console.error('FATAL', String(e)); process.exit(1); });
 }
 
-module.exports = { parseUrl, resolveUrl, isCandidateLink, planVisits, stepFinding, looksLikeLogin, dedupeKey, collectRuntime, runtimeWindowSummary };
+module.exports = { parseUrl, resolveUrl, isCandidateLink, planVisits, stepFinding, looksLikeLogin, dedupeKey, collectRuntime, runtimeWindowSummary, runtimeValid };

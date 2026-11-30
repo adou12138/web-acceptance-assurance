@@ -153,7 +153,7 @@ check('resolveUrl 拒绝 javascript:', resolveUrl('javascript:void(0)', BASE) ==
  * 漏传采集器 windowFindings 列表，runtimeWindow.windowFindings 恒 0——窗口内
  * 1 条标记错误被记成空窗，且与采集不可用不可区分。 */
 {
-  const { collectRuntime, runtimeWindowSummary } = driver;
+  const { collectRuntime, runtimeWindowSummary, runtimeValid } = driver;
   const fakePage = (evaluateImpl) => ({ evaluate: evaluateImpl });
 
   (async () => {
@@ -192,13 +192,19 @@ check('resolveUrl 拒绝 javascript:', resolveUrl('javascript:void(0)', BASE) ==
       noHook.windowFindings === null && runtimeWindowSummary(noHook).windowFindings === null,
       JSON.stringify(runtimeWindowSummary(noHook)));
 
-    // 采集器自身错误状态透传：不得把报错的空结果伪装成有效采集
+    // 采集器自身错误状态透传：不得把报错的空结果伪装成有效采集。
+    // interactionsObserved=1 让 collectError 成为唯一可致无效的因素——
+    // 否则该对象本就因「一次交互都没观测到」判无效，断言恒真、守护不到此行为。
     const collectorErr = await collectRuntime(fakePage(() => JSON.stringify({
-      findings: [], hooksInstalled: true, interactionsObserved: 0, collectError: 'install-phase-failed',
+      findings: [], hooksInstalled: true, interactionsObserved: 1, collectError: 'install-phase-failed',
     })));
-    check('采集器 collectError 透传（runtimeValid 判无效）',
-      collectorErr.collectError === 'install-phase-failed' && !driver_stepValid(collectorErr),
+    check('collectRuntime 透传采集器 collectError',
+      collectorErr.collectError === 'install-phase-failed',
       JSON.stringify(collectorErr));
+    check('runtimeValid：仅 collectError 非空即判无效（其余条件均满足）',
+      runtimeValid(collectorErr) === false
+        && runtimeValid({ hooksInstalled: true, interactionsObserved: 1, collectError: null }) === true,
+      JSON.stringify({ collectorErr: runtimeValid(collectorErr) }));
 
     // evaluate 抛错：windowFindings=null + collectError 留因（catch 分支）
     const threw = await collectRuntime(fakePage(() => { throw new Error('context destroyed'); }));
@@ -215,9 +221,4 @@ check('resolveUrl 拒绝 javascript:', resolveUrl('javascript:void(0)', BASE) ==
     console.log('pass=' + pass + ' fail=' + fail);
     process.exit(fail ? 1 : 0);
   }, (e) => { console.log('[FAIL] collectRuntime 异步用例异常: ' + e); process.exit(1); });
-}
-
-function driver_stepValid(rt) {
-  // 与 run_journeys.cjs runtimeValid 同口径：钩子装上、无采集错误、观测到交互
-  return !!(rt && rt.hooksInstalled && !rt.collectError && rt.interactionsObserved > 0);
 }
