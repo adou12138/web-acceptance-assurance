@@ -81,6 +81,51 @@ def analyze(design, changes):
     }
 
 
+def candidates_from_attack_surface(surface):
+    """把 attack-surface.json 的 links 段转成回归候选，只读生成、不执行用例。"""
+    if not isinstance(surface, dict):
+        raise ValueError("attack-surface must be an object")
+    links = surface.get("links") or {}
+    if isinstance(links, list):
+        edges, apis = links, []
+    elif isinstance(links, dict):
+        edges = links.get("edges") or []
+        apis = links.get("shared_apis") or []
+    else:
+        raise ValueError("attack-surface.links must be an object or list")
+    if not isinstance(edges, list) or not isinstance(apis, list):
+        raise ValueError("attack-surface.links.edges/shared_apis must be lists")
+    candidates, seen = [], set()
+
+    def add(kind, target, reason, pages=None):
+        key = (kind, target)
+        if not target or key in seen:
+            return
+        seen.add(key)
+        row = {"kind": kind, "target": target, "reason": reason}
+        if pages:
+            row["pages"] = pages
+        candidates.append(row)
+
+    for api in apis:
+        if not isinstance(api, dict):
+            continue
+        path = str(api.get("path") or "").strip()
+        pages = [str(page).strip() for page in (api.get("pages") or []) if str(page).strip()]
+        if path:
+            add("api", path, "接口被 %d 个页面共用，改动一处需回归全部入口" % len(pages), pages)
+    for edge in edges:
+        if not isinstance(edge, dict):
+            continue
+        target = str(edge.get("to") or "").strip()
+        source = str(edge.get("from") or "").strip()
+        if target:
+            add("link", target, "站内链接方向 %s → %s" % (source or "?", target))
+    return {"source": "attack-surface", "link_edges": len(edges), "shared_apis": len(apis),
+            "regression_candidates": candidates,
+            "limits": "只从录制的链接图与共用接口生成回归候选；未执行用例、未判定影响范围。"}
+
+
 def _safe_cell(value):
     text = str(value)
     if text.lstrip().startswith(("=", "+", "-", "@")):
@@ -90,12 +135,25 @@ def _safe_cell(value):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("design", type=Path)
-    parser.add_argument("changes", type=Path)
+    parser.add_argument("design", type=Path, nargs="?")
+    parser.add_argument("changes", type=Path, nargs="?")
+    parser.add_argument("--attack-surface", type=Path,
+                        help="可选：browser_observer 产出的 attack-surface.json，从 links 生成回归候选")
     parser.add_argument("--output", type=Path, help="New UTF-8-BOM CSV candidate file; existing paths are never overwritten")
     args = parser.parse_args()
     try:
+        surface_result = None
+        if args.attack_surface:
+            surface_result = candidates_from_attack_surface(
+                json.loads(args.attack_surface.read_text(encoding="utf-8-sig")))
+        if not args.design or not args.changes:
+            if surface_result is not None:
+                print(json.dumps(surface_result, ensure_ascii=False, indent=2))
+                return 0
+            raise ValueError("design and changes are required unless --attack-surface is supplied")
         result = analyze(json.loads(args.design.read_text(encoding="utf-8-sig")), json.loads(args.changes.read_text(encoding="utf-8-sig")))
+        if surface_result is not None:
+            result["attack_surface_regression"] = surface_result
         if args.output:
             _need(args.output.suffix.lower() == ".csv", "Output must be CSV")
             _need(args.output.parent.is_dir(), "Output parent directory must exist")

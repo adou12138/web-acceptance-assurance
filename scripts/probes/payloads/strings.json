@@ -1,0 +1,56 @@
+{
+  "category": "string",
+  "description": "特殊字符串载荷：空串、纯空白、首尾空格、全角、emoji、零宽、组合字符、RTL、CRLF、引号与 HTML 片段。",
+  "sets": [
+    {
+      "id": "string.empty",
+      "name": "空串",
+      "values": [""]
+    },
+    {
+      "id": "string.whitespace",
+      "name": "纯空白",
+      "values": [" ", "    ", "\t\t", "\u3000\u3000"]
+    },
+    {
+      "id": "string.trim",
+      "name": "首尾空格",
+      "values": [" 名称 ", "\t名称\t", " 名称"]
+    },
+    {
+      "id": "string.fullwidth",
+      "name": "全角字符",
+      "values": ["ＡＢＣ１２３", "，。！？", "（测试）"]
+    },
+    {
+      "id": "string.emoji",
+      "name": "emoji 与代理对",
+      "values": ["😀😃😄", "👨‍👩‍👧‍👦", "🏳️‍🌈"]
+    },
+    {
+      "id": "string.zero_width",
+      "name": "零宽字符",
+      "values": ["名\u200b称", "\u200d\u200c\u200b", "a\u2060b"]
+    },
+    {
+      "id": "string.combining",
+      "name": "组合字符",
+      "values": ["e\u0301", "a\u0308\u0304", "ñ\u0303"]
+    },
+    {
+      "id": "string.rtl",
+      "name": "RTL 与双向文本",
+      "values": ["مرحبا", "\u202eabc\u202c", "a\u200fب"]
+    },
+    {
+      "id": "string.crlf",
+      "name": "CRLF 与换行注入",
+      "values": ["a\r\nb", "a\nb", "a\rb", "a\r\n\r\nb"]
+    },
+    {
+      "id": "string.quote_html",
+      "name": "单引号与 HTML 片段",
+      "values": ["' OR 1=1 --", "<script>alert(1)</script>", "<img src=x onerror=alert(1)>", "\"><b>x</b>"]
+    }
+  ]
+}

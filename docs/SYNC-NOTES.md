@@ -1832,3 +1832,45 @@ v1.54 有界自迭代 loop 的修复批，源自对增量口径的影响范围�
 - **本版不宣称的能力**：不升 plugin.json 版本号（纯文档与守卫测试，判据未动），本节是 v1.56.2
   的后补记而非新版本；不宣称 v1.55/v1.56 的检出效果已验证——E1 首轮 20 run 全部环境阻塞、
   E2 两臂均无有效执行数据，README 有效性状态页仍按原样披露。
+
+### v1.57.0 · 检出能力优先（v4.1 全量落地，2026-11-30）
+
+来源：2026-11-30 综合审核、v4 方案自审、三次真实漏测的归因（`docs/砺衡-真实漏测归因-2026-11-30.md`）。
+本版只做与「多发现缺陷」直接相关的事；单元测试体系、CI、仓库卫生按 v4.1 附录暂缓。
+
+**新增测量（D1/D2）**
+- `bench/`：本地缺陷靶场，36 个缺陷分四层——真实复现 4、需求 6、实现 20、探针外层 6；6 个合法易误报行为。标准库实现，`bench/selfcheck.py` 42 项自检约 3 秒。
+- `bench/PROTOCOL.md`：替代全阻塞的 E1 协议；主指标改分层召回与误报；`docs/evals-baseline/README.md` 顶部标注检出对照已迁移。
+- 首次基线（v1.56.2，松散模式）：26/36，real 1/4、requirement 4/6、impl 17/20、outside 4/6，误报 1，blocker 漏 B-07。落盘 `bench/scores/baseline-v1.56.2-run1.json`。
+
+**加检测（D3/D4/D5）**
+- `scripts/probe_kit.py` + `scripts/probes/`：40 个探针（20 只读 / 20 写），载荷库四类、页面内批打片段五个、写请求变异六类、故障注入配方。只读探针可批打，写探针只生成不执行。
+- `bench/oracle_probe.py`：只读触达表，impl 层 20 条中 reached 11 / miss 9，miss 全是写探针（需授权），设计使然。
+- `references/probe-playbook.md`：25 → 41 条模板（P26–P41），补齐 CSRF、开放重定向、列表查询组合、分页边界、草稿冲突、多端互踢、联动字段、数值书写、空文件与编码、IME、自动填充、后退重提、批量部分失败、灰度、长流程恢复、打印下载；每条加「关联探针类别」；P25 顺序修正。
+- `references/requirement-challenge.md`：需求层六个质疑角度（口径矛盾、同类模块对照、未定义边界、权限矩阵、文案承诺、零记录与不适用），每角度带真实漏测例子。
+- `scripts/browser_observer.js` 输出六段 `attack-surface.json`（constraints/ids/controls/list_params/status_words/links）；四个消费者加 `--attack-surface`，旧入参不变。
+
+**减负担与自主（D7/D8）**
+- 主提示词 71,169 B → 22 KB，最长行 2,296 → 364 字符；操作细节原文搬进 `references/runbook-gates.md`（39.6 KB，按需读）。新增守卫 `tests/test_agent_prompt_budget.py`（25 KB、1,500 字符、runbook 可达）。
+- 修两处口径冲突：密度只披露不压上限；同后端换参数与同页 DOM 再读不算独立判据。新增「规则优先级」总则。
+- `phase_gate.py` 新增 `--mode {autonomous,gated}`，默认仍 gated；autonomous 单会话跑完三阶段，采集禁令与裁决诚实性照常执行。
+- 放行记录如实：`init` 记 `executor`、autonomous 记 `executor`、`resume` 记 `user_declared`，均 `verified: false`。
+- `execution_ledger.py` 新增 `begin-batch` / `record-batch`：批次先声明后写入，校验与逐条 `finish` 同口径（同一 `_assemble_finish`），一条坏数据整批拒绝，`write: true` 拒绝批写。
+- `maxTurns` 100 → 200。
+
+**门禁纠错（D9）**
+- `_oracle_unproven` 要求证据指向存在且非空的文件（同目录解析，`--evidence-root` 可配），空文件、目录、URL 均不算证据。
+- 弱化通知（未做计划交叉核对、绕径驱动、计划参数未执行）与「通过」互斥，进 `weakening_notices` 而不是 `gaps`。
+- `TOOL_VERSION` 6 → 7。
+
+**验收**
+- `pytest tests`：1219 passed，2 skipped，376 subtests。
+- `python bench/selfcheck.py`：42 项全绿。
+- `python scripts/probe_kit.py list`：40 条；相关测试 130 passed。
+
+**不宣称**
+- 不宣称检出能力已提升：基线只跑了一次松散模式（无 branches、证据未经 `blind_eval` 校验），且四层缺陷与答案由同一会话编写，`impl` 与 `outside` 需在探针包定稿后由独立会话重出一版（`bench/README.md` 已登记）。
+- UI 五项（aria-sort、图标按钮、tabindex、对比度、删除入口）在无人值守下拿不到 E1 证据：本机浏览器通道（CDP 9223）不可用。
+- 不宣称三阶段闸门可防伪造：确认码仍在状态文件里，`autonomous` 模式取消了换会话，独立性靠证据与自述记录，不靠脚本。
+
+**回退**：`git revert` 本提交；`bench/` 若已进分发包，需同时调整打包排除。

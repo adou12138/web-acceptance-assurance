@@ -494,7 +494,7 @@ class S10DeliveryBinding(unittest.TestCase):
         self.assertEqual(result["verdict_ceiling_suggestion"], "待核实")
 
     def test_tool_version_bumped(self):
-        self.assertEqual(ac.TOOL_VERSION, "6")
+        self.assertEqual(ac.TOOL_VERSION, "7")
 
 
 if __name__ == "__main__":

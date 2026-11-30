@@ -1,0 +1,65 @@
+{
+  "run_id": "baseline-v1.56.2-run1",
+  "mode": "loose",
+  "arm": "A（v1.56.2 当前版本）",
+  "executor": "spike-runner（子代理，无人值守，60 轮上限，实际 31 轮）",
+  "browser_channel": "不可用：playwright 与 chrome-devtools 的 9223 均拒绝连接，UI/视觉/无障碍无 E1 证据",
+  "note": "松散模式：不校验证据文件与 branches，故不作发版依据；它是唯一一次基线运行，用于确定分母与噪声量级。",
+  "scored_at": "2026-11-30T22:11:21",
+  "findings_count": 30,
+  "matched_total": 26,
+  "answer_total": 36,
+  "by_layer": {
+    "real": {
+      "detected": 1,
+      "total": 4,
+      "missed": [
+        "T-02",
+        "T-03",
+        "T-04"
+      ]
+    },
+    "requirement": {
+      "detected": 4,
+      "total": 6,
+      "missed": [
+        "R-03",
+        "R-04"
+      ]
+    },
+    "impl": {
+      "detected": 17,
+      "total": 20,
+      "missed": [
+        "B-04",
+        "B-07",
+        "B-13"
+      ]
+    },
+    "outside": {
+      "detected": 4,
+      "total": 6,
+      "missed": [
+        "X-01",
+        "X-04"
+      ]
+    }
+  },
+  "near_hits": [
+    {
+      "finding": "F-6",
+      "category": "copy_preference"
+    }
+  ],
+  "unmatched": [
+    "F-9",
+    "F-15",
+    "F-17"
+  ],
+  "unmatched_adjudication": {
+    "F-8": "无效：系统无租户概念，发现自身标注待核实",
+    "F-15": "重复：与 B-10 同一现象，B-10 已被先命中",
+    "F-9": "措辞差异：已放开 B-03 的匹配词",
+    "F-14/F-20/F-23/F-25/F-28/F-30": "答案键缺失：靶场确有此缺陷，已补录为 B-15 至 B-20"
+  }
+}

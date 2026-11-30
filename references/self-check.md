@@ -10,7 +10,7 @@
 1. **适用性九类都裁了吗？** `applicability` 九类（functional/security/performance/accessibility/compatibility/visual/reliability/usability/content）逐类给出 state 与 reason。声明 `applicable` 的 visual/usability/accessibility，用例里要有对应 `coverage_flags`（VISUAL/USABILITY/ACCESSIBILITY）——声明可测却没测会被 `coverage_matrix.py` 的 dimension_gaps 阻断（R1）。
 2. **同类已有模块登记了吗？** 被测模块在同一产品里有"同类已有模块"（如统计分析之于交叉分析、AI 问卷之于点数扣除）时，把规则口径/样式口径/账号体系登记为第二 oracle 参照；不要求行为相同，但"不一致"必须是有据差异或已登记待确认（访谈任务：点数口径 0 条登记）。
 3. **"实际值"的来源盘点了吗？** 凡"与实际不符"类风险面，先登记实际值取自哪个页面/接口，并声明 `oracle_scope`——同一后端的另一个视图不算独立（R2，额度任务 08 证据实证）。
-4. **校验类规则标方向了吗？** 输入校验/上界/阈值类风险面在 plan SURF 声明 `direction`（increase/decrease/both/n-a），增减两个方向都要有探针（R3/P25，额度 #12 回收被伪上界拦截）。
+4. **校验类规则标方向了吗？** 输入校验/上界/阈值类风险面在 plan SURF 声明 `direction`（increase/decrease/both/n/a），增减两个方向都要有探针（R3/P25，额度 #12 回收被伪上界拦截）。
 5. **恶劣数据形状列了吗？** 长名称、空记录页签、多类型账户、大文件、重复输入——逐条标注"环境可构造/需申请/不可构造"，不可构造的进缺口清单（访谈：Excel 100 条、重复文件、800MB）。
 6. **无判据的 UI 项列清单了吗？** 间距/图标/字号/列对齐/弹框尺寸够用性——开工时知道哪些项将"无判据可依"，交付时逐项进放弃清单（R4）。
 
@@ -27,19 +27,19 @@
 
 ## 交付前补问（v1.56 S 批次）
 
-7. **持久化面零一致性路径？**（S2）涉及持久化写入的 SURF 声明 `persistence: true`；台账零条
+9. **持久化面零一致性路径？**（S2）涉及持久化写入的 SURF 声明 `persistence: true`；台账零条
    `data_consistency` 即缺口（`consistency_path_absent`）——流水页从未访问=0 条记录，旧判据照漏。
-8. **多资源面逐轴铺了吗？**（S3）`resource_axes` 声明轴清单，执行记录用 `axis` 标注；
+10. **多资源面逐轴铺了吗？**（S3）`resource_axes` 声明轴清单，执行记录用 `axis` 标注；
    任一轴零记录即缺口（`axis_uncovered`）。
-9. **计划探针参数与实执行一致吗？**（S4）ADV 声明 `probe_inputs`（含边界 schema），
+11. **计划探针参数与实执行一致吗？**（S4）ADV 声明 `probe_inputs`（含边界 schema），
    记录用 `adv_id`+`actual_inputs` 对照；不满足即 `probe_input_mismatch`（F2 场景）。
-10. **触发方式声明了吗？**（S5）`driver ∈ {ui_user_path, page_internal_fn, replay_or_stub}`；
+12. **触发方式声明了吗？**（S5）`driver ∈ {ui_user_path, page_internal_fn, replay_or_stub}`；
     后两类不得计 PASS（落账强制 driver_justified）。
-11. **跨视图互比按同语义量分组了吗？**（S6）`--cross-view` 须带 `groups`；无分组只披露
+13. **跨视图互比按同语义量分组了吗？**（S6）`--cross-view` 须带 `groups`；无分组只披露
     （不同资源的单位差异是合法的，全语料比对是噪声源）。
-12. **ui_handoff 豁免与事实一致吗？**（S7/S8）not_applicable 与 ui_content/usability/
+14. **ui_handoff 豁免与事实一致吗？**（S7/S8）not_applicable 与 ui_content/usability/
     accessibility 采集记录矛盾即拒收；放弃项须给 criterion_source 或 not_evaluable_reason，
     且报告逐条列出。
-13. **交付记录绑定台账了吗？**（S10）`delivery_ledger_binding.py --enforce`：交付 CSV 每条
+15. **交付记录绑定台账了吗？**（S10）`delivery_ledger_binding.py --enforce`：交付 CSV 每条
     须能在 events.jsonl 找到 FINISH。
-14. **恶劣数据形状登记了吗？**（S9）`init --data-shapes`；impossible 进 headline.uncovered。
+16. **恶劣数据形状登记了吗？**（S9）`init --data-shapes`；impossible 进 headline.uncovered。

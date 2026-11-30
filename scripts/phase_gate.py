@@ -45,6 +45,8 @@ _AMD = _sibling("amendment_class")
 AMENDMENT_KINDS = tuple(_AMD.AMENDMENT_KINDS)
 
 SCHEMA = "phase-state/2"
+MODES = ("gated", "autonomous")
+DEFAULT_MODE = "gated"
 PHASES = ("plan", "execute", "adjudicate")
 NEXT_PHASE = {"plan": "execute", "execute": "adjudicate", "adjudicate": None}
 PHASE_LABELS = {"plan": "规划与用例生成", "execute": "批量执行与状态采集",
@@ -160,6 +162,10 @@ def _state_digest(state):
             "active_session": state.get("active_session"),
             "awaiting_session_for": state.get("awaiting_session_for"),
             "history_tail": _last_hash(state)}
+    # 新状态文件带 mode：纳入摘要，手工把 gated 改成 autonomous 会被 verify_chain 检出。
+    # 旧状态文件没有该字段时不加键，保持既有摘要不变（兼容旧夹具）。
+    if "mode" in state:
+        body["mode"] = state["mode"]
     return hashlib.sha256(_canonical(body).encode("utf-8")).hexdigest()
 
 
@@ -189,6 +195,21 @@ def _phase(phase):
     if phase not in PHASES:
         raise ValueError(f"unknown phase: {phase} (expected one of {list(PHASES)})")
     return phase
+
+
+def _mode(mode):
+    if mode not in MODES:
+        raise ValueError(f"unknown mode: {mode!r} (expected one of {list(MODES)})")
+    return mode
+
+
+def is_autonomous(state):
+    """当前阶段状态是否处于自主模式。
+
+    旧状态文件没有 mode 字段，按 gated 处理——默认行为一行不变。
+    """
+    return (state or {}).get("mode", DEFAULT_MODE) == "autonomous"
+
 
 
 def _require_session(state, session=None):
@@ -222,12 +243,15 @@ def _record(state, action, phase=None, detail=None):
     state["updated_at"] = payload["at"]
 
 
-def new_state(task, session="SESS-1", model_class=None, model_name=None):
+def new_state(task, session="SESS-1", model_class=None, model_name=None,
+              mode=DEFAULT_MODE):
     task = _text(task, "task")
     session = _text(session, "session")
+    mode = _mode(mode)
     return {
         "schema": SCHEMA,
         "task": task,
+        "mode": mode,
         "created_at": _now(),
         "updated_at": _now(),
         "active_session": session,
@@ -248,27 +272,38 @@ def new_state(task, session="SESS-1", model_class=None, model_name=None):
     }
 
 
-def init_state(path, task, session="SESS-1", model_class=None, model_name=None, note=None):
-    """建立阶段状态机。用户下达测试任务即视为放行第一阶段（规划）。"""
+def init_state(path, task, session="SESS-1", model_class=None, model_name=None, note=None,
+               mode=DEFAULT_MODE):
+    """建立阶段状态机。用户下达测试任务即视为放行第一阶段（规划）。
+
+    mode=gated（默认）保持「每阶段换会话」的既有行为；mode=autonomous 让只读任务
+    可以在单会话里跑完（submit 即放行，不要求 checkpoint / 新会话 / 确认码 / resume）。
+    放行记录如实标注 executor + verified=false——自主模式是执行方自记，不是人工核验。
+    """
     path = Path(path)
     if path.exists():
         raise ValueError(f"phase state already exists: {path}")
     if not path.parent.is_dir():
         raise ValueError("phase state parent directory must already exist")
-    state = new_state(task, session, model_class, model_name)
+    mode = _mode(mode)
+    state = new_state(task, session, model_class, model_name, mode=mode)
     _record(state, "init", None, {"task": task, "session": state["active_session"],
-                                  "model_class": model_class, "model_name": model_name})
-    # 规划阶段无需再单独申请：用户给出测试任务本身就是放行
+                                  "model_class": model_class, "model_name": model_name,
+                                  "mode": mode})
+    # 规划阶段无需再单独申请：用户给出测试任务本身就是放行。
+    # init 不是用户亲手执行的操作（脚本由执行方调用），故 by 记 executor 并标
+    # verified=false；不新增人工确认硬拦，只保证记录不冒充人工放行。
     entry = state["phases"]["plan"]
-    entry["approval"] = {"by": "user", "via": "task_start", "mode": "task_start",
-                         "at": _now(),
+    entry["approval"] = {"by": "executor", "verified": False, "via": "task_start",
+                         "mode": "task_start", "at": _now(),
                          "note": (note.strip() if isinstance(note, str) and note.strip()
-                                  else "用户下达测试任务，视为放行规划阶段")}
+                                  else "用户下达测试任务，视为放行规划阶段（由执行方记录，未经人工核验）")}
     entry["status"] = "approved"
     entry["session"] = state["active_session"]
     _record(state, "approve", "plan", entry["approval"])
     save(path, state)
     return state
+
 
 
 def load(path):
@@ -290,6 +325,9 @@ def load(path):
     ok, why = verify_chain(state)
     if not ok:
         raise ValueError(f"阶段状态不可信：{why}；须由用户重新放行，不得沿用被改写的记录")
+    # 旧状态文件没有 mode：校验完哈希链后再补默认值，避免把新字段算进旧摘要。
+    state.setdefault("mode", DEFAULT_MODE)
+    _mode(state["mode"])
     return state
 
 
@@ -328,6 +366,16 @@ def submit(state, phase, artifacts=None, model_class=None, model_name=None, note
     if entry["status"] not in {"pending", "rejected"}:
         raise ValueError(f"phase {phase} cannot be submitted from status {entry['status']}")
     ok, why = _prior_done(state, phase)
+    auto_closed_prior = None
+    if not ok and is_autonomous(state) and phase == "execute" \
+            and state["phases"]["plan"]["status"] == "approved":
+        # 自主模式的单会话便利：init 后 plan 仅处于 approved（从未 start），
+        # 直接 submit execute 时把 plan 记为 done。这不是跳过产物检查——三件交接
+        # 产物仍在本函数后面逐件校验；只是省掉一次形式化的 start/complete。
+        # 只在 plan 从未开始（approved）时生效：in_progress 必须先 complete，
+        # 否则会绕过 execute 收尾的采集/攻击覆盖检查（那些检查挂在 complete 上）。
+        auto_closed_prior = "plan"
+        ok = True
     if not ok:
         raise ValueError(why)
     artifacts = artifacts or []
@@ -346,6 +394,13 @@ def submit(state, phase, artifacts=None, model_class=None, model_name=None, note
             detail = "、".join(f"{key}（{ARTIFACT_HINT[key]}）" for key in missing)
             raise ValueError(f"阶段 {phase} 的交接产物缺 {detail}："
                              "规划阶段的状态流转不能代替评审/用例/对抗 plan 三件产物")
+    if auto_closed_prior:
+        prior_entry = state["phases"][auto_closed_prior]
+        prior_entry["status"] = "done"
+        prior_entry["completed_at"] = prior_entry.get("completed_at") or _now()
+        _record(state, "complete", auto_closed_prior,
+                {"session": state.get("active_session"), "auto": True,
+                 "basis": f"autonomous: submit {phase} 前未单独 complete {auto_closed_prior}"})
     entry["artifacts"] = artifacts
     # v1.50 输入盘点：传入则校验结构并登记 gaps；不传只留痕（旧批次零扰动）。
     # 压档不在这里做——check_verdict 依 unconsumed_input 压上限。
@@ -373,12 +428,25 @@ def submit(state, phase, artifacts=None, model_class=None, model_name=None, note
         "model_hint": ROUTING[phase]["model_hint"],
         "ack": None,
     }
-    entry["status"] = "awaiting_approval"
     _record(state, "submit", phase, {"artifacts": artifacts,
                                      "declared_class": entry["routing"]["declared_class"],
                                      "declared_model": entry["routing"]["declared_model"],
                                      "note": note,
                                      "session": state.get("active_session")})
+    if is_autonomous(state):
+        # 自主模式：submit 即放行，不要求 checkpoint / 新会话 / 确认码 / resume。
+        # 记录如实标 executor + verified=false——这是执行方自记，不是人工核验；
+        # 不新增人工确认硬拦，采集禁判定与裁决诚实性检查仍由 complete/check-verdict 执行。
+        approval = {"by": "executor", "verified": False, "via": "autonomous",
+                    "mode": "autonomous", "at": _now(),
+                    "session": state.get("active_session"),
+                    "note": (note.strip() if isinstance(note, str) and note.strip()
+                             else "自主模式：由执行方自行放行（未经人工核验）")}
+        entry["approval"] = approval
+        entry["status"] = "approved"
+        _record(state, "approve", phase, approval)
+    else:
+        entry["status"] = "awaiting_approval"
     return state
 
 
@@ -1329,7 +1397,11 @@ def resume(state, phase, new_session, user_confirm, model_class=None, model_name
     if token not in confirm.upper():
         raise ValueError(f"用户确认文本未包含交接确认码 {token}："
                          "须把交接包里的确认文本原样粘回，不得由智能体代填或改写")
-    approval = {"by": "user", "via": "new_session", "mode": "cross_session",
+    # 确认文本由用户在新会话粘贴，但脚本无法证明这行字确实是人打的（同一进程也能
+    # 自拟会话标识与确认文本）。故 by 记 user_declared、verified=false：如实标注
+    # 「用户声明放行」而非冒充已核验的人工放行；不新增硬拦，置信边界写在模块文档里。
+    approval = {"by": "user_declared", "verified": False, "via": "new_session",
+                "mode": "cross_session",
                 "at": _now(), "note": confirm,
                 "from_session": handoff.get("session"), "to_session": new_session,
                 "confirm_token": token}
@@ -1749,6 +1821,13 @@ def check_verdict(state, assumptions=None, regression=None):
             # input_not_retrievable 属 dataMissing 口径，只在盘点和报告中披露
     routing_warnings = _routing_warnings(state)
     warnings.extend(routing_warnings)
+    if is_autonomous(state):
+        # 自主模式不是新门禁，只是把"放行由执行方自记"这件事披露出来：
+        # 不改变 verdict_allowed / phase_ceiling，供人工复核时识别未经核验的批次。
+        warnings.append({"code": "autonomous_mode",
+                         "message": "自主模式：阶段放行由执行方自行记录（by=executor, "
+                                    "verified=false），未经人工核验；采集禁判定与裁决诚实性"
+                                    "检查仍照常执行"})
     if any(w["code"] == "routing_mismatch" for w in routing_warnings):
         reasons.append(_hit(hits, "routing_mismatch",
                             "存在未确认的模型路由误配：阶段质量前提不成立，结论上限压待核实"))
@@ -1771,6 +1850,7 @@ def check_verdict(state, assumptions=None, regression=None):
         "schema": "phase-verdict-check/2",
         "policy_version": REASON_POLICY_VERSION,
         "task": state.get("task"),
+        "mode": state.get("mode", DEFAULT_MODE),
         "verdict_allowed": allowed,
         "phase_ceiling": ceiling if (blocking_reasons or limitations) else None,
         "reasons": reasons,
@@ -1959,6 +2039,7 @@ def status(state):
     return {
         "schema": SCHEMA,
         "task": state.get("task"),
+        "mode": state.get("mode", DEFAULT_MODE),
         "active_session": state.get("active_session"),
         "awaiting_session_for": state.get("awaiting_session_for"),
         "sessions": state.get("sessions") or [],
@@ -1986,6 +2067,9 @@ def main(argv=None):
     p.add_argument("--model-class", help="本会话执行模型类别：strong-reasoning / fast")
     p.add_argument("--model-name", help="本会话实际模型名（留痕用）")
     p.add_argument("--note", help="任务放行说明")
+    p.add_argument("--mode", choices=MODES, default=DEFAULT_MODE,
+                   help="阶段推进模式：gated（默认，每阶段换会话）或 autonomous"
+                        "（只读单会话：submit 即放行，不要求 checkpoint/新会话/resume）")
 
     p = sub.add_parser("submit", help="提交阶段申请（由上一阶段会话发起）")
     p.add_argument("state")
@@ -2142,7 +2226,7 @@ def main(argv=None):
 
         if args.command == "init":
             result = init_state(args.state, args.task, args.session, args.model_class,
-                                args.model_name, args.note)
+                                args.model_name, args.note, mode=args.mode)
             print(json.dumps(status(result), ensure_ascii=False, indent=2))
             return 0
 

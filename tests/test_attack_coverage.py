@@ -18,6 +18,17 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import attack_coverage as ac  # noqa: E402
 
+# v4.1 D9-1：independent 判据的证据必须是存在且非空的文件。测试夹具统一落一个
+# 真实的证据文件；需要「路径不存在」的用例显式传不存在的路径。
+EVIDENCE_DIR = Path(tempfile.mkdtemp(prefix="ac-evidence-"))
+
+
+def evidence_path(i):
+    path = EVIDENCE_DIR / f"tc-{i}.png"
+    if not path.exists():
+        path.write_bytes(b"fixture evidence bytes")
+    return str(path.resolve())
+
 
 # 路径类型 → 方法库 ID 的默认搭配（方法必须是 B 节枚举内的稳定 ID）
 METHOD_FOR = {"positive": "equivalence", "boundary": "boundary", "exception": "fault_injection",
@@ -47,7 +58,7 @@ def rec(i, path_type=None, surf=True, method=None, oracle="independent",
         if oracle == "independent":
             record["oracle_channel"] = CHANNEL
             record["oracle_scope"] = "cross_system"
-            record["evidence"] = [f"evidence/tc-{i}.png"]
+            record["evidence"] = [evidence_path(i)]
     if mode:
         record["discovery_mode"] = mode
     return record
@@ -73,7 +84,8 @@ class AttackDensityGate(unittest.TestCase):
         records = [rec(i, "positive") for i in range(7)]
         records += [rec(i, "boundary") for i in range(3)]
         result = ac.analyse(records, residual_note=RESIDUAL_CLEAR,
-                             atk_absent_reason=NO_ATK_REASON)
+                             atk_absent_reason=NO_ATK_REASON,
+                             plan_surfaces={"SURF-01"})
         self.assertEqual(result["attack_density"], 0.3)
         self.assertEqual(result["gaps"], [])
         self.assertEqual(result["verdict_ceiling"], "通过")
@@ -114,7 +126,8 @@ class AttackDensityGate(unittest.TestCase):
         for r in records:
             r["desc"] = "边界值 异常 失败 重复提交"
         result = ac.analyse(records, residual_note=RESIDUAL_CLEAR,
-                            atk_absent_reason=NO_ATK_REASON)
+                            atk_absent_reason=NO_ATK_REASON,
+                            plan_surfaces={"SURF-01"})
         self.assertEqual(result["gaps"], [])
         self.assertGreaterEqual(result["inferred_path_type"]["boundary"], 0)
 
@@ -140,7 +153,10 @@ class CliContract(unittest.TestCase):
         ledger = self.dir / "l.jsonl"
         rows = [rec(i, "positive") for i in range(7)] + [rec(i, "exception") for i in range(3)]
         ledger.write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+        plan = self.dir / "plan.json"
+        plan.write_text(json.dumps({"surfaces": [{"id": "SURF-01"}]}), encoding="utf-8")
         self.assertEqual(ac.main(["--ledger", str(ledger), "--enforce",
+                                  "--plan", str(plan),
                                   "--residual-note", '{"items": []}',
                                   "--atk-absent-reason", NO_ATK_REASON]), 0)
 
@@ -256,7 +272,8 @@ class DeclarationIsNotBehaviour(unittest.TestCase):
                       [g["code"] for g in free_text["gaps"]])
         self.assertEqual(free_text["verdict_ceiling"], "待核实")
         structured = ac.analyse(records, residual_note=RESIDUAL_CLEAR,
-                               atk_absent_reason=NO_ATK_REASON)
+                               atk_absent_reason=NO_ATK_REASON,
+                               plan_surfaces={"SURF-01"})
         self.assertEqual(structured["gaps"], [])
         self.assertEqual(structured["verdict_ceiling"], "通过")
 
@@ -321,7 +338,7 @@ class EventStreamIntake(unittest.TestCase):
              "surf_id": "SURF-01", "method": "copy_audit", "oracle_source": "independent",
              "oracle_channel": "跨系统账单读回", "oracle_scope": "cross_system",
              "discovery_mode": "designed_probe",
-             "evidence": [{"path": "/tmp/a.png", "sha256": "0" * 64}]},
+             "evidence": [{"path": evidence_path(900), "sha256": "0" * 64}]},
         ]
         result = ac.analyse(events)
         self.assertEqual(result["total"], 1)
@@ -421,7 +438,8 @@ class AtkTrackTests(unittest.TestCase):
         records[0]["hypothesis"] = "越界输入应被拒绝"
         records[0]["hypothesis_outcome"] = "held"
         result = self.ac.analyse(records, residual_note=RESIDUAL_CLEAR,
-                                  atk_entries=[self.atk(status="未执行")])
+                                  atk_entries=[self.atk(status="未执行")],
+                                  plan_surfaces={"SURF-01"})
         self.assertEqual(result["atk"]["unexecuted"], 1)
         self.assertNotIn("atk_hit_unreviewed", [g["code"] for g in result["gaps"]])
         self.assertEqual(result["verdict_ceiling"], "通过")
@@ -539,7 +557,8 @@ class AtkTrackTests(unittest.TestCase):
         result = self.ac.analyse([rec(1, "boundary")], residual_note=RESIDUAL_CLEAR,
                                  atk_entries=[self.atk(status="命中", impact="数据")],
                                  reviews=[{"finding_id": "ATK-001", "verdict": "accepted",
-                                           "tie_to_bug": "BUG-01"}])
+                                           "tie_to_bug": "BUG-01"}],
+                                 plan_surfaces={"SURF-01"})
         self.assertEqual(result["verdict_ceiling"], "通过")
         self.assertEqual(result["atk"]["verdict_ceiling"], "通过")
         self.assertEqual(result["atk"]["pending_candidates"], [])
@@ -1009,6 +1028,121 @@ class ProbeEvidenceDedupTests(unittest.TestCase):
         result = ac.analyse(records)
         self.assertEqual(result["probes_total"], 0)
         self.assertEqual(result["probes_declared_missing_runs"], 2)
+
+
+class OracleEvidenceMustExist(unittest.TestCase):
+    """v4.1 D9-1：evidence 有路径不等于有证据，必须指向存在且非空的文件。"""
+
+    def _result(self, record):
+        return ac.analyse([record], plan_surfaces={"SURF-01"},
+                          residual_note=RESIDUAL_CLEAR,
+                          atk_absent_reason=NO_ATK_REASON)
+
+    def test_missing_path_is_no_evidence_gap(self):
+        record = rec(1, "boundary")
+        record["evidence"] = [str(EVIDENCE_DIR / "does-not-exist.png")]
+        result = self._result(record)
+        self.assertIn("oracle_independence_unproven",
+                      [g["code"] for g in result["gaps"]])
+        self.assertEqual(result["oracle_source"]["unproven_independent"], 1)
+        self.assertGreaterEqual(result["oracle_gaps"]["no_evidence"], 1)
+        self.assertEqual(result["verdict_ceiling"], "待核实")
+
+    def test_empty_file_is_not_evidence(self):
+        empty = EVIDENCE_DIR / "empty.png"
+        empty.write_bytes(b"")
+        record = rec(2, "boundary")
+        record["evidence"] = [str(empty)]
+        result = self._result(record)
+        reason = next(g["message"] for g in result["gaps"]
+                      if g["code"] == "oracle_independence_unproven")
+        self.assertIn("空文件", reason)
+        self.assertEqual(result["verdict_ceiling"], "待核实")
+
+    def test_directory_is_not_evidence(self):
+        record = rec(3, "boundary")
+        record["evidence"] = [str(EVIDENCE_DIR)]
+        self.assertIn("oracle_independence_unproven",
+                      [g["code"] for g in self._result(record)["gaps"]])
+
+    def test_unproven_helper_checks_filesystem(self):
+        base = {"oracle_channel": CHANNEL, "oracle_scope": "cross_system"}
+        missing = dict(base, evidence=[str(EVIDENCE_DIR / "nope.png")])
+        self.assertIsNotNone(ac._oracle_unproven(missing))
+        present = dict(base, evidence=[evidence_path(77)])
+        self.assertIsNone(ac._oracle_unproven(present))
+
+    def test_real_non_empty_file_still_passes(self):
+        """不误伤：真实落盘证据 + plan 交叉核对时仍能到「通过」。"""
+        record = rec(4, "boundary")
+        self.assertIsNone(ac._oracle_unproven(record))
+        result = self._result(record)
+        self.assertEqual(result["gaps"], [])
+        self.assertEqual(result["verdict_ceiling"], "通过")
+
+
+class WeakeningNoticesCannotPass(unittest.TestCase):
+    """v4.1 D9-2：弱化调用通知与「通过」不能同时出现；纯披露不误伤。"""
+
+    def _healthy(self):
+        return [rec(i, "positive") for i in range(7)] + [rec(i, "boundary") for i in range(3)]
+
+    def test_plan_cross_check_absent_lowers_ceiling(self):
+        result = ac.analyse(self._healthy(), residual_note=RESIDUAL_CLEAR,
+                            atk_absent_reason=NO_ATK_REASON)
+        # 缺口为空，但通知里明确写了「弱化调用，结论上限压待核实」——
+        # 顶层不能同时报「通过」，这正是本条要消灭的自相矛盾。
+        self.assertEqual(result["gaps"], [])
+        self.assertIn("plan_cross_check_absent", [n["code"] for n in result["notices"]])
+        self.assertIn("plan_cross_check_absent", result["weakening_notices"])
+        self.assertEqual(result["verdict_ceiling"], "待核实")
+
+    def test_plan_supplied_allows_pass(self):
+        result = ac.analyse(self._healthy(), residual_note=RESIDUAL_CLEAR,
+                            atk_absent_reason=NO_ATK_REASON,
+                            plan_surfaces={"SURF-01"})
+        self.assertEqual(result["gaps"], [])
+        self.assertEqual(result["weakening_notices"], [])
+        self.assertEqual(result["verdict_ceiling"], "通过")
+
+    def test_forbidden_driver_lowers_ceiling(self):
+        records = self._healthy()
+        records[0]["driver"] = "page_internal_fn"
+        result = ac.analyse(records, residual_note=RESIDUAL_CLEAR,
+                            atk_absent_reason=NO_ATK_REASON,
+                            plan_surfaces={"SURF-01"})
+        self.assertEqual([g["code"] for g in result["gaps"]], [])
+        self.assertIn("driver_forbidden_observed", result["weakening_notices"])
+        self.assertEqual(result["verdict_ceiling"], "待核实")
+
+    def test_high_risk_replay_suggestion_is_not_treated_as_weakening(self):
+        """纯披露（高风险单一方法建议、密度低）不得被误压成待核实。"""
+        records = [rec(i, "boundary") for i in range(4)]
+        records[0]["hypothesis"] = "卷名 256 字符时保存应拒绝并保留输入"
+        records[0]["hypothesis_outcome"] = "held"
+        result = ac.analyse(
+            records, plan_surfaces={"SURF-01"}, plan_risks={"SURF-01": "high"},
+            residual_note={"items": [{"id": "SURF-01", "status": "unbroken"}]},
+            atk_absent_reason=NO_ATK_REASON,
+            replay_notes={"SURF-01": "复用 TC-1 的边界输入变体观察，见既有记录"})
+        self.assertEqual(result["gaps"], [])
+        self.assertEqual(result["weakening_notices"], [])
+        self.assertIn("high_risk_surface_single_method",
+                      [n["code"] for n in result["notices"]])
+        self.assertEqual(result["verdict_ceiling"], "通过")
+
+    def test_enforce_exits_2_for_weakening_without_gaps(self):
+        """门禁链与输出口径一致：弱化调用即使不产生 gaps 也必须拦住 --enforce。"""
+        records = [rec(i, "positive") for i in range(7)]
+        records += [rec(i, "boundary") for i in range(3)]
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = Path(tmp) / "l.jsonl"
+            ledger.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in records),
+                              encoding="utf-8")
+            code = ac.main(["--ledger", str(ledger), "--enforce",
+                            "--residual-note", '{"items": []}',
+                            "--atk-absent-reason", NO_ATK_REASON])
+        self.assertEqual(code, 2)
 
 
 if __name__ == "__main__":

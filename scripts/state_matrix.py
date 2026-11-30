@@ -128,7 +128,7 @@ def analyse(payload):
         gaps.append({"code": "exclude_cell_unknown",
                      "message": f"exclude 里有不存在的格点 ID：{unknown_excludes[:5]}"})
 
-    return {
+    result = {
         "dimensions": names,
         "total_cells": total,
         "covered": len(covered),
@@ -143,6 +143,43 @@ def analyse(payload):
         "verdict_ceiling": "待核实" if gaps else "通过",
         "scope": "只判状态组合的覆盖，不判每个格点的实测结论；未覆盖格点必须进报告",
     }
+    transitions = payload.get("transitions")
+    if transitions is not None:
+        if not isinstance(transitions, list):
+            raise ValueError("transitions 必须为数组")
+        candidates = []
+        for index, item in enumerate(transitions):
+            if not isinstance(item, (list, tuple)) or len(item) != 2:
+                raise ValueError(f"transitions[{index}] 必须为 [from, to]")
+            source, target = str(item[0]).strip(), str(item[1]).strip()
+            if not source or not target or source == target:
+                raise ValueError(f"transitions[{index}] 的 from/to 不能为空且不能相同")
+            candidates.append({"from": source, "to": target})
+        result["transition_candidates"] = candidates
+    return result
+
+
+def payload_from_attack_surface(surface):
+    """把 attack-surface.json 的 status_words 段转成状态矩阵输入。
+
+    状态词是页面观察到的候选状态，不是需求确认的状态机；迁移对只声明"该测的方向"，
+    不声明"允许迁移"，实测结论仍以需求的状态迁移表为准。
+    """
+    if not isinstance(surface, dict):
+        raise ValueError("attack-surface 必须为对象")
+    words = surface.get("status_words")
+    if not isinstance(words, list):
+        raise ValueError("attack-surface.status_words 必须为数组")
+    values = []
+    for item in words:
+        word = item.get("word") if isinstance(item, dict) else item
+        text = str(word or "").strip()
+        if text and text not in values:
+            values.append(text)
+    if not values:
+        raise ValueError("attack-surface.status_words 为空：无法生成状态迁移候选")
+    transitions = [[source, target] for source in values for target in values if source != target]
+    return {"dimensions": {"state": values}, "transitions": transitions}
 
 
 def _emit_csv(result, path):
@@ -164,13 +201,23 @@ def _emit_csv(result, path):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="状态组合矩阵展开与覆盖追踪")
-    parser.add_argument("--input", required=True)
+    parser.add_argument("--input")
+    parser.add_argument("--attack-surface",
+                        help="可选：browser_observer 产出的 attack-surface.json，从 status_words 生成状态迁移候选")
     parser.add_argument("--emit-json")
     parser.add_argument("--emit-csv")
     parser.add_argument("--enforce", action="store_true",
                         help="存在未覆盖格点时以退出码 2 结束")
     args = parser.parse_args(argv)
-    payload = json.loads(Path(args.input).read_text(encoding="utf-8-sig"))
+    if args.attack_surface:
+        if args.input:
+            parser.error("--attack-surface 与 --input 不能同时使用")
+        surface = json.loads(Path(args.attack_surface).read_text(encoding="utf-8-sig"))
+        payload = payload_from_attack_surface(surface)
+    else:
+        if not args.input:
+            parser.error("缺少 --input（或改用 --attack-surface）")
+        payload = json.loads(Path(args.input).read_text(encoding="utf-8-sig"))
     result = analyse(payload)
     if args.emit_json:
         Path(args.emit_json).write_text(json.dumps(result, ensure_ascii=False, indent=2),

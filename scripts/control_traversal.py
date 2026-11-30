@@ -120,15 +120,60 @@ def analyse(inventory, observations):
     }
 
 
+def inventory_from_attack_surface(surface, page=None):
+    """把 attack-surface.json 的 controls 段转成 analyse 需要的 inventory。
+
+    只做结构与去重，不推断控件语义：selector 当 element，role/kind/tag 当 kind。
+    空 controls 仍返回空清单，由 analyse 的 empty_inventory 缺口显式暴露。
+    """
+    if not isinstance(surface, dict):
+        raise ValueError("attack-surface 必须为对象")
+    controls = surface.get("controls")
+    if not isinstance(controls, list):
+        raise ValueError("attack-surface.controls 必须为数组")
+    rows = []
+    seen = set()
+    for index, item in enumerate(controls):
+        if not isinstance(item, dict):
+            raise ValueError(f"attack-surface.controls[{index}] 必须为对象")
+        selector = str(item.get("selector") or "").strip()
+        if not selector or selector in seen:
+            continue
+        seen.add(selector)
+        kind = str(item.get("kind") or item.get("role") or item.get("tag") or "").strip()
+        rows.append({"control_id": f"CTL-{len(rows) + 1:02d}", "element": selector, "kind": kind})
+    page_value = page
+    if not page_value:
+        page_object = surface.get("page")
+        if isinstance(page_object, dict):
+            page_value = str(page_object.get("url") or "")
+    return {"page": page_value or "", "controls": rows}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="控件遍历覆盖对账")
-    parser.add_argument("--inventory", required=True)
-    parser.add_argument("--observed", required=True)
+    parser.add_argument("--inventory")
+    parser.add_argument("--observed")
+    parser.add_argument("--attack-surface",
+                        help="可选：browser_observer 产出的 attack-surface.json，从 controls 段生成清单")
     parser.add_argument("--emit-json")
     parser.add_argument("--enforce", action="store_true")
     args = parser.parse_args(argv)
-    inventory = json.loads(Path(args.inventory).read_text(encoding="utf-8-sig"))
-    observations = json.loads(Path(args.observed).read_text(encoding="utf-8-sig"))
+    if args.attack_surface:
+        if args.inventory:
+            parser.error("--attack-surface 与 --inventory 不能同时使用")
+        surface = json.loads(Path(args.attack_surface).read_text(encoding="utf-8-sig"))
+        inventory = inventory_from_attack_surface(surface)
+    else:
+        if not args.inventory:
+            parser.error("缺少 --inventory（或改用 --attack-surface）")
+        inventory = json.loads(Path(args.inventory).read_text(encoding="utf-8-sig"))
+    if args.observed:
+        observations = json.loads(Path(args.observed).read_text(encoding="utf-8-sig"))
+    elif args.attack_surface:
+        observations = []
+    else:
+        parser.error("缺少 --observed")
     result = analyse(inventory, observations)
     if args.emit_json:
         Path(args.emit_json).write_text(json.dumps(result, ensure_ascii=False, indent=2),

@@ -1,0 +1,37 @@
+{
+  "category": "file",
+  "description": "文件载荷：0 字节、双扩展名、仅 BOM、超限大小。只描述构造方式，探针本身不落盘任何写操作。",
+  "sets": [
+    {
+      "id": "file.zero_byte",
+      "name": "0 字节文件",
+      "filename": "empty.png",
+      "content_hex": "",
+      "size_bytes": 0
+    },
+    {
+      "id": "file.double_extension",
+      "name": "双扩展名",
+      "filename": "invoice.pdf.exe",
+      "content_hex": "4d5a",
+      "size_bytes": 2,
+      "mime": "image/png"
+    },
+    {
+      "id": "file.bom_only",
+      "name": "仅 BOM",
+      "filename": "bom.csv",
+      "content_hex": "efbbbf",
+      "size_bytes": 3
+    },
+    {
+      "id": "file.oversize",
+      "name": "超限大小",
+      "filename": "oversize.bin",
+      "content_hex": null,
+      "size_bytes": 10485761,
+      "fill_byte": "00",
+      "note": "生成 10 MiB + 1 字节的填充文件；只给构造说明，不实际写盘"
+    }
+  ]
+}

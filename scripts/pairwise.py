@@ -124,6 +124,40 @@ def _all_allowed_rows(parameters, constraints, limit):
     return rows
 
 
+def parameters_from_attack_surface(surface, min_values=2):
+    """把 attack-surface.json 的 list_params 段转成 pairwise 参数表。
+
+    只取出现至少两个不同取值的参数；单值参数无法构成组合轴，跳过而不是编造取值。
+    同一参数多条记录按出现顺序去重合并。
+    """
+    if not isinstance(surface, dict):
+        raise PairwiseError("attack-surface 必须为对象")
+    params = surface.get("list_params")
+    if not isinstance(params, list):
+        raise PairwiseError("attack-surface.list_params 必须为数组")
+    order, grouped = [], {}
+    for item in params:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        if not name:
+            continue
+        if name not in grouped:
+            grouped[name] = []
+            order.append(name)
+        value = item.get("value")
+        if value is None:
+            continue
+        text = str(value).strip()
+        if text and text not in grouped[name]:
+            grouped[name].append(text)
+    parameters = [{"name": name, "values": grouped[name]} for name in order
+                  if len(grouped[name]) >= min_values]
+    if not parameters:
+        raise PairwiseError("attack-surface.list_params 中没有至少两个可枚举取值的参数")
+    return parameters
+
+
 def generate(parameters, constraints=None, max_rows=DEFAULT_MAX_ROWS):
     """生成覆盖参数对的组合。约束下无法穷举时返回 incomplete，不假称完整。"""
     parameters = validate_parameters(parameters)
@@ -252,19 +286,31 @@ def generate_and_verify(parameters, constraints=None, max_rows=DEFAULT_MAX_ROWS)
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Pairwise 组合生成与独立覆盖验真")
-    parser.add_argument("input", help="输入 JSON 文件路径")
+    parser.add_argument("input", nargs="?", help="输入 JSON 文件路径")
+    parser.add_argument("--attack-surface",
+                        help="可选：browser_observer 产出的 attack-surface.json，从 list_params 生成参数表")
     parser.add_argument("-o", "--output-json", default="", help="结果 JSON 输出路径")
     parser.add_argument("--max-rows", type=int, default=DEFAULT_MAX_ROWS, help="最大生成行数")
     args = parser.parse_args(argv)
 
     try:
-        with open(args.input, "r", encoding="utf-8-sig") as f:
-            data = json.load(f)
-        result = generate_and_verify(
-            data.get("parameters", []),
-            data.get("constraints", []),
-            max_rows=args.max_rows,
-        )
+        if args.attack_surface:
+            if args.input:
+                raise PairwiseError("--attack-surface 与输入文件不能同时使用")
+            with open(args.attack_surface, "r", encoding="utf-8-sig") as f:
+                surface = json.load(f)
+            result = generate_and_verify(parameters_from_attack_surface(surface), [],
+                                         max_rows=args.max_rows)
+        else:
+            if not args.input:
+                raise PairwiseError("缺少输入文件（或改用 --attack-surface）")
+            with open(args.input, "r", encoding="utf-8-sig") as f:
+                data = json.load(f)
+            result = generate_and_verify(
+                data.get("parameters", []),
+                data.get("constraints", []),
+                max_rows=args.max_rows,
+            )
     except (PairwiseError, OSError, json.JSONDecodeError) as exc:
         print(json.dumps({"status": "error", "reason": str(exc)}, ensure_ascii=False))
         return 2

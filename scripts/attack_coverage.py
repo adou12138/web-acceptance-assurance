@@ -65,7 +65,7 @@ COVERAGE_SCHEMA = "attack-coverage/1"
 # v4：M1 证据等级门禁——ATK「未命中」新增 verified_by/attempt_id/evidence 字段；
 # 推演/走读判「未命中」且影响面属功能/数据/权限时须解释或复打；practical 未命中
 # 须挂 E1 执行记录或落盘证据。同一份台账在 v3 与 v4 下可能得到不同 verdict_ceiling。
-TOOL_VERSION = "6"  # v1.56：S2 持久化零一致性路径 / S3 逐轴覆盖 / S4 计划参数对照 / S5 绕径披露
+TOOL_VERSION = "7"  # v4.1 D9：独立判据证据须落盘可读 + 弱化调用通知压上限
 
 # 路径类型：positive 表示"确认功能可用"，其余全部是攻击维度（非正向）。
 ATTACK_PATH_TYPES = (
@@ -114,6 +114,15 @@ ORACLE_SCOPES = ("cross_system", "cross_module", "same_backend")
 SUSPICIOUS_PHRASES = ("应该没问题", "大概没问题", "似乎没问题",
                       "看起来没问题", "可能没问题", "暂时没问题", "应该正常",
                       "估计没问题", "基本上没问题")
+
+# v4.1 D9-2：弱化/豁免/未走台账类通知。这类通知本身说明某一项核对没有真正发生，
+# 或某种绕径被观察到却仍被当作证据——出现任何一条时，结论上限不得再是「通过」。
+# 只收「核对机制被绕过」的通知，不收纯披露（密度低、方法少、计划外发现、ATK 停滞等）。
+WEAKENING_NOTICE_CODES = (
+    "plan_cross_check_absent",      # 未与对抗 plan 交叉核对风险面
+    "driver_forbidden_observed",    # 记录里出现绕径驱动，不得作为通过证据
+    "probe_inputs_unexecuted",      # plan 声明了探针参数但台账无执行留痕
+)
 
 
 SURF_ID_RE = re.compile(r"^SURF-[A-Za-z0-9][A-Za-z0-9_.:-]*$")
@@ -262,7 +271,34 @@ def _oracle_scope_problem(rec):
     return None
 
 
-def _oracle_unproven(rec):
+def _evidence_file_problem(rec, evidence_root=None):
+    """v4.1 D9-1：证据路径必须指向存在且非空的文件。
+
+    旧口径只判「evidence 列表非空」：写个不存在的路径就算有证据，导致
+    `oracle_source=independent` 可以靠凑字段过关。这里按真实执行证据复核：
+    相对路径相对 `evidence_root`（CLI 取台账所在目录）解析；目录、0 字节文件、
+    URL 或不存在的路径一律不算可复核证据。
+    """
+    paths = _evidence_list(rec)
+    if not paths:
+        return "没有证据路径，独立判据无法复核"
+    base = Path(evidence_root) if evidence_root else Path.cwd()
+    bad = []
+    for raw in paths:
+        path = Path(raw)
+        if not path.is_absolute():
+            path = base / path
+        try:
+            if not path.is_file() or path.stat().st_size == 0:
+                bad.append(raw)
+        except OSError:
+            bad.append(raw)
+    if bad:
+        return f"证据路径不存在或为空文件（{len(bad)} 条：{bad[:3]}），独立判据无法复核"
+    return None
+
+
+def _oracle_unproven(rec, evidence_root=None):
     """声明 independent 但拿不出独立通道 → 返回原因，否则 None。"""
     channel = str(rec.get("oracle_channel") or "").strip()
     if not channel:
@@ -273,12 +309,10 @@ def _oracle_unproven(rec):
     scope_problem = _oracle_scope_problem(rec)
     if scope_problem:
         return scope_problem
-    if not _evidence_list(rec):
-        return "没有证据路径，独立判据无法复核"
-    return None
+    return _evidence_file_problem(rec, evidence_root)
 
 
-def _oracle_gap_category(rec):
+def _oracle_gap_category(rec, evidence_root=None):
     """判据缺口的分类：no_criterion（无判据占位）/ no_evidence（缺真实执行证据）。
 
     分开处理的理由：两者的补法不同——前者要补一条真正的独立通道，
@@ -296,8 +330,9 @@ def _oracle_gap_category(rec):
         if scope_problem.startswith("oracle_scope=same_backend"):
             return "no_criterion", scope_problem
         return "same_source_unverified", scope_problem
-    if not _evidence_list(rec):
-        return "no_evidence", "没有证据路径，独立判据无法复核"
+    problem = _evidence_file_problem(rec, evidence_root)
+    if problem:
+        return "no_evidence", problem
     return None, None
 
 
@@ -859,7 +894,7 @@ def analyse(records, density_threshold=DEFAULT_DENSITY_THRESHOLD,
             plan_directions=None, plan_meta=None,
             surf_linkage_threshold=DEFAULT_SURF_LINKAGE, amend_note=None,
             atk_entries=None, reviews=None, prev_atk_entries=None,
-            atk_absent_reason=None, replay_notes=None):
+            atk_absent_reason=None, replay_notes=None, evidence_root=None):
 
     records = _normalize_events(records)
     total = len(records)
@@ -912,10 +947,10 @@ def analyse(records, density_threshold=DEFAULT_DENSITY_THRESHOLD,
         source = source if source in ORACLE_SOURCES else "unknown"
         oracle[source] += 1
         if source == "independent":
-            why = _oracle_unproven(rec)
+            why = _oracle_unproven(rec, evidence_root)
             if why:
                 unproven.append((rec.get("id") or rec.get("case_id") or "?", why))
-                category, _reason = _oracle_gap_category(rec)
+                category, _reason = _oracle_gap_category(rec, evidence_root)
                 oracle_gaps[category].append((rec.get("id") or rec.get("case_id") or "?", why))
 
         mode = str(rec.get("discovery_mode") or "").strip().lower()
@@ -999,7 +1034,8 @@ def analyse(records, density_threshold=DEFAULT_DENSITY_THRESHOLD,
                 # 支持覆盖 = 有结果 + 独立判据 + 有证据 + 假设锐利。缺任一项都不算覆盖：
                 # "写了一句预测"不等于"这个面被打过"；空话假设不计覆盖但保留披露。
                 if (outcome in ("broken", "held", "blocked") and vague_reason is None
-                        and source == "independent" and _oracle_unproven(rec) is None):
+                        and source == "independent"
+                        and _oracle_unproven(rec, evidence_root) is None):
                     bucket["supported"] += 1
 
         probes = rec.get("probes")
@@ -1665,7 +1701,13 @@ def analyse(records, density_threshold=DEFAULT_DENSITY_THRESHOLD,
         "atk_stagnant_checked": prev_atk_entries is not None,
         "gaps": gaps,
         "notices": notices,
-        "verdict_ceiling": "待核实" if gaps else "通过",
+        # v4.1 D9-2：通知说「压待核实」而顶层写「通过」是自相矛盾的产物。
+        # 弱化调用不塞进 gaps（它不是"缺证据"而是"核对没发生"），但必须压上限，
+        # 并把压档依据单独列出，便于门禁链与本脚本结论对齐。
+        "weakening_notices": [n["code"] for n in notices
+                              if n.get("code") in WEAKENING_NOTICE_CODES],
+        "verdict_ceiling": "待核实" if gaps or any(
+            n.get("code") in WEAKENING_NOTICE_CODES for n in notices) else "通过",
         "scope": "只判攻击面覆盖与判据独立性，不判缺陷有无、不替代对抗门禁与探索门禁",
     }
 
@@ -1826,6 +1868,8 @@ def main(argv=None):
     parser.add_argument("--replay-note",
                         help="不复打理由 JSON：{\"SURF-01\": \"…\"} 或 [{\"surface\",\"reason\"}]；"
                              "点名风险面并引用既有观察，供 N6 单一方法高风险面对账")
+    parser.add_argument("--evidence-root",
+                        help="独立判据证据的解析根目录（默认为台账所在目录）")
     parser.add_argument("--density-threshold", type=float, default=DEFAULT_DENSITY_THRESHOLD)
     parser.add_argument("--independent-rate", type=float, default=DEFAULT_INDEPENDENT_RATE)
     parser.add_argument("--surf-linkage", type=float, default=DEFAULT_SURF_LINKAGE)
@@ -1870,7 +1914,8 @@ def main(argv=None):
                          reviews=reviews,
                          prev_atk_entries=_load_atk(args.atk_prev) if args.atk_prev else None,
                          atk_absent_reason=args.atk_absent_reason,
-                         replay_notes=replay_notes)
+                         replay_notes=replay_notes,
+                         evidence_root=args.evidence_root or Path(args.ledger).parent)
     except (ValueError, OSError, json.JSONDecodeError) as exc:
         # 输入/解析错误以 2 退出——与包内其它脚本（adversarial_gate /
         # execution_ledger / challenge_summary / finding_summary）口径一致，
@@ -1883,7 +1928,7 @@ def main(argv=None):
     if args.emit_csv:
         _emit_csv(result, args.emit_csv)
     print(json.dumps(result, ensure_ascii=False, indent=2))
-    if args.enforce and result["gaps"]:
+    if args.enforce and (result["gaps"] or result.get("weakening_notices")):
         return 2
     return 0
 

@@ -55,6 +55,8 @@ description: 砺衡专家包内 skill：需求评审。收到需求文档/正文
 
 批判者立场同样适用于需求文档：评审时**默认假设需求可能错、漏、自相矛盾**，显式产出伴随文件 `requirement-issues.json`（评审根对象 additionalProperties:false，可疑点不入根对象，与负面断言同走外部数组）：每条含 `type`（missing=需求遗漏 / conflict=需求冲突 / hidden_assumption=隐含假设 / business_sanity=业务合理性存疑）、`area`（涉及的功能点/规则位置）、`description`（可疑点内容与怀疑依据），可附 `id`（RI- 前缀）。经 `review_bridge.py --requirements-input` 映射为 `origin=requirement_issues` 的探针草稿，判据来源为 `req_issue`——其探针产物**只能归需求问题分账或待业务确认**，不得直接判产品缺陷（纪律见专家包 references 树的 `oracle-contract.md`）。评审阶段只登记可疑点与怀疑依据，不冒充已验证的需求缺陷。
 
+六类质疑角度（需求内部两处口径对照、同类模块口径对照、未定义边界、权限矩阵完整性、文案承诺与行为对照、空数据/零记录与不适用之辨）的"问什么"与"去哪里找反例"见 `../../references/requirement-challenge.md`；需求层没有探针可打，靠这六角度产出可疑点，再交下游定判据。
+
 ## 命令
 
 ```bash

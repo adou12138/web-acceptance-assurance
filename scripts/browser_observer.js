@@ -10,6 +10,132 @@
   const FIXTURE_STRONG = ['受控', '夹具', '预埋', '非生产', '非用户生产', 'sandbox', 'fixture', 'not production', 'non-production'];
   const FIXTURE_WEAK = ['样例', '示例', '演示', '测试站', '自测', 'demo', 'sample', 'test page'];
 
+  const ATTACK_SURFACE_VERSION = '1.0';
+  const ATTACK_SURFACE_LIMITS = { constraints: 600, ids: 300, controls: 1000, list_params: 200, status_words: 100, edges: 800, apis: 200 };
+  const STATUS_WORDS = ['草稿', '待审核', '待审', '审核中', '已驳回', '已发布', '已下线', '已归档', '已删除',
+    '处理中', '进行中', '已暂停', '已完成', '失败', '待支付', '已支付', '已退款'];
+  const LIST_PARAM_KINDS = ['filter', 'sort', 'page', 'pageSize', 'search'];
+  const RESOURCE_ATTRS = ['data-id', 'data-key', 'data-uid'];
+
+  function safeAttr(element, name) {
+    try { return element && typeof element.getAttribute === 'function' ? element.getAttribute(name) : null; } catch (_) { return null; }
+  }
+
+  function hasAttr(element, name) {
+    try { return Boolean(element && typeof element.hasAttribute === 'function' && element.hasAttribute(name)); } catch (_) { return false; }
+  }
+
+  function cleanText(value, limit) {
+    if (value === null || value === undefined) return '';
+    const text = String(value).replace(/\s+/g, ' ').trim();
+    return text.length > limit ? text.slice(0, limit) : text;
+  }
+
+  function recordList(value, limit) {
+    if (!Array.isArray(value)) return [];
+    return value.slice(0, limit).filter(isRecord);
+  }
+
+  function classifyParam(name) {
+    const lower = String(name).toLowerCase();
+    if (/^(page|page_no|pageno|p|offset|start)$/.test(lower)) return 'page';
+    if (/^(page_size|pagesize|size|limit|per_page|perpage|pagecount)$/.test(lower)) return 'pageSize';
+    if (/^(sort|sort_by|sortby|order|order_by|orderby|direction)$/.test(lower)) return 'sort';
+    if (/^(q|kw|keyword|keywords|search|query|term)$/.test(lower)) return 'search';
+    return 'filter';
+  }
+
+  function resourceIdFrom(pathname) {
+    const segments = String(pathname || '').split('/');
+    for (let index = 0; index < segments.length; index += 1) {
+      const value = segments[index];
+      if (!value) continue;
+      if (/^\d{2,}$/.test(value) || /^[0-9a-f]{8,}$/i.test(value) || /^[A-Za-z]{1,6}[-_]?\d{2,}$/.test(value)) {
+        const template = segments.slice();
+        template[index] = '{id}';
+        return { idParam: 'path[' + index + ']', idValue: value, template: template.join('/') || '/' };
+      }
+    }
+    return null;
+  }
+
+  function emptyAttackSurface(note) {
+    return {
+      schemaVersion: ATTACK_SURFACE_VERSION,
+      status: 'not-collected',
+      constraints: [],
+      ids: [],
+      controls: [],
+      list_params: [],
+      status_words: [],
+      links: { edges: [], shared_apis: [] },
+      note: note || '未采集攻击面：需要在浏览器内运行 collect()，或向 evaluateFacts 传入 attackSurface'
+    };
+  }
+
+  function normalizeAttackSurface(raw) {
+    if (raw === undefined || raw === null) return emptyAttackSurface();
+    if (!isRecord(raw)) throw new TypeError('attackSurface必须是对象');
+    const result = emptyAttackSurface('');
+    result.note = '';
+    result.status = raw.status === 'incomplete' ? 'incomplete' : 'collected';
+    result.constraints = recordList(raw.constraints, ATTACK_SURFACE_LIMITS.constraints).map(item => ({
+      selector: cleanText(item.selector, 200),
+      tag: cleanText(item.tag, 20),
+      type: cleanText(item.type, 30),
+      required: item.required === true,
+      min: cleanText(item.min, 40) || null,
+      max: cleanText(item.max, 40) || null,
+      minlength: cleanText(item.minlength, 10) || null,
+      maxlength: cleanText(item.maxlength, 10) || null,
+      pattern: cleanText(item.pattern, 200) || null,
+      step: cleanText(item.step, 20) || null,
+      accept: cleanText(item.accept, 120) || null,
+      multiple: item.multiple === true
+    }));
+    result.ids = recordList(raw.ids, ATTACK_SURFACE_LIMITS.ids).map(item => ({
+      kind: ['link', 'request', 'attribute'].includes(item.kind) ? item.kind : 'link',
+      selector: cleanText(item.selector, 200),
+      template: cleanText(item.template, 300),
+      idParam: cleanText(item.idParam, 80) || null,
+      idValue: cleanText(item.idValue, 80) || null
+    })).filter(item => item.template || item.idValue);
+    result.controls = recordList(raw.controls, ATTACK_SURFACE_LIMITS.controls).map(item => ({
+      selector: cleanText(item.selector, 200),
+      tag: cleanText(item.tag, 20),
+      role: cleanText(item.role, 40) || null,
+      name: item.hasAccessibleName === false ? '' : cleanText(item.name, 120),
+      kind: cleanText(item.kind, 40) || null,
+      disabled: item.disabled === true,
+      tabindex: Number.isInteger(item.tabindex) ? item.tabindex : null
+    })).filter(item => item.selector);
+    result.list_params = recordList(raw.list_params, ATTACK_SURFACE_LIMITS.list_params).map(item => ({
+      name: cleanText(item.name, 80),
+      kind: LIST_PARAM_KINDS.includes(item.kind) ? item.kind : 'filter',
+      value: item.value === null || item.value === undefined ? null : cleanText(item.value, 120),
+      selector: cleanText(item.selector, 200) || null
+    })).filter(item => item.name);
+    const seenWords = new Set();
+    result.status_words = recordList(raw.status_words, ATTACK_SURFACE_LIMITS.status_words).map(item => ({
+      word: cleanText(item.word, 60),
+      selector: cleanText(item.selector, 200) || null
+    })).filter(item => item.word && !seenWords.has(item.word) && seenWords.add(item.word));
+    const links = isRecord(raw.links) ? raw.links : {};
+    result.links = {
+      edges: recordList(links.edges, ATTACK_SURFACE_LIMITS.edges).map(item => ({
+        from: cleanText(item.from, 300),
+        to: cleanText(item.to, 300),
+        kind: cleanText(item.kind, 40) || 'nav'
+      })).filter(item => item.from || item.to),
+      shared_apis: recordList(links.shared_apis, ATTACK_SURFACE_LIMITS.apis).map(item => ({
+        path: cleanText(item.path, 300),
+        pages: (Array.isArray(item.pages) ? item.pages : []).map(page => cleanText(page, 300)).filter(Boolean).slice(0, 50)
+      })).filter(item => item.path)
+    };
+    return result;
+  }
+
+
   function validateOptions(options) {
     if (!isRecord(options)) throw new TypeError('options必须是对象');
     if (options.collectPerformance !== undefined && typeof options.collectPerformance !== 'boolean') {
@@ -237,6 +363,7 @@
       }
     }
     const elements = facts.elements.map(elementMetadata);
+    const attackSurface = normalizeAttackSurface(facts.attackSurface);
     const scan = facts.scan;
     if (scan !== undefined && (!isRecord(scan) || !Number.isInteger(scan.totalNodes) || scan.totalNodes < 0 ||
         !Number.isInteger(scan.scannedNodes) || scan.scannedNodes < 0 || scan.scannedNodes > scan.totalNodes || typeof scan.truncated !== 'boolean')) {
@@ -254,6 +381,7 @@
           keywords: [...facts.fixture.keywords] } : { declared: false, declaredBy: [], keywords: [] } },
       coverage: scan ? { totalNodes: scan.totalNodes, scannedNodes: scan.scannedNodes, truncated: scan.truncated } :
         { totalNodes: null, scannedNodes: null, truncated: false },
+      attackSurface,
       candidates: elements.filter(element => element.interactive === true || ['a', 'button', 'form', 'input', 'select', 'textarea'].includes(element.tag)),
       focusedInput: facts.focusedInput ? elementMetadata(facts.focusedInput, -1) : null,
       findings: [],
@@ -264,6 +392,7 @@
         '未读取完整无障碍树、跨源iframe、Shadow DOM，也不测量布局位移、动画过程与富媒体遮挡',
         'viewport元信息只按文档声明判断，不代表真机缩放后的实际观感；桌面视口下影响需移动模拟复核',
         '不读取表单value；正文、名称与href仅在页面内判断布尔或分类，不输出原文；页面title与去除凭据/query/hash后的URL路径仍可能含敏感信息',
+        '攻击面清单来自当前文档的DOM/URL/Performance记录，跨源iframe、Shadow DOM与未发起的请求不可见；资源ID只用于"换ID越权"候选，不代表已经越权',
         'renderedNodeCount为本次扫描内具有可见布局框的元素数；可见不保证未被其他元素遮挡']
     };
     if (result.page.fixture.declared) {
@@ -277,6 +406,7 @@
       result.candidates = [];
       result.focusedInput = null;
       result.performance = performanceSummary(null, false);
+      result.attackSurface = emptyAttackSurface('目标 origin 不匹配，未采信页面攻击面');
       return result;
     }
     const candidate = (code, evidence, reason) => {
@@ -448,6 +578,148 @@
       if (interactive || ['a', 'form', 'img'].includes(tag) || item.textClipped) facts.elements.push(item);
       if (element === doc.activeElement && ['input', 'select', 'textarea'].includes(tag) && visible) facts.focusedInput = item;
     }
+    const selectorCache = new WeakMap();
+    function selectorOf(element) {
+      if (!element) return '';
+      if (selectorCache.has(element)) return selectorCache.get(element);
+      let selector = '';
+      try {
+        if (element.id) selector = '#' + String(element.id).replace(/[^\w-]/g, '');
+        if (!selector) {
+          const name = cleanText(safeAttr(element, 'name'), 80);
+          if (name) selector = (element.localName || '*') + '[name="' + name.replace(/["\\]/g, '') + '"]';
+        }
+        if (!selector) {
+          let index = 1;
+          let sibling = element;
+          try {
+            while (sibling && sibling.previousElementSibling) { index += 1; sibling = sibling.previousElementSibling; }
+          } catch (_) { index = 1; }
+          selector = (element.localName || '*') + ':nth-of-type(' + index + ')';
+        }
+      } catch (_) {
+        selector = element.localName || '*';
+      }
+      selectorCache.set(element, selector);
+      return selector;
+    }
+    function collectAttackSurface() {
+      const surface = { status: facts.scan && facts.scan.truncated ? 'incomplete' : 'collected',
+        constraints: [], ids: [], controls: [], list_params: [], status_words: [],
+        links: { edges: [], shared_apis: [] } };
+      let pageUrl;
+      try { pageUrl = new URL(facts.url); } catch (_) { pageUrl = null; }
+      const baseOrigin = pageUrl ? pageUrl.origin : '';
+      const currentPath = pageUrl ? pageUrl.pathname : '';
+      if (pageUrl) {
+        try {
+          for (const [name, value] of pageUrl.searchParams) {
+            surface.list_params.push({ name: cleanText(name, 80), kind: classifyParam(name),
+              value: cleanText(value, 120), selector: 'location' });
+          }
+        } catch (_) { /* 查询串不可解析时留空，不猜 */ }
+      }
+      const nodes = doc.getElementsByTagName('*') || [];
+      const limit = Math.min(nodes.length, scannedNodes);
+      for (let index = 0; index < limit; index += 1) {
+        const element = nodes[index];
+        if (!element || typeof element.localName !== 'string') continue;
+        const tag = element.localName;
+        const selector = selectorOf(element);
+        const role = cleanText(safeAttr(element, 'role'), 40);
+        const type = cleanText(element.type || safeAttr(element, 'type') || (tag === 'select' || tag === 'textarea' ? tag : 'text'), 30);
+        if (['input', 'select', 'textarea'].includes(tag)) {
+          surface.constraints.push({ selector, tag, type,
+            required: element.required === true || hasAttr(element, 'required'),
+            min: cleanText(safeAttr(element, 'min'), 40),
+            max: cleanText(safeAttr(element, 'max'), 40),
+            minlength: cleanText(safeAttr(element, 'minlength'), 10),
+            maxlength: cleanText(safeAttr(element, 'maxlength'), 10),
+            pattern: cleanText(safeAttr(element, 'pattern'), 200),
+            step: cleanText(safeAttr(element, 'step'), 20),
+            accept: cleanText(safeAttr(element, 'accept'), 120),
+            multiple: hasAttr(element, 'multiple') || element.multiple === true });
+        }
+        const interactive = ['button', 'input', 'select', 'textarea', 'summary'].includes(tag) ||
+          (tag === 'a' && hasAttr(element, 'href')) ||
+          ['button', 'link', 'checkbox', 'radio', 'textbox', 'combobox', 'switch', 'tab', 'menuitem', 'slider'].includes(role) ||
+          (hasAttr(element, 'tabindex') && Number(element.tabIndex) >= 0) || element.isContentEditable === true;
+        if (interactive) {
+          const named = hasName(element);
+          surface.controls.push({ selector, tag, role: role || null, kind: role || type || tag,
+            hasAccessibleName: named, name: named ? cleanText(element.textContent || safeAttr(element, 'aria-label') || safeAttr(element, 'title'), 120) : '',
+            disabled: element.disabled === true || hasAttr(element, 'disabled'),
+            tabindex: Number.isInteger(element.tabIndex) ? element.tabIndex : null });
+        }
+        if (tag === 'a') {
+          const href = safeAttr(element, 'href');
+          if (href && href.trim() && !/^\s*(javascript:|#)/i.test(href) && baseOrigin) {
+            try {
+              const target = new URL(href, facts.url);
+              if (target.origin === baseOrigin) {
+                surface.links.edges.push({ from: currentPath, to: target.pathname, kind: 'nav' });
+                const resource = resourceIdFrom(target.pathname);
+                if (resource) surface.ids.push({ kind: 'link', selector, ...resource });
+              }
+            } catch (_) { /* 非法href不产生链接边 */ }
+          }
+        }
+        for (const attribute of RESOURCE_ATTRS) {
+          const value = cleanText(safeAttr(element, attribute), 80);
+          if (value && /\d{2,}/.test(value)) {
+            surface.ids.push({ kind: 'attribute', selector, idParam: attribute,
+              idValue: value, template: attribute + '={' + attribute + '}' });
+          }
+        }
+        if (tag === 'select') {
+          const name = cleanText(safeAttr(element, 'name'), 80);
+          if (name) surface.list_params.push({ name, kind: classifyParam(name),
+            value: cleanText(element.value, 120) || null, selector });
+        }
+      }
+      let bodyText = '';
+      try { bodyText = String((doc.body && doc.body.textContent) || ''); } catch (_) { bodyText = ''; }
+      if (bodyText) {
+        const matched = STATUS_WORDS.filter(word => bodyText.includes(word));
+        // "待审核" 命中时不再重复登记子串 "待审"：否则会凭空多出一个状态，污染迁移矩阵。
+        const distinct = matched.filter(word => !matched.some(other => other !== word && other.includes(word)));
+        for (const word of distinct) surface.status_words.push({ word, selector: 'body' });
+      }
+      try {
+        if (win.performance && typeof win.performance.getEntriesByType === 'function') {
+          const apis = new Map();
+          for (const entry of win.performance.getEntriesByType('resource') || []) {
+            if (!entry || typeof entry.name !== 'string') continue;
+            let parsed;
+            try { parsed = new URL(entry.name); } catch (_) { continue; }
+            if (!baseOrigin || parsed.origin !== baseOrigin) continue;
+            if (/\.(?:js|mjs|css|png|jpe?g|gif|svg|ico|woff2?|ttf|map)$/i.test(parsed.pathname)) continue;
+            const resource = resourceIdFrom(parsed.pathname);
+            const template = resource ? resource.template : parsed.pathname;
+            if (resource) surface.ids.push({ kind: 'request', selector: 'performance', ...resource });
+            if (!apis.has(template)) apis.set(template, { path: template, pages: [] });
+            const bucket = apis.get(template);
+            if (currentPath && !bucket.pages.includes(currentPath)) bucket.pages.push(currentPath);
+          }
+          surface.links.shared_apis = Array.from(apis.values());
+        }
+      } catch (_) { /* Performance 不可用时不伪造共用接口 */ }
+      const dedupe = (rows, keyOf) => {
+        const seen = new Set();
+        return rows.filter(item => {
+          const key = keyOf(item);
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        });
+      };
+      surface.ids = dedupe(surface.ids, item => [item.kind, item.template, item.idValue].join('|')).slice(0, ATTACK_SURFACE_LIMITS.ids);
+      surface.controls = dedupe(surface.controls, item => [item.selector, item.tag, item.kind].join('|')).slice(0, ATTACK_SURFACE_LIMITS.controls);
+      surface.list_params = dedupe(surface.list_params, item => [item.name, item.value, item.selector].join('|')).slice(0, ATTACK_SURFACE_LIMITS.list_params);
+      surface.constraints = surface.constraints.slice(0, ATTACK_SURFACE_LIMITS.constraints);
+      surface.links.edges = dedupe(surface.links.edges, item => [item.from, item.to].join('|')).slice(0, ATTACK_SURFACE_LIMITS.edges);
+      return surface;
+    }
     for (let index = 0; index < scannedNodes; index += 1) metadata(nodes[index], index);
     const clippedElements = facts.elements.filter(item => item.textClipped === true);
     if (clippedElements.length > 1) {
@@ -496,10 +768,22 @@
       }
       facts.performance = perf;
     }
+    facts.attackSurface = collectAttackSurface();
     return evaluateFacts(facts, options);
   }
 
-  const api = { collect, evaluateFacts };
+  const api = { collect, evaluateFacts, emptyAttackSurface, normalizeAttackSurface };
+  const isNodeMain = typeof module === 'object' && module !== null && typeof module.exports === 'object' &&
+    typeof require === 'function' && require.main === module;
+  if (isNodeMain) {
+    const argv = typeof process === 'object' && process ? process.argv.slice(2) : [];
+    if (argv.includes('--schema-only')) {
+      process.stdout.write(JSON.stringify(emptyAttackSurface('schema-only：空样例，只声明六段结构与字段类型'), null, 2) + '\n');
+      process.exit(0);
+    }
+    process.stderr.write('用法: node scripts/browser_observer.js --schema-only\n');
+    process.exit(2);
+  }
   if (typeof module === 'object' && module !== null && module.exports) module.exports = api;
   return api;
 })()

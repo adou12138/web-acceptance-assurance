@@ -43,7 +43,7 @@ PROBE_TYPES = {"challenge", "fault_injection", "timing", "permission",
                "visual_walkthrough", "copy_audit", "heuristic_review",
                "consistency", "regression"}
 # 方法库与坑点模板的稳定 ID（与 references/probe-playbook.md 同步；模板编号以文档 A 节为准）
-PLAYBOOK_TEMPLATES = {f"P{i}" for i in range(1, 26)}
+PLAYBOOK_TEMPLATES = {f"P{i}" for i in range(1, 42)}
 METHOD_IDS = {"equivalence", "boundary", "decision_table", "state_transition", "combinatorial",
               "differential", "metamorphic", "fault_injection", "concurrency", "rollback",
               "visual_walkthrough", "copy_audit", "heuristic_review", "consistency_check",

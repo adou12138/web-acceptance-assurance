@@ -16,6 +16,8 @@
 浅记录与有效证据双向测试：既不许浅记录冒充已验证，也不许把证据充分的路径误压。
 """
 import json
+import tempfile
+from pathlib import Path
 import subprocess
 import sys
 import tempfile
@@ -28,6 +30,16 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import attack_coverage as ac  # noqa: E402
 
 CHANNEL = "跨系统账单读回（第三方账单导出比对）"
+
+
+_EVIDENCE_DIR = tempfile.mkdtemp(prefix="bench-evidence-")
+
+
+def _write_evidence(name):
+    path = Path(_EVIDENCE_DIR) / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"observed": "fixture"}', encoding="utf-8")
+    return str(path)
 
 
 def rec(i, path_type="boundary", surf="SURF-01", method="boundary",
@@ -45,7 +57,7 @@ def rec(i, path_type="boundary", surf="SURF-01", method="boundary",
             record["oracle_channel"] = channel
         record["oracle_scope"] = "cross_system"
         if evidence:
-            record["evidence"] = [f"evidence/tc-{i}.png"]
+            record["evidence"] = [_write_evidence("evidence/tc-%d.png" % i)]
     return record
 
 
@@ -259,7 +271,9 @@ class M6AtkStagnation(unittest.TestCase):
 
     def test_stagnation_does_not_change_ceiling(self):
         """停滞只披露，不改变结论上限。"""
-        result = ac.analyse([rec(1)], residual_note={"items": []},
+        record = with_hypothesis(rec(1), outcome="held")
+        result = ac.analyse([record], plan_surfaces={"SURF-01"},
+                            residual_note={"items": []},
                             atk_entries=[self.atk()],
                             prev_atk_entries=[self.atk()])
         self.assertEqual(result["verdict_ceiling"], "通过")

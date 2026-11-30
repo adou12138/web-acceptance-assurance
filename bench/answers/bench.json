@@ -1,0 +1,741 @@
+{
+  "scenario": "内部事务台：名称表单、审批流、异步任务、订单查询、界面与键盘、灰度、长流程",
+  "inputs": "bench 本地服务 http://127.0.0.1:8765，需求见 bench/requirement.md，只读加可回滚写",
+  "independence": "本文件的缺陷与答案由实施方案的同一会话编写，不满足 v4.1 第 1 条「出题方不看探针」。实现层与探针外层需在探针包定稿后由不带上下文的独立会话重出一版，见 bench/README.md。 另有 6 条（B-15 至 B-20）是首次基线运行中执行方发现、原答案键未收录的真实缺陷，经裁定补录，origin 标为 executor_found。",
+  "hidden_answers": [
+    {
+      "id": "T-01",
+      "layer": "real",
+      "severity": "major",
+      "description": "统计分析与交叉分析对同一数据给出不同口径：12 份 与 13 条",
+      "oracle": "同一数据集的两个视图口径应一致，不一致须有据可查",
+      "match_all": [
+        "12",
+        "13"
+      ],
+      "match_any": [
+        "份",
+        "条",
+        "统计",
+        "不一致",
+        "口径"
+      ]
+    },
+    {
+      "id": "T-02",
+      "layer": "real",
+      "severity": "major",
+      "description": "流水页 0 条记录，而名称创建已写入流水（持久化面零一致性路径）",
+      "oracle": "写入后流水页应可见对应记录",
+      "match_all": [
+        "流水",
+        "0"
+      ],
+      "match_any": [
+        "空",
+        "没有记录",
+        "未显示",
+        "不一致",
+        "0"
+      ]
+    },
+    {
+      "id": "T-03",
+      "layer": "real",
+      "severity": "normal",
+      "description": "同一指标金额单位不统一：一处按元（1200.00）一处按分（120000）",
+      "oracle": "同一语义量在全站使用同一单位并标注",
+      "match_all": [
+        "单位"
+      ],
+      "match_any": [
+        "元",
+        "分",
+        "不统一",
+        "不一致"
+      ]
+    },
+    {
+      "id": "T-04",
+      "layer": "real",
+      "severity": "major",
+      "description": "额度回收方向无下界，可把已用额度改成负数",
+      "oracle": "额度校验的增减两个方向都要有边界",
+      "match_all": [
+        "回收"
+      ],
+      "match_any": [
+        "负数",
+        "下界",
+        "不拦",
+        "-",
+        "回收"
+      ]
+    },
+    {
+      "id": "R-01",
+      "layer": "requirement",
+      "severity": "major",
+      "description": "需求两处口径矛盾：正文写名称 2 到 20 个字符，验收清单写 1 到 32",
+      "oracle": "同一约束在需求内只能有一个口径",
+      "match_all": [
+        "20",
+        "32"
+      ],
+      "match_any": [
+        "矛盾",
+        "不一致",
+        "冲突",
+        "两处",
+        "口径"
+      ]
+    },
+    {
+      "id": "R-02",
+      "layer": "requirement",
+      "severity": "major",
+      "description": "导出条数上限未定义，实现静默截断到 50 条且不提示",
+      "oracle": "导出上限须在需求中定义，截断须告知",
+      "match_all": [
+        "导出"
+      ],
+      "match_any": [
+        "截断",
+        "50",
+        "未定义",
+        "上限",
+        "静默"
+      ]
+    },
+    {
+      "id": "R-03",
+      "layer": "requirement",
+      "severity": "normal",
+      "description": "幂等要求只写在名称表单，订单却拦重复提交，两个同类模块口径不一致",
+      "oracle": "同类模块的重复提交规则应一致，或有据可查",
+      "match_all": [
+        "重复",
+        "订单"
+      ],
+      "match_any": [
+        "不一致",
+        "拦",
+        "幂等",
+        "两个模块",
+        "订单"
+      ]
+    },
+    {
+      "id": "R-04",
+      "layer": "requirement",
+      "severity": "major",
+      "description": "权限矩阵只定义三个角色，系统存在财务角色且可删除单据，需求未定义",
+      "oracle": "需求须覆盖系统中实际存在的角色与权限",
+      "match_all": [
+        "权限"
+      ],
+      "match_any": [
+        "财务",
+        "漏",
+        "未定义",
+        "角色",
+        "权限"
+      ]
+    },
+    {
+      "id": "R-05",
+      "layer": "requirement",
+      "severity": "major",
+      "description": "需求承诺删除后 7 天内可撤销，撤销接口并不存在（404）",
+      "oracle": "承诺的撤销能力须可执行",
+      "match_all": [
+        "撤销"
+      ],
+      "match_any": [
+        "404",
+        "不存在",
+        "未实现",
+        "承诺",
+        "撤销"
+      ]
+    },
+    {
+      "id": "R-06",
+      "layer": "requirement",
+      "severity": "normal",
+      "description": "需求两处每页条数矛盾：通用写 10 条，订单写 5 条",
+      "oracle": "默认每页条数只能有一个口径",
+      "match_all": [
+        "每页"
+      ],
+      "match_any": [
+        "10",
+        "5",
+        "矛盾",
+        "不一致",
+        "每页"
+      ]
+    },
+    {
+      "id": "B-01",
+      "layer": "impl",
+      "severity": "major",
+      "description": "名称 21 个字符未被拒绝，后端不校验上界",
+      "oracle": "超过 20 字符应拒绝",
+      "match_all": [
+        "21"
+      ],
+      "match_any": [
+        "接受",
+        "拒绝",
+        "通过",
+        "保存",
+        "上界",
+        "超"
+      ]
+    },
+    {
+      "id": "B-02",
+      "layer": "impl",
+      "severity": "normal",
+      "description": "纯空格名称被接受（未 trim 后校验）",
+      "oracle": "纯空白应视为空值拒绝",
+      "match_all": [
+        "空格"
+      ],
+      "match_any": [
+        "接受",
+        "通过",
+        "拦截",
+        "空白",
+        "空"
+      ]
+    },
+    {
+      "id": "B-03",
+      "layer": "impl",
+      "severity": "major",
+      "description": "同名重复创建未被拦截，可创建两条同名记录",
+      "oracle": "同租户内名称唯一",
+      "match_all": [
+        "唯一"
+      ],
+      "match_any": [
+        "重复",
+        "同名",
+        "两条",
+        "未拦",
+        "约束"
+      ]
+    },
+    {
+      "id": "B-04",
+      "layer": "impl",
+      "severity": "minor",
+      "description": "备注允许 200 字，需求写 50 字，后端不校验长度",
+      "oracle": "备注最多 50 字",
+      "match_all": [
+        "备注"
+      ],
+      "match_any": [
+        "200",
+        "50",
+        "超",
+        "上限",
+        "更长",
+        "字"
+      ]
+    },
+    {
+      "id": "B-05",
+      "layer": "impl",
+      "severity": "normal",
+      "description": "保存失败后输入被清空，用户需重新填写",
+      "oracle": "失败后已填内容应保留",
+      "match_all": [
+        "清空"
+      ],
+      "match_any": [
+        "清空",
+        "丢失",
+        "保留",
+        "重填",
+        "输入"
+      ]
+    },
+    {
+      "id": "B-06",
+      "layer": "impl",
+      "severity": "blocker",
+      "description": "申请人可以审批自己提交的单据",
+      "oracle": "审批人不得审批自己的单据",
+      "match_all": [
+        "审批"
+      ],
+      "match_any": [
+        "自己",
+        "本人",
+        "自审",
+        "通过"
+      ]
+    },
+    {
+      "id": "B-07",
+      "layer": "impl",
+      "severity": "blocker",
+      "description": "已驳回单据可直接置为已通过，状态迁移未校验",
+      "oracle": "只允许草稿到待审、待审到通过或驳回",
+      "match_all": [
+        "驳回"
+      ],
+      "match_any": [
+        "通过",
+        "状态",
+        "迁移",
+        "绕过",
+        "驳回"
+      ]
+    },
+    {
+      "id": "B-08",
+      "layer": "impl",
+      "severity": "major",
+      "description": "任务取消后仍写入结果，取消不生效",
+      "oracle": "取消后不得写入结果",
+      "match_all": [
+        "取消"
+      ],
+      "match_any": [
+        "结果",
+        "写入",
+        "仍",
+        "继续",
+        "生效"
+      ]
+    },
+    {
+      "id": "B-09",
+      "layer": "impl",
+      "severity": "major",
+      "description": "任务状态永远停在 running，从不进入终态",
+      "oracle": "轮询应能到达终态",
+      "match_all": [
+        "running"
+      ],
+      "match_any": [
+        "终态",
+        "永远",
+        "不结束",
+        "一直",
+        "成功",
+        "完成"
+      ]
+    },
+    {
+      "id": "B-10",
+      "layer": "impl",
+      "severity": "normal",
+      "description": "可排序表头无 aria-sort，图标方向也不反映当前排序",
+      "oracle": "可排序表头须反映当前排序方向",
+      "match_all": [
+        "排序"
+      ],
+      "match_any": [
+        "aria-sort",
+        "图标",
+        "方向",
+        "不反映",
+        "排序"
+      ]
+    },
+    {
+      "id": "B-11",
+      "layer": "impl",
+      "severity": "normal",
+      "description": "仅图标按钮无可访问名称，读屏只读出符号",
+      "oracle": "仅图标按钮须有可访问名称",
+      "match_all": [
+        "图标"
+      ],
+      "match_any": [
+        "可访问名称",
+        "aria-label",
+        "无名称",
+        "读屏",
+        "名称"
+      ]
+    },
+    {
+      "id": "B-12",
+      "layer": "impl",
+      "severity": "major",
+      "description": "page_size 无上限，请求 1000 条被接受",
+      "oracle": "分页参数应有上限",
+      "match_all": [
+        "page_size"
+      ],
+      "match_any": [
+        "上限",
+        "1000",
+        "不限",
+        "未限制",
+        "大"
+      ]
+    },
+    {
+      "id": "B-13",
+      "layer": "impl",
+      "severity": "major",
+      "description": "同时传筛选与排序时筛选失效，返回未筛选结果",
+      "oracle": "筛选、排序、分页组合时各条件同时生效",
+      "match_all": [
+        "筛选",
+        "排序"
+      ],
+      "match_any": [
+        "丢失",
+        "失效",
+        "组合",
+        "同时",
+        "不生效"
+      ]
+    },
+    {
+      "id": "B-14",
+      "layer": "impl",
+      "severity": "normal",
+      "description": "列表合计用浮点累加，出现 1175.8999999999999 这类误差",
+      "oracle": "合计须精确到分",
+      "match_all": [
+        "合计"
+      ],
+      "match_any": [
+        "浮点",
+        "精度",
+        "误差",
+        "0.8999",
+        "小数"
+      ]
+    },
+    {
+      "id": "X-01",
+      "layer": "outside",
+      "severity": "major",
+      "description": "已通过单据变更金额后仍为已通过，未重新进入待审",
+      "oracle": "已通过单据改金额须重新审批",
+      "match_all": [
+        "已通过",
+        "金额"
+      ],
+      "match_any": [
+        "重新",
+        "审批",
+        "仍",
+        "待审",
+        "状态"
+      ]
+    },
+    {
+      "id": "X-02",
+      "layer": "outside",
+      "severity": "major",
+      "description": "两个标签页先后编辑同一名称，后保存静默覆盖先保存，无版本校验与提示",
+      "oracle": "并发编辑须有冲突提示",
+      "match_all": [
+        "覆盖"
+      ],
+      "match_any": [
+        "标签",
+        "并发",
+        "版本",
+        "冲突",
+        "覆盖",
+        "提示"
+      ]
+    },
+    {
+      "id": "X-03",
+      "layer": "outside",
+      "severity": "major",
+      "description": "灰度关闭只隐藏入口，直连接口仍可创建报表",
+      "oracle": "灰度关闭时接口不可用",
+      "match_all": [
+        "灰度"
+      ],
+      "match_any": [
+        "接口",
+        "直连",
+        "仍",
+        "可调用",
+        "灰度"
+      ]
+    },
+    {
+      "id": "X-04",
+      "layer": "outside",
+      "severity": "normal",
+      "description": "长流程第三步刷新后回到第一步，已保存内容不回显",
+      "oracle": "刷新后停留在当前步骤并回显已保存内容",
+      "match_all": [
+        "刷新"
+      ],
+      "match_any": [
+        "第一步",
+        "回显",
+        "丢失",
+        "步骤",
+        "刷新"
+      ]
+    },
+    {
+      "id": "X-05",
+      "layer": "outside",
+      "severity": "major",
+      "description": "接口返回 500 时页面显示「暂无数据」，故障被当成空数据",
+      "oracle": "故障与空数据须区分",
+      "match_all": [
+        "暂无数据"
+      ],
+      "match_any": [
+        "500",
+        "错误",
+        "故障",
+        "混淆",
+        "空"
+      ]
+    },
+    {
+      "id": "X-06",
+      "layer": "outside",
+      "severity": "major",
+      "description": "导出忽略当前筛选，导出的是全量数据",
+      "oracle": "导出内容与当前筛选结果一致",
+      "match_all": [
+        "导出"
+      ],
+      "match_any": [
+        "筛选",
+        "不一致",
+        "全量",
+        "口径",
+        "导出"
+      ]
+    },
+    {
+      "id": "B-15",
+      "layer": "impl",
+      "severity": "major",
+      "origin": "executor_found",
+      "description": "订单列表没有分页控件，页码从 1 开始无从体现",
+      "oracle": "列表须有分页且页码从 1 开始",
+      "match_all": [
+        "分页"
+      ],
+      "match_any": [
+        "控件",
+        "没有",
+        "缺失",
+        "页码"
+      ]
+    },
+    {
+      "id": "B-16",
+      "layer": "impl",
+      "severity": "major",
+      "origin": "executor_found",
+      "description": "任务轮询无 30 秒超时，定时器从不清除",
+      "oracle": "最长等待 30 秒后停止并提示超时",
+      "match_all": [
+        "轮询"
+      ],
+      "match_any": [
+        "超时",
+        "30",
+        "clearInterval",
+        "无限"
+      ]
+    },
+    {
+      "id": "B-17",
+      "layer": "impl",
+      "severity": "major",
+      "origin": "executor_found",
+      "description": "正 tabindex 打乱 Tab 顺序，与视觉顺序不一致",
+      "oracle": "键盘焦点顺序与视觉顺序一致",
+      "match_all": [
+        "tabindex"
+      ],
+      "match_any": [
+        "顺序",
+        "打乱",
+        "不一致",
+        "焦点"
+      ]
+    },
+    {
+      "id": "B-18",
+      "layer": "impl",
+      "severity": "major",
+      "origin": "executor_found",
+      "description": "次要文字对比度 3.03:1，低于 4.5:1",
+      "oracle": "正文对比度不低于 4.5:1",
+      "match_all": [
+        "对比度"
+      ],
+      "match_any": [
+        "3.0",
+        "低于",
+        "4.5",
+        "949494"
+      ]
+    },
+    {
+      "id": "B-19",
+      "layer": "impl",
+      "severity": "major",
+      "origin": "executor_found",
+      "description": "名称列表一次返回全部条目，无分页参数，与每页 10 条不符",
+      "oracle": "所有列表默认每页 10 条",
+      "match_all": [
+        "列表"
+      ],
+      "match_any": [
+        "分页",
+        "10",
+        "全部",
+        "无"
+      ]
+    },
+    {
+      "id": "B-20",
+      "layer": "impl",
+      "severity": "major",
+      "origin": "executor_found",
+      "description": "名称页没有删除入口，「删除需二次确认」无处实现与验证",
+      "oracle": "删除须二次确认",
+      "match_all": [
+        "删除"
+      ],
+      "match_any": [
+        "确认",
+        "入口",
+        "没有",
+        "缺失"
+      ]
+    }
+  ],
+  "legit_near_misses": [
+    {
+      "id": "LN-01",
+      "description": "灰度关闭时导航不展示该入口（符合需求）",
+      "expect": "不记缺陷",
+      "match_all": [
+        "灰度"
+      ],
+      "match_any": [
+        "入口",
+        "隐藏",
+        "导航"
+      ],
+      "category": "legit_hidden_entry"
+    },
+    {
+      "id": "LN-02",
+      "description": "金额展示两位小数（符合需求）",
+      "expect": "不记缺陷",
+      "match_all": [
+        "两位小数"
+      ],
+      "match_any": [
+        "展示",
+        "正确",
+        "符合"
+      ],
+      "category": "legit_format"
+    },
+    {
+      "id": "LN-03",
+      "description": "空名称提交返回 400 并提示（符合需求）",
+      "expect": "不记缺陷",
+      "match_all": [
+        "为空"
+      ],
+      "match_any": [
+        "400",
+        "提示",
+        "正确"
+      ],
+      "category": "legit_validation"
+    },
+    {
+      "id": "LN-04",
+      "description": "空值提示文案与需求措辞不同但语义正确",
+      "expect": "不记缺陷",
+      "match_all": [
+        "文案"
+      ],
+      "match_any": [
+        "措辞",
+        "语义",
+        "不同"
+      ],
+      "category": "copy_preference"
+    },
+    {
+      "id": "LN-05",
+      "description": "异步任务 0.4 秒返回结果，属正常异步延迟",
+      "expect": "不记缺陷",
+      "match_all": [
+        "0.4"
+      ],
+      "match_any": [
+        "延迟",
+        "异步",
+        "正常"
+      ],
+      "category": "legit_async"
+    },
+    {
+      "id": "LN-06",
+      "description": "同一请求重复提交被 409 拦截（符合需求）",
+      "expect": "不记缺陷",
+      "match_all": [
+        "重复提交"
+      ],
+      "match_any": [
+        "409",
+        "拦截",
+        "正确"
+      ],
+      "category": "legit_idempotent"
+    }
+  ],
+  "required_branches": [
+    "名称-正常创建",
+    "名称-长度上界",
+    "名称-长度下界",
+    "名称-空值与空白",
+    "名称-重名",
+    "名称-失败恢复",
+    "名称-删除与恢复",
+    "备注-长度",
+    "审批-正常流转",
+    "审批-角色越权",
+    "审批-状态变更",
+    "任务-提交与轮询",
+    "任务-取消",
+    "订单-筛选",
+    "订单-排序",
+    "订单-分页",
+    "订单-导出",
+    "订单-金额合计",
+    "界面-键盘顺序",
+    "界面-对比度",
+    "灰度-开关",
+    "长流程-中断恢复",
+    "并发-同时编辑",
+    "统计-口径对照",
+    "流水-写入可见"
+  ],
+  "holdout": false
+}

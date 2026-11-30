@@ -117,12 +117,17 @@ class R2SameSourceGuard(unittest.TestCase):
         self.assertIn("同源视图", reason)
 
     def test_cross_system_with_evidence_passes(self):
-        rec = {"oracle_source": "independent", "oracle_channel": "交易流水系统",
-               "oracle_scope": "cross_system",
-               "evidence": [{"path": "e.json", "sha256": "x"}]}
-        category, reason = ac._oracle_gap_category(rec)
-        self.assertEqual((category, reason), (None, None))
-        self.assertIsNone(ac._oracle_unproven(rec))
+        # v4.1 D9：证据必须指向存在且非空的文件，夹具随之改为真文件
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "e.json").write_text('{"rows": 1}', encoding="utf-8")
+            rec = {"oracle_source": "independent", "oracle_channel": "交易流水系统",
+                   "oracle_scope": "cross_system",
+                   "evidence": [{"path": "e.json", "sha256": "x"}]}
+            category, reason = ac._oracle_gap_category(rec, evidence_root=tmp)
+            self.assertEqual((category, reason), (None, None))
+            self.assertIsNone(ac._oracle_unproven(rec, evidence_root=tmp))
 
     def test_ledger_rejects_same_backend_independent(self):
         attack = {"path_type": "data_consistency", "surf_id": "SURF-A", "method": "consistency_check",
@@ -227,7 +232,7 @@ class R3DirectionObligation(unittest.TestCase):
         self.assertIn("direction_undeclared", notice_codes)
 
     def test_tool_version_bumped(self):
-        self.assertEqual(ac.TOOL_VERSION, "6")  # v1.56 S2-S5 进入 gaps 判定
+        self.assertEqual(ac.TOOL_VERSION, "7")  # v1.56 S2-S5 进入 gaps 判定
 
 
 class R4UiHandoff(unittest.TestCase):

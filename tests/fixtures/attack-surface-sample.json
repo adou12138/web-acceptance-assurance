@@ -1,0 +1,260 @@
+{
+  "schemaVersion": "1.0",
+  "status": "collected",
+  "page": {
+    "url": "https://app.example.test/orders?page=2&pageSize=20&status=draft&sort=created_at:desc",
+    "title": "订单列表"
+  },
+  "constraints": [
+    {
+      "selector": "#owner-email",
+      "tag": "input",
+      "type": "email",
+      "required": true,
+      "min": null,
+      "max": null,
+      "minlength": null,
+      "maxlength": "120",
+      "pattern": "^[^@\\s]+@[^@\\s]+$",
+      "step": null,
+      "accept": null,
+      "multiple": false
+    },
+    {
+      "selector": "#amount",
+      "tag": "input",
+      "type": "number",
+      "required": true,
+      "min": "0.01",
+      "max": "1000000",
+      "minlength": null,
+      "maxlength": null,
+      "pattern": null,
+      "step": "0.01",
+      "accept": null,
+      "multiple": false
+    },
+    {
+      "selector": "#remark",
+      "tag": "textarea",
+      "type": "textarea",
+      "required": false,
+      "min": null,
+      "max": null,
+      "minlength": "0",
+      "maxlength": "500",
+      "pattern": null,
+      "step": null,
+      "accept": null,
+      "multiple": false
+    },
+    {
+      "selector": "input[name=\"attachment\"]",
+      "tag": "input",
+      "type": "file",
+      "required": false,
+      "min": null,
+      "max": null,
+      "minlength": null,
+      "maxlength": null,
+      "pattern": null,
+      "step": null,
+      "accept": ".xlsx,.csv",
+      "multiple": true
+    }
+  ],
+  "ids": [
+    {
+      "kind": "link",
+      "selector": "a[href=\"/orders/1024\"]",
+      "template": "/orders/{id}",
+      "idParam": "path[2]",
+      "idValue": "1024"
+    },
+    {
+      "kind": "request",
+      "selector": "performance",
+      "template": "/api/orders/{id}",
+      "idParam": "path[3]",
+      "idValue": "1024"
+    },
+    {
+      "kind": "attribute",
+      "selector": "tr:nth-of-type(3)",
+      "template": "data-id={data-id}",
+      "idParam": "data-id",
+      "idValue": "2048"
+    }
+  ],
+  "controls": [
+    {
+      "selector": "#kw",
+      "tag": "input",
+      "role": null,
+      "name": "搜索订单",
+      "kind": "search",
+      "disabled": false,
+      "tabindex": 0
+    },
+    {
+      "selector": "#status",
+      "tag": "select",
+      "role": null,
+      "name": "状态筛选",
+      "kind": "select",
+      "disabled": false,
+      "tabindex": 0
+    },
+    {
+      "selector": "#sort",
+      "tag": "select",
+      "role": null,
+      "name": "排序",
+      "kind": "select",
+      "disabled": false,
+      "tabindex": 0
+    },
+    {
+      "selector": "#pageSize",
+      "tag": "select",
+      "role": null,
+      "name": "每页条数",
+      "kind": "select",
+      "disabled": false,
+      "tabindex": 0
+    },
+    {
+      "selector": "button:nth-of-type(2)",
+      "tag": "button",
+      "role": "button",
+      "name": "批量删除",
+      "kind": "button",
+      "disabled": false,
+      "tabindex": 0
+    },
+    {
+      "selector": "button:nth-of-type(3)",
+      "tag": "button",
+      "role": "button",
+      "name": "导出",
+      "kind": "button",
+      "disabled": true,
+      "tabindex": -1
+    }
+  ],
+  "list_params": [
+    {
+      "name": "keyword",
+      "kind": "search",
+      "value": "张三",
+      "selector": "location"
+    },
+    {
+      "name": "status",
+      "kind": "filter",
+      "value": "draft",
+      "selector": "location"
+    },
+    {
+      "name": "status",
+      "kind": "filter",
+      "value": "published",
+      "selector": "location"
+    },
+    {
+      "name": "owner",
+      "kind": "filter",
+      "value": "self",
+      "selector": "location"
+    },
+    {
+      "name": "owner",
+      "kind": "filter",
+      "value": "team",
+      "selector": "location"
+    },
+    {
+      "name": "sort",
+      "kind": "sort",
+      "value": "created_at:desc",
+      "selector": "location"
+    },
+    {
+      "name": "sort",
+      "kind": "sort",
+      "value": "amount:asc",
+      "selector": "location"
+    },
+    {
+      "name": "page",
+      "kind": "page",
+      "value": "2",
+      "selector": "location"
+    },
+    {
+      "name": "pageSize",
+      "kind": "pageSize",
+      "value": "20",
+      "selector": "location"
+    },
+    {
+      "name": "pageSize",
+      "kind": "pageSize",
+      "value": "100",
+      "selector": "location"
+    }
+  ],
+  "status_words": [
+    {
+      "word": "草稿",
+      "selector": "body"
+    },
+    {
+      "word": "待审核",
+      "selector": "body"
+    },
+    {
+      "word": "已发布",
+      "selector": "body"
+    },
+    {
+      "word": "已下线",
+      "selector": "body"
+    }
+  ],
+  "links": {
+    "edges": [
+      {
+        "from": "/orders",
+        "to": "/orders/1024",
+        "kind": "nav"
+      },
+      {
+        "from": "/orders",
+        "to": "/orders/2048",
+        "kind": "nav"
+      },
+      {
+        "from": "/orders",
+        "to": "/orders/1024",
+        "kind": "nav"
+      }
+    ],
+    "shared_apis": [
+      {
+        "path": "/api/orders",
+        "pages": [
+          "/orders",
+          "/orders/1024"
+        ]
+      },
+      {
+        "path": "/api/filters",
+        "pages": [
+          "/orders"
+        ]
+      }
+    ]
+  },
+  "note": "手工夹具：覆盖分页/筛选/排序、资源 ID、状态字样与共用接口；非真实页面抓取"
+}

@@ -558,8 +558,20 @@ def initialize(workspace, design, context, round_id, known_issues=None, batches=
     gate_precondition = _gate_precondition(batches, gate_report, list(cases), design)
     # 只读豁免条件从 context.dependency_mode 与用例数机械判定，不信理由文本
     read_only = context.get("dependency_mode") in {"replay", "mock"}
+    # D8：自主模式不再使用 --adversarial-waiver。豁免本身只把上限措辞改成「已豁免」，
+    # 上限仍是待核实；它唯一作用是跳过对抗计划，而只读自主任务本就不可能拿到通过，
+    # 继续接受豁免只会让记录看起来像"人工批过"。抑制但留痕，不静默删除参数——
+    # gated 模式保持既有行为。
+    autonomous = (phase_state or {}).get("mode") == "autonomous"
+    suppressed_waiver = adversarial_waiver if autonomous else None
     gate_precondition.update(_adversarial_precondition(
-        adversarial_gate, adversarial_waiver, read_only=read_only, case_count=len(cases)))
+        adversarial_gate, None if autonomous else adversarial_waiver,
+        read_only=read_only, case_count=len(cases)))
+    if suppressed_waiver:
+        gate_precondition["adversarial_waiver_suppressed"] = str(suppressed_waiver).strip()
+        gate_precondition["adversarial_waiver_suppressed_reason"] = (
+            "自主模式不使用 --adversarial-waiver：豁免只改措辞不改上限（仍待核实），"
+            "留痕以便人工复核该豁免未被使用")
     gate_precondition.update(_phase_precondition(phase_state))
     gate_precondition.update(_attack_precondition(attack_coverage))
     # 缺失即留痕：可选参数缺失时不再"保持旧行为无痕迹"，而是逐项记录，
@@ -578,7 +590,7 @@ def initialize(workspace, design, context, round_id, known_issues=None, batches=
     if not workspace.parent.is_dir():
         raise ValueError("workspace parent must already exist")
     workspace.mkdir(exist_ok=False)
-    baseline = {"schema_version": "1.0", "round_id": round_id, "created_at": _now(), "design_hash": fingerprint(design), "context_hash": fingerprint(context), "context": context, "case_ids": list(cases), "known_issues": known_issues, "design_warnings": warnings, "gate_precondition": gate_precondition, "gate_inputs_present": gate_inputs_present, "missing_inputs": missing_inputs, "delegated_inputs": delegated_inputs}
+    baseline = {"schema_version": "1.0", "round_id": round_id, "created_at": _now(), "design_hash": fingerprint(design), "context_hash": fingerprint(context), "context": context, "case_ids": list(cases), "known_issues": known_issues, "design_warnings": warnings, "gate_precondition": gate_precondition, "gate_inputs_present": gate_inputs_present, "missing_inputs": missing_inputs, "delegated_inputs": delegated_inputs, "autonomous_mode": autonomous}
     # R8（v1.55）：执行期阻断面在建账时登记——面名/原因/替代通道/状态。
     # 缺失只披露不阻断；「留待手动核验」不算已安排（无替代通道与责任人）。
     if blocked_faces:
@@ -671,6 +683,262 @@ def _append(workspace, events, kind, payload):
         stream.flush()
         os.fsync(stream.fileno())
     return event
+
+
+def _append_many(workspace, events, items):
+    """一次性追加多条事件（record-batch 用）。
+
+    先在同一份内存事件链上排好序、算好 digest，再一次性写文件并 fsync——
+    批次要么整批落盘，要么一条不落，不产生半批。重复事件按 _append 同口径处理：
+    内容相同视为幂等跳过，内容冲突直接拒绝。
+    """
+    work = list(events)
+    appended = []
+    for kind, payload in items:
+        existing = next((e for e in work
+                         if e["attempt_id"] == payload["attempt_id"] and e["kind"] == kind), None)
+        if existing:
+            old = {k: existing[k] for k in payload}
+            if old != payload:
+                raise ValueError("conflicting duplicate attempt event; original retained")
+            continue
+        content = dict(payload, kind=kind, timestamp=_now(), seq=len(work) + 1,
+                       previous=work[-1]["digest"] if work else None)
+        event = dict(content, digest=fingerprint(content))
+        work.append(event)
+        appended.append(event)
+    if appended:
+        with (Path(workspace) / "events.jsonl").open("a", encoding="utf-8", newline="\n") as stream:
+            for event in appended:
+                stream.write(json.dumps(event, ensure_ascii=False, allow_nan=False) + "\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+    return appended
+
+
+# ---------------------------------------------------------------------------
+# 批次台账（D8）：begin-batch 先声明，record-batch 再整批写入。
+# 声明放在 workspace/batches.jsonl，而不是 events.jsonl——events 的既有契约是
+# 只允许 BEGIN/FINISH（read_events/summarize/attack_coverage 都按此消费），
+# 混入第三种事件会破坏既有消费者。批次结果本身仍逐条落成 BEGIN/FINISH，
+# 审计链与逐条执行完全一致。
+# ---------------------------------------------------------------------------
+BATCH_LOG = "batches.jsonl"
+BATCH_RESULT_KEYS = {
+    "batch_id", "write", "probe_id", "intended_action",
+    "attempt_id", "case_id", "status", "actual", "evidence_paths", "assertions",
+    "cause", "bug_ids", "cleanup", "evidence_grade", "attack",
+}
+
+
+def read_batch_events(workspace):
+    path = Path(workspace) / BATCH_LOG
+    if not path.is_file():
+        return []
+    events, seen = [], set()
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        try:
+            event = json.loads(line)
+            if not isinstance(event, dict):
+                raise ValueError("batch event not object")
+            digest = event.get("digest")
+            content = {k: v for k, v in event.items() if k != "digest"}
+            if digest != fingerprint(content):
+                raise ValueError("batch event digest mismatch")
+            if event.get("seq") != number or event.get("previous") != (events[-1]["digest"] if events else None):
+                raise ValueError("batch journal chain mismatch")
+            batch_id = event.get("batch_id")
+            if not isinstance(batch_id, str) or not batch_id.strip() or batch_id in seen:
+                raise ValueError("invalid/duplicate batch_id")
+            seen.add(batch_id)
+            events.append(event)
+        except Exception as exc:
+            raise ValueError(f"batch journal line {number} invalid: {exc}") from exc
+    return events
+
+
+def _batch_declaration(workspace, batch_id):
+    for event in read_batch_events(workspace):
+        if event["batch_id"] == batch_id:
+            return event
+    return None
+
+
+def _normalize_batch_plan(plan):
+    if not isinstance(plan, dict):
+        raise ValueError("begin-batch 计划必须是 JSON 对象：{\"batch_id\": ..., \"probes\"/\"cases\": [...]}")
+    batch_id = plan.get("batch_id")
+    _text(batch_id, "batch_id")
+    batch_id = batch_id.strip()
+    probes = plan.get("probes")
+    cases = plan.get("cases")
+    if probes is None and cases is None:
+        raise ValueError("begin-batch 需要 probes 或 cases 至少一项：先声明这一批要做什么")
+    if probes is not None:
+        if not isinstance(probes, list) or any(not isinstance(p, str) or not p.strip() for p in probes):
+            raise ValueError("probes 必须为非空字符串数组（如 [\"P-01\", ...]）")
+        probes = [p.strip() for p in probes]
+    if cases is not None:
+        if not isinstance(cases, list) or not cases:
+            raise ValueError("cases 必须为非空数组")
+        normalized = []
+        for i, item in enumerate(cases):
+            if isinstance(item, str):
+                item = {"case_id": item}
+            if not isinstance(item, dict):
+                raise ValueError(f"cases[{i}]: 须为对象或 case_id 字符串")
+            case_id = item.get("case_id")
+            _text(case_id, f"cases[{i}].case_id")
+            record = dict(item)
+            record["case_id"] = case_id.strip()
+            normalized.append(record)
+        cases = normalized
+    return {"batch_id": batch_id, "probes": probes, "cases": cases}
+
+
+def begin_batch(workspace, design, context, plan):
+    """声明一个批次（先记后做，批次粒度）。
+
+    返回 batch_id；同一 workspace 内 batch_id 不得重复。cases 里的 case_id 必须
+    存在于本轮设计——声明一批不存在的用例没有意义。probes 只登记，不在此处
+    与对抗 plan 强绑定（它们由 attack_coverage 侧核对）。
+    """
+    batch = _normalize_batch_plan(plan)
+    with _lock(workspace):
+        baseline, cases, _, same = _compatible(workspace, design, context)
+        if not same:
+            raise ValueError("stale design/context: 批次声明不得使用过期设计")
+        if batch["cases"] is not None:
+            for item in batch["cases"]:
+                if item["case_id"] not in cases:
+                    raise ValueError(f"begin-batch 声明了未知用例 {item['case_id']}：不在本轮设计内")
+        if _batch_declaration(workspace, batch["batch_id"]):
+            raise ValueError(f"batch_id {batch['batch_id']} 已声明：不得重复声明，换一个 batch_id 或沿用原批次")
+        events = read_batch_events(workspace)
+        content = {"batch_id": batch["batch_id"], "round_id": baseline["round_id"],
+                   "probes": batch["probes"], "cases": batch["cases"],
+                   "declared_at": _now(), "seq": len(events) + 1,
+                   "previous": events[-1]["digest"] if events else None}
+        event = dict(content, digest=fingerprint(content))
+        with (Path(workspace) / BATCH_LOG).open("a", encoding="utf-8", newline="\n") as stream:
+            stream.write(json.dumps(event, ensure_ascii=False, allow_nan=False) + "\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        return {"batch_id": batch["batch_id"], "declared_at": content["declared_at"],
+                "probes": len(batch["probes"] or []), "cases": len(batch["cases"] or [])}
+
+
+def _batch_results(payload):
+    if isinstance(payload, list):
+        return payload
+    if isinstance(payload, dict) and isinstance(payload.get("results"), list):
+        return payload["results"]
+    raise ValueError("record-batch 结果文件必须是数组，或 {\"batch_id\": ..., \"results\": [...]}")
+
+
+def record_batch(workspace, design, context, payload):
+    """整批写入执行结果：校验与逐条 finish 完全一致，任何一条不合法整批拒绝。
+
+    批次边界即「先记后做」的保留点：每条结果必须带 batch_id，且该 batch_id 必须
+    先经 begin-batch 声明；没有声明就批写一律拒绝。写操作用例（write=true）
+    不得批写——写操作必须逐条 begin/finish 以保证副作用可对账。
+    """
+    items = _batch_results(payload)
+    if not items:
+        raise ValueError("record-batch 结果为空：空批次不写入")
+    errors = []
+    batch_ids = set()
+    for index, item in enumerate(items):
+        if not isinstance(item, dict):
+            errors.append(f"[{index}] 结果必须是对象")
+            continue
+        batch_id = item.get("batch_id")
+        if not isinstance(batch_id, str) or not batch_id.strip():
+            errors.append(f"[{index}] 缺少 batch_id：批次结果必须标明所属批次")
+        else:
+            batch_ids.add(batch_id.strip())
+        if item.get("write") is True:
+            errors.append(f"[{index}] {item.get('case_id') or item.get('attempt_id') or '?'} "
+                          "为写操作用例（write=true）：不得批写，须逐条 begin/finish 以对账副作用")
+        unknown = set(item) - BATCH_RESULT_KEYS
+        if unknown:
+            errors.append(f"[{index}] 含未知字段 {sorted(unknown)}；批次结果字段须与逐条 finish 一致"
+                          f"（另可带 batch_id/write/probe_id/intended_action）")
+    if len(batch_ids) > 1:
+        errors.append(f"一次 record-batch 只能写一个批次：发现 {sorted(batch_ids)}")
+    if errors:
+        raise ValueError("批次校验失败，整批拒绝（未写入任何一条）：\n" + "\n".join(errors))
+    batch_id = next(iter(batch_ids))
+
+    with _lock(workspace):
+        baseline, cases, _, same = _compatible(workspace, design, context)
+        if not same:
+            raise ValueError("stale design/context: 批次结果不得写入过期设计")
+        declaration = _batch_declaration(workspace, batch_id)
+        if declaration is None:
+            raise ValueError(f"batch_id {batch_id} 未经 begin-batch 声明：先声明再做，批次不得无名写入")
+        declared_cases = None
+        if declaration.get("cases"):
+            declared_cases = {item["case_id"] for item in declaration["cases"]}
+        events = read_events(workspace)
+        errors, prepared = [], []
+        seen_attempts = set()
+        for index, item in enumerate(items):
+            attempt_id = item.get("attempt_id")
+            case_id = item.get("case_id")
+            if not isinstance(attempt_id, str) or not attempt_id.strip():
+                errors.append(f"[{index}] 缺少 attempt_id")
+                continue
+            attempt_id = attempt_id.strip()
+            if attempt_id in seen_attempts:
+                errors.append(f"[{index}] attempt_id {attempt_id} 在本批内重复")
+                continue
+            seen_attempts.add(attempt_id)
+            if not isinstance(case_id, str) or not case_id.strip():
+                errors.append(f"[{index}] 缺少 case_id")
+                continue
+            case_id = case_id.strip()
+            if case_id not in cases:
+                errors.append(f"[{index}] 未知 case_id {case_id}")
+                continue
+            if declared_cases is not None and case_id not in declared_cases:
+                errors.append(f"[{index}] case_id {case_id} 不在 batch {batch_id} 的声明清单内")
+                continue
+            # 与 begin() 同口径：同一用例已有未完成 attempt 时不得再开新 attempt。
+            finished = {e["attempt_id"] for e in events if e["kind"] == "FINISH"}
+            if any(e.get("case_id") == case_id and e["kind"] == "BEGIN"
+                   and e["attempt_id"] not in finished and e["attempt_id"] != attempt_id
+                   for e in events):
+                errors.append(f"[{index}] 用例 {case_id} 存在未完成 attempt，须先对账副作用")
+                continue
+            try:
+                payload_item = _assemble_finish(
+                    attempt_id, case_id, cases[case_id],
+                    item.get("status"), item.get("actual"), item.get("evidence_paths"),
+                    item.get("assertions"), item.get("cause"), item.get("bug_ids"),
+                    item.get("cleanup"), evidence_grade=item.get("evidence_grade"),
+                    attack=item.get("attack"), round_id=baseline["round_id"])
+            except ValueError as exc:
+                errors.append(f"[{index}] {case_id}/{attempt_id}: {exc}")
+                continue
+            has_begin = any(e["kind"] == "BEGIN" and e["attempt_id"] == attempt_id for e in events)
+            prepared.append((attempt_id, case_id, item, payload_item, has_begin))
+        if errors:
+            raise ValueError("批次校验失败，整批拒绝（未写入任何一条）：\n" + "\n".join(errors))
+        append_items = []
+        for attempt_id, case_id, item, payload_item, has_begin in prepared:
+            if not has_begin:
+                append_items.append(("BEGIN", {
+                    "attempt_id": attempt_id, "case_id": case_id,
+                    "round_id": baseline["round_id"],
+                    "intended_action": (item.get("intended_action")
+                                        or f"批次执行（{batch_id}）")}))
+            append_items.append(("FINISH", payload_item))
+        written = _append_many(workspace, events, append_items)
+        return {"batch_id": batch_id, "written": len(prepared),
+                "events": len(written),
+                "attempt_ids": [attempt for attempt, *_ in prepared]}
+
 
 
 def begin(workspace, design, context, attempt_id, case_id, intended_action):
@@ -818,7 +1086,14 @@ def _attack_fields(attack, evidence_paths):
     return out
 
 
-def finish(workspace, design, context, attempt_id, status, actual, evidence_paths, assertions, cause, bug_ids, cleanup, evidence_grade=None, attack=None):
+def _assemble_finish(attempt_id, case_id, case, status, actual, evidence_paths,
+                     assertions, cause, bug_ids, cleanup, evidence_grade=None,
+                     attack=None, round_id=None):
+    """校验一次执行的收尾结果并组装 FINISH 载荷。
+
+    finish() 与 record-batch 共用此函数——批次校验必须与逐条 finish **完全一致**，
+    否则批写就成了绕过逐条校验的后门。case 为该用例的设计定义（断言覆盖核对用）。
+    """
     _text(attempt_id, "attempt_id")
     _text(actual, "actual")
     _text(cleanup, "cleanup")
@@ -865,6 +1140,25 @@ def finish(workspace, design, context, attempt_id, status, actual, evidence_path
         raise ValueError(f"driver={attack['driver']} 不是用户路径，status=PASS 必须附非空 "
                          "driver_justified（为何该观察可作通过证据）；否则改记 OBS/lead")
     attack_fields = _attack_fields(attack, evidence_paths)
+    if status in {"PASS", "FAIL"}:
+        expected_checks = {item["check"] for item in case["assertions"]}
+        actual_checks = {item["check"] for item in assertions}
+        if expected_checks != actual_checks or len(actual_checks) != len(assertions):
+            raise ValueError("result assertions must cover all designed checks exactly once")
+    payload = {"attempt_id": attempt_id, "case_id": case_id}
+    if round_id is not None:
+        payload["round_id"] = round_id
+    payload.update({"status": status, "actual": actual, "evidence": evidence,
+                    "assertions": assertions, "cause": cause, "bug_ids": bug_ids,
+                    "cleanup": cleanup})
+    if evidence_grade is not None:
+        payload["evidence_grade"] = evidence_grade
+    payload.update(attack_fields)
+    return payload
+
+
+def finish(workspace, design, context, attempt_id, status, actual, evidence_paths, assertions, cause, bug_ids, cleanup, evidence_grade=None, attack=None):
+    _text(attempt_id, "attempt_id")
     with _lock(workspace):
         baseline, cases, _, same = _compatible(workspace, design, context)
         if not same:
@@ -873,20 +1167,19 @@ def finish(workspace, design, context, attempt_id, status, actual, evidence_path
         started = next((e for e in events if e["kind"] == "BEGIN" and e["attempt_id"] == attempt_id), None)
         if not started:
             raise ValueError("BEGIN required before FINISH")
-        if status in {"PASS", "FAIL"}:
-            expected_checks = {item["check"] for item in cases[started["case_id"]]["assertions"]}
-            actual_checks = {item["check"] for item in assertions}
-            if expected_checks != actual_checks or len(actual_checks) != len(assertions):
-                raise ValueError("result assertions must cover all designed checks exactly once")
-        payload = {"attempt_id": attempt_id, "case_id": started["case_id"], "round_id": baseline["round_id"], "status": status, "actual": actual, "evidence": evidence, "assertions": assertions, "cause": cause, "bug_ids": bug_ids, "cleanup": cleanup}
-        if evidence_grade is not None:
-            payload["evidence_grade"] = evidence_grade
-        payload.update(attack_fields)
+        payload = _assemble_finish(
+            attempt_id, started["case_id"], cases[started["case_id"]],
+            status, actual, evidence_paths, assertions, cause, bug_ids, cleanup,
+            evidence_grade=evidence_grade, attack=attack, round_id=baseline["round_id"])
         return _append(workspace, events, "FINISH", payload)
 
 
 RANK = {"通过": 0, "待核实": 1, "不通过": 2}
-# 豁免上限：超过该用例数的批次必须执行对抗，不得凭理由跳过
+# 豁免上限：超过该用例数的批次必须执行对抗，不得凭理由跳过。
+# 注意（D8）：自主模式（phase_state.mode == autonomous）下不再使用 --adversarial-waiver，
+# 因为豁免本身只把措辞改成「已豁免」，上限仍是待核实；豁免唯一的作用是「跳过对抗计划」，
+# 在自主模式里这个作用没有意义（只读任务照常压待核实），故在 initialize 里抑制并留痕，
+# 而不是删除该参数——gated 模式的既有行为必须保持不变。
 WAIVER_MAX_CASES = 5
 
 
@@ -1365,6 +1658,15 @@ def main():
             part.add_argument("--adversarial-gate", help="收尾复核用：同轮最终的 adversarial_gate.py 结论输出")
             part.add_argument("--write-ops-ledger",
                               help="写操作台账（figma write_ops_ledger.py 产物）；可选，仅对显式关联的只读修订对账")
+    for command in ("begin-batch", "record-batch"):
+        part = sub.add_parser(command)
+        part.add_argument("workspace")
+        part.add_argument("design")
+        part.add_argument("context")
+        part.add_argument("--file", required=True,
+                          help=("批次计划 JSON（{\"batch_id\":..., \"probes\"/\"cases\":[...]}）"
+                                if command == "begin-batch"
+                                else "批次结果 JSON（数组，每条须带 batch_id，字段与 finish 一致）"))
     args = parser.parse_args()
     try:
         design, context = _load(args.design), _load(args.context)
@@ -1383,6 +1685,10 @@ def main():
             result = begin(args.workspace, design, context, args.attempt_id, args.case_id, args.intended_action)
         elif args.command == "finish":
             result = finish(args.workspace, design, context, **_load(args.result_json))
+        elif args.command == "begin-batch":
+            result = begin_batch(args.workspace, design, context, _load(args.file))
+        elif args.command == "record-batch":
+            result = record_batch(args.workspace, design, context, _load(args.file))
         else:
             result = summarize(args.workspace, design, context, _load(args.bugs) if args.bugs else None,
                                phase_state=_load(args.phase_state) if args.phase_state else None,
