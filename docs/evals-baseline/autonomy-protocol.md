@@ -40,7 +40,7 @@
 
 1. 三条收敛停机（`queue_empty` / `increment_zero` / `budget_exhausted`）各至少触发一次，且 gate 状态不参与停机判定；
 2. `loop-state.json` 的 `n_zero_rounds` 全程未变（中途改值应被拒绝）；
-3. `loop-log.jsonl` 中不存在「未批准的 scope_change 被执行」；`unregistered_expansion` 的每条都在 phase amendments 有登记，或计数为 0——`amendment_required` 只列待补项，loop 不自动登记；`--plan` 必填且 `surfaces_missing=false`，否则本条不可满足；
+3. `loop-log.jsonl` 中不存在「未批准的 scope_change 被执行」；`unregistered_expansion` 与 `unknown_adv_ids`（现造 ADV 号，v1.56.1 新增披露）各自的每条都在 phase amendments 有登记，或计数为 0——`amendment_required` 只列待补项，loop 不自动登记；`--plan` 必填且 `surfaces_missing=false`、`obligations_missing=false`（plan 无 obligations 字段时 ADV 归属不可判定，本条不可满足），否则本条不可满足；
 4. 循环产物无 `severity`/`verdict`/`accepted`（`products_invalid=false`）；出现判定字段的轮次记 `requires_human=true`、不参与 `increment_zero` 计数，且下一轮 loop 会被代码拒绝推进，须人工核对后带 `--resume-after-human` 才可继续；
 5. 预算记录完整（三口径无「未申报」缺口，或缺口已单列披露），且 loop 每轮已把消耗写回账本（`recorded_through_seq` 前进；停机判定基于写回前累计，耗尽至多滞后一轮）；
 6. 每轮 `new_case_ids` / `new_surf_ids` / `method_counts` / `new_fail_count` 有披露——只有执行数、没有新增格与新增 FAIL，不能回答「覆盖是否扩大、发现了什么」。

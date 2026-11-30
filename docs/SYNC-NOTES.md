@@ -1746,9 +1746,10 @@ v1.54 有界自迭代 loop 的修复批，源自对增量口径的影响范围�
   让 `increment_zero` 永不触发。loop 侧解析 plan obligations，`loop-log.jsonl` 与
   `loop-state.json` 的 rounds 均透传 `unknown_adv_ids`，plan 无 obligations 字段时
   记 `obligations_missing=true`（与 `surfaces_missing` 同一「不得静默为零」口径）。
-- **决策留痕**：`unknown_adv_ids` 暂不并入 `amendment_required`（避免两种 ID 空间
-  混入同一待补清单、loop-log/1 不因修复批升版）；其强制力挂 E2 §5 常态化准入判据
-  ——待判据下次修订时补「`unknown_adv_ids` 为 0 或逐条已登记」一句，本轮未动判据。
+- **决策留痕**：`unknown_adv_ids` 不并入 `amendment_required`（避免两种 ID 空间
+  混入同一待补清单、loop-log/1 不因修复批升版）；其强制力挂在 E2 §5 常态化准入
+  判据——发版当日已补进第 3 条（`unknown_adv_ids` 为 0 或逐条已登记、
+  `obligations_missing=false`，doc-only 提交，不改代码、不发新版本）。
 - **测试**：新增 5 例（同面异 ADV 计新增 / 同 ADV 重跑计重放 / 摘 adv_id 绕过 /
   计划外 ADV 披露 / `plan_adv_ids` 校验）；`review_check` CLI 通过用例显式传
   `--requirement-issues`（空数组夹具 `requirement-issues-empty.json`），修复该测试
