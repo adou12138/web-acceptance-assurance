@@ -1726,3 +1726,38 @@ v1.47.2 复审（两轮）发现其 G1（`context.allowed_origins`）虽未改�
 - **本版不宣称的能力**：S9/S10/S11 不产生新检出；S12/S13 为显式决策不做；不宣称
   L3 方法见证扩展、check-verdict 硬阻断。
 - **版本**：plugin.json/marketplace.json 1.55.0 → 1.56.0；tag v1.56.0。
+
+### v1.56.1 · 增量签名升级与计划外 ADV 披露（2026-11-30）
+
+v1.54 有界自迭代 loop 的修复批，源自对增量口径的影响范围审核。两处改动，不改门禁
+语义、不改放行协议、不改停机条件。
+
+- **执行签名升三元组（修复假收敛）**：`iteration_delta.signature` 由
+  `(case_id, surf_id)` 升为 `(case_id, surf_id, adv_id)`——同一 case×surf 上换一个
+  ADV 义务（如上界探针→回收方向探针）此前被误判重放，连续两轮即触发
+  `increment_zero` 假收敛、提前停机少打深度。`adv_id` 数据源为 v1.56 S4 已落地的
+  台账 `attack.adv_id`（FINISH 事件顶层平铺），无新增采集成本。无 ADV 关联的执行
+  按 case×surf 兜底判重放（堵「摘掉 adv_id 重跑」把重放包装成新增）；纯无 ADV
+  台账与预算记账（`consumption_from_ledger` 按水位线全量统计、不做签名去重）行为
+  均不变。
+- **计划外 ADV 披露（堵反向绕过）**：`round_delta` 新增 `plan_adv_ids` 入参与
+  `unknown_adv_ids` 输出——`adv_id` 不在 plan 的 obligations 清单时照常计入增量、
+  只标记不阻断（与 `unregistered_expansion` 同口径）；否则现造 ADV 号可维持增量、
+  让 `increment_zero` 永不触发。loop 侧解析 plan obligations，`loop-log.jsonl` 与
+  `loop-state.json` 的 rounds 均透传 `unknown_adv_ids`，plan 无 obligations 字段时
+  记 `obligations_missing=true`（与 `surfaces_missing` 同一「不得静默为零」口径）。
+- **决策留痕**：`unknown_adv_ids` 暂不并入 `amendment_required`（避免两种 ID 空间
+  混入同一待补清单、loop-log/1 不因修复批升版）；其强制力挂 E2 §5 常态化准入判据
+  ——待判据下次修订时补「`unknown_adv_ids` 为 0 或逐条已登记」一句，本轮未动判据。
+- **测试**：新增 5 例（同面异 ADV 计新增 / 同 ADV 重跑计重放 / 摘 adv_id 绕过 /
+  计划外 ADV 披露 / `plan_adv_ids` 校验）；`review_check` CLI 通过用例显式传
+  `--requirement-issues`（空数组夹具 `requirement-issues-empty.json`），修复该测试
+  因 CLI 收紧导致的既有失败。全量 1656 通过 + 388 subtests，零失败。
+- **兼容性**：旧 loop-state 缺新字段可读、新 state 多键不拒（加载只校验
+  `n_zero_rounds`/`stopped`/末轮 `products_invalid`）；旧台账无 `adv_id` 走两元组
+  兜底，行为与 v1.56 一致；预算三口径不受签名变化影响（`consumption_from_ledger`
+  独立于增量去重）。
+- **回退**：`git revert` 本提交；不涉及 cache 禁活与门禁判定口径。
+- **本版不宣称的能力**：不宣称检出提升（loop 原型仅验证停机机制）；不宣称
+  `unknown_adv_ids` 已有判据级消费方（见决策留痕）。
+- **版本**：plugin.json 1.56.0 → 1.56.1；tag v1.56.1。

@@ -43,7 +43,8 @@ loop 模式只推进「有界自迭代」的状态机，不执行探针、不改
 停机条件为三条收敛条件（队列空 / 连续 N 轮增量归零 / 预算耗尽）加一条安全联锁
 （副作用未决）；N 与 plan_hash 在首轮写入 loop-state.json，之后改值即拒绝；
 --plan 必填（缺省即关闭自扩边界检查）。每轮追加一行 loop-log.jsonl（增量、新增
-case/surf/方法、新增 FAIL、独立 oracle、计划外面、队列三态、预算、停机判定）。
+case/surf/方法、新增 FAIL、独立 oracle、计划外面、计划外 ADV、队列三态、预算、
+停机判定）。
 上一轮产物含判定字段时，下一轮必须带 --resume-after-human 才可推进（人工核对
 loop-log 的 product_violations）。record 与 loop 都先校验 events 的
 digest/seq/previous 哈希链，并把消耗写回账本共用的 recorded_through_seq 水位线。
@@ -707,6 +708,7 @@ def loop_main(argv=None):
     plan = _load_json(args.plan)
     try:
         surfaces = _DELTA.plan_surface_ids(plan) if plan is not None else None
+        advs = _DELTA.plan_adv_ids(plan) if plan is not None else None
     except ValueError as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2
@@ -726,7 +728,8 @@ def loop_main(argv=None):
     if not ok:
         print(json.dumps({"error": reason}, ensure_ascii=False), file=sys.stderr)
         return 2
-    delta = _DELTA.round_delta(events, surfaces, state.get("last_seq") or 0)
+    delta = _DELTA.round_delta(events, surfaces, state.get("last_seq") or 0,
+                               plan_adv_ids=advs)
 
     candidates = _load_json(args.candidates)
     if candidates is not None and not isinstance(candidates, list):
@@ -770,12 +773,16 @@ def loop_main(argv=None):
         "fail_attempt_ids": delta["fail_attempt_ids"],
         # plan 无 surfaces 字段时自扩边界无法判定，必须显式披露而非静默为空。
         "surfaces_missing": surfaces is None,
+        # plan 无 obligations 字段时 ADV 归属检查无法判定，同上不得静默为零。
+        "obligations_missing": advs is None,
         "oracle_executions": delta["oracle_executions"],
         "oracle_attempt_ids": delta["oracle_attempt_ids"],
         "evidence_reused": delta["evidence_reused"],
         "replay_not_counted": delta["replay_not_counted"],
         "blocked_not_counted": delta["blocked_not_counted"],
         "unregistered_expansion": delta["unregistered_expansion"],
+        # 现造 ADV 号维持增量的绕过披露：照常计入增量，只标记不阻断。
+        "unknown_adv_ids": delta["unknown_adv_ids"],
         # loop 不自动登记 amendment（没有 declaration 与人工状态）；列出待补项，
         # 由执行方在下一轮前走 request_amendment 登记。
         "amendment_required": delta["unregistered_expansion"],
@@ -814,6 +821,7 @@ def loop_main(argv=None):
                             "new_case_ids": delta["new_case_ids"],
                             "new_surf_ids": delta["new_surf_ids"],
                             "unregistered_expansion": delta["unregistered_expansion"],
+                            "unknown_adv_ids": delta["unknown_adv_ids"],
                             "products_invalid": invalid})
     state["last_seq"] = delta["through_seq"]
     state["updated_at"] = _now()

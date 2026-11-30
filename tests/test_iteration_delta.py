@@ -1,10 +1,11 @@
 """迭代增量口径（S2）与循环产物边界（S3）专项测试。
 
 验收基准：
-- 新增执行只数 status∈{PASS,FAIL} 且执行签名（case_id, surf_id, intended_action）
-  未在历史出现的 FINISH；BLOCKED 与重放不计；
+- 新增执行只数 status∈{PASS,FAIL} 且执行签名（case_id, surf_id, adv_id）未在历史
+  出现的 FINISH（无 ADV 关联按 case×surf 兜底判重放）；BLOCKED 与重放不计；
 - 证据 sha256 复用只披露、不排除：确定性证据不会把重跑误判成零增量；
 - 计划外 surf_id 计入增量并标记 unregistered_expansion（与 attack_coverage 同口径）；
+- 计划外 adv_id 计入增量并披露 unknown_adv_ids（堵现造 ADV 号维持增量）；
 - 循环产物扫描覆盖顶层与嵌套判定字段，且包含 accepted。
 """
 import sys
@@ -25,7 +26,7 @@ def begin(attempt_id, case_id, action, seq):
 
 def finish(attempt_id, case_id, status, seq, surf_id="SURF-01",
            evidence=("a" * 64,), oracle_source="deterministic", channel=None,
-           method=None):
+           method=None, adv_id=None):
     event = {"kind": "FINISH", "attempt_id": attempt_id, "case_id": case_id,
              "status": status, "seq": seq, "surf_id": surf_id,
              "oracle_source": oracle_source,
@@ -35,6 +36,8 @@ def finish(attempt_id, case_id, status, seq, surf_id="SURF-01",
         event["oracle_channel"] = channel
     if method:
         event["method"] = method
+    if adv_id:
+        event["adv_id"] = adv_id
     return event
 
 
@@ -106,6 +109,70 @@ class RoundDeltaTests(unittest.TestCase):
         result = delta.round_delta(events, plan_surfaces={"SURF-01"})
         self.assertEqual(result["new_executions"], 1)
         self.assertEqual(result["unregistered_expansion"], ["A1"])
+
+    def test_same_face_different_adv_is_new_execution(self):
+        """签名含 adv_id：同一 case×surf 换一个 ADV 义务（上界→回收方向）是新执行，
+        不再被误判重放——误判会让 increment_zero 提前触发、少打深度。"""
+        events = [
+            begin("A1", "TC-1", "打上界", 1),
+            finish("A1", "TC-1", "PASS", 2, adv_id="ADV-01"),
+            begin("A2", "TC-1", "打回收方向", 3),
+            finish("A2", "TC-1", "FAIL", 4, adv_id="ADV-02",
+                   evidence=("b" * 64,)),
+        ]
+        result = delta.round_delta(events)
+        self.assertEqual(result["new_executions"], 2)
+        self.assertEqual(result["new_attempt_ids"], ["A1", "A2"])
+        self.assertEqual(result["replay_not_counted"], 0)
+
+    def test_same_adv_rerun_is_replay(self):
+        """同一 ADV 义务重跑：签名重复，不计入增量（截图哈希不同也不豁免）。"""
+        events = [
+            begin("A1", "TC-1", "打上界", 1),
+            finish("A1", "TC-1", "PASS", 2, adv_id="ADV-01"),
+            begin("A2", "TC-1", "再打一次", 3),
+            finish("A2", "TC-1", "PASS", 4, adv_id="ADV-01",
+                   evidence=("b" * 64,)),
+        ]
+        result = delta.round_delta(events)
+        self.assertEqual(result["new_executions"], 1)
+        self.assertEqual(result["replay_not_counted"], 1)
+
+    def test_no_adv_after_adv_run_is_replay(self):
+        """同面曾用 ADV 打过，再补一条无 adv_id 的执行不构成新签名——
+        堵「摘掉 adv_id 重跑」把重放包装成新增的绕过。"""
+        events = [
+            begin("A1", "TC-1", "打上界", 1),
+            finish("A1", "TC-1", "PASS", 2, adv_id="ADV-01"),
+            begin("A2", "TC-1", "换个说法再跑", 3),
+            finish("A2", "TC-1", "PASS", 4, evidence=("b" * 64,)),
+        ]
+        result = delta.round_delta(events)
+        self.assertEqual(result["new_executions"], 1)
+        self.assertEqual(result["replay_not_counted"], 1)
+
+    def test_unknown_adv_disclosed_against_plan(self):
+        """adv_id 不在 plan obligations 里：照常计入增量（计划外计为产出），
+        但必须出声——堵「现造 ADV 号维持增量、让 increment_zero 永不触发」。"""
+        events = [
+            begin("A1", "TC-1", "打上界", 1),
+            finish("A1", "TC-1", "PASS", 2, adv_id="ADV-01"),
+            begin("A2", "TC-2", "现造义务", 3),
+            finish("A2", "TC-2", "PASS", 4, adv_id="ADV-GHOST",
+                   evidence=("b" * 64,)),
+            begin("A3", "TC-3", "无 ADV 执行", 5),
+            finish("A3", "TC-3", "PASS", 6, evidence=("c" * 64,)),
+        ]
+        result = delta.round_delta(events, plan_adv_ids={"ADV-01"})
+        self.assertEqual(result["new_executions"], 3)
+        self.assertEqual(result["unknown_adv_ids"], ["ADV-GHOST"])
+
+    def test_plan_adv_ids(self):
+        plan = {"obligations": [{"id": "ADV-01"}, {"surface_ref": "无 ID"}]}
+        self.assertEqual(delta.plan_adv_ids(plan), {"ADV-01"})
+        self.assertIsNone(delta.plan_adv_ids({}))
+        with self.assertRaises(ValueError):
+            delta.plan_adv_ids({"obligations": "ADV-01"})
 
     def test_independent_oracle_disclosed_only(self):
         events = [

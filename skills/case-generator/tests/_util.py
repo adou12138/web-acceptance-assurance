@@ -18,6 +18,9 @@ for _p in (SCRIPTS, REVIEW_SCRIPTS):
 REVIEW_PASS = FIXTURES / "review-sample-pass.json"
 REVIEW_BLOCKING = FIXTURES / "review-sample-blocking.json"
 REVIEW_INSUFFICIENT = FIXTURES / "review-sample-insufficient.json"
+# 空需求可疑点声明（[] = 已审阅且无疑点）：review_check CLI 自收紧后必填，
+# 评审通过样本走 CLI 校验时须显式带上。
+REVIEW_ISSUES_EMPTY = FIXTURES / "requirement-issues-empty.json"
 CASES_12 = FIXTURES / "cases-sample-12.json"
 BATCHES_SAMPLE = FIXTURES / "batches-sample.json"
 

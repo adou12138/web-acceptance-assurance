@@ -6,7 +6,8 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _util import REVIEW_BLOCKING, REVIEW_INSUFFICIENT, REVIEW_PASS, load  # noqa: E402
+from _util import (REVIEW_BLOCKING, REVIEW_INSUFFICIENT, REVIEW_ISSUES_EMPTY,
+                   REVIEW_PASS, load)  # noqa: E402
 
 import review_check as rc  # noqa: E402
 
@@ -82,7 +83,10 @@ class TestReviewCheckCli(unittest.TestCase):
         )
 
     def test_cli_pass_exit_0(self):
-        p = self.run_cli("--input", str(REVIEW_PASS))
+        # review_check CLI 要求显式声明需求可疑点（空数组 = 已审阅无疑点），
+        # 通过样本走 CLI 校验须带上 requirement-issues-empty.json。
+        p = self.run_cli("--input", str(REVIEW_PASS),
+                         "--requirement-issues", str(REVIEW_ISSUES_EMPTY))
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
 
     def test_cli_missing_input_exit_2(self):

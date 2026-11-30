@@ -3,9 +3,10 @@
 口径（S2/S3 修订版）：
 
 - **本轮新增执行数**：`events.jsonl` 中 `seq` 大于水位线、`status ∈ {PASS, FAIL}`、
-  `attempt_id` 未在历史出现、且执行签名 `(case_id, surf_id, intended_action)` 未在
-  历史出现的 FINISH 数。BLOCKED/NOT_RUN/SKIPPED 不计；只有 BEGIN 没有 FINISH 的
-  不在此计（属于 side_effect_pending 安全联锁）。
+  `attempt_id` 未在历史出现、且执行签名 `(case_id, surf_id, adv_id)` 未在历史出现的
+  FINISH 数；无 ADV 关联的执行按 `(case_id, surf_id)` 判重放（同面曾打过即重放，
+  堵「摘掉 adv_id 重跑」绕过）。BLOCKED/NOT_RUN/SKIPPED 不计；只有 BEGIN 没有
+  FINISH 的不在此计（属于 side_effect_pending 安全联锁）。
 - **证据 sha256 只披露、不排除**：截图/带时间戳日志每轮哈希都不同，用它排除会把
   同一探针的重跑永远算新执行；用它计入又会把确定性响应（哈希稳定）误判成零增量。
   执行签名才是跨证据类型稳定的口径。
@@ -14,6 +15,9 @@
 - **计划外风险面**：FINISH 的 `attack.surf_id` 不在 plan 的 surfaces 清单内时记
   `unregistered_expansion`，**照常计入执行增量**（与 attack_coverage「计划外计为产出」
   同口径），只标记不阻断、不丢弃。
+- **计划外 ADV 披露**：`adv_id` 不在 plan 的 obligations 清单时记 `unknown_adv_ids`
+  （照常计入增量，只标记不阻断）——堵「现造 ADV 号维持增量」的绕过；
+  plan 无 obligations 字段时由 loop 侧记 `obligations_missing`，不得静默为零。
 - **循环产物**：只允许 raw 候选（现象/引用/证据/iteration_id），出现判定字段即视为
   该轮产物无效；禁用键集在采集阶段口径上补 accepted/accepted_by/triage_state。
 """
@@ -62,6 +66,7 @@ def attempts(events):
                 "intended_action": begin.get("intended_action"),
                 "surf_id": event.get("surf_id"),
                 "method": event.get("method"),
+                "adv_id": event.get("adv_id"),
                 "status": event.get("status"),
                 "oracle_source": event.get("oracle_source"),
                 "oracle_channel": event.get("oracle_channel"),
@@ -72,12 +77,16 @@ def attempts(events):
 
 
 def signature(record):
-    """执行签名：同一 case × 同一风险面只算一次执行。
+    """执行签名：同一 case × 同一风险面 × 同一 ADV 义务只算一次执行。
 
     `intended_action` 不进签名——它是 BEGIN 时手填的自由文本，换个措辞就能把同一格
-    包装成「新执行」，与 B′ 反标签操纵的初衷冲突。动作文本仍原样留在台账与披露项里。
+    包装成「新执行」，与反标签操纵的初衷冲突。动作文本仍原样留在台账与披露项里。
+    `adv_id` 缺省时第三元为空串：同一面上换一个 ADV 义务（如上界→回收方向）是
+    新执行，同一义务重跑才是重放；无 ADV 关联的执行之间的重放判定由 round_delta
+    按 case×surf 兜底（见 prior_faces）。
     """
-    return (record.get("case_id") or "", record.get("surf_id") or "")
+    return (record.get("case_id") or "", record.get("surf_id") or "",
+            str(record.get("adv_id") or ""))
 
 
 def plan_surface_ids(plan):
@@ -91,28 +100,50 @@ def plan_surface_ids(plan):
             if isinstance(item, dict) and item.get("id")}
 
 
-def round_delta(events, plan_surfaces=None, since_seq=0):
+def plan_adv_ids(plan):
+    """adversarial-plan 的 obligations → ADV ID 集合；无 obligations 字段返回 None。
+
+    与 plan_surface_ids 同形：返回 None = 自扩边界检查对该维度静默关闭，
+    调用方（loop）必须显式披露 obligations_missing，不得当作空集处理。
+    """
+    obligations = (plan or {}).get("obligations")
+    if obligations is None:
+        return None
+    if not isinstance(obligations, list):
+        raise ValueError("plan.obligations 必须为数组")
+    return {str(item.get("id")) for item in obligations
+            if isinstance(item, dict) and item.get("id")}
+
+
+def round_delta(events, plan_surfaces=None, since_seq=0, plan_adv_ids=None):
     """按水位线统计一轮增量；不改输入、不读 exploration.json。"""
     since = int(since_seq or 0)
     records = attempts(events)
     prior = [record for record in records.values() if record["seq"] <= since]
     prior_ids = {record["attempt_id"] for record in prior}
     prior_signatures = {signature(record) for record in prior}
+    # 无 ADV 关联的执行按 case×surf 判重放：同面曾打过（无论带不带 ADV），
+    # 再补一条不带 adv_id 的执行不构成新签名——堵「摘掉 adv_id 重跑」绕过。
+    prior_faces = {(record["case_id"], record["surf_id"]) for record in prior}
     prior_evidence = {digest for record in prior for digest in record["evidence_sha256"]}
 
-    # 同一签名在本轮内也只算一次：两条同 case×surf×动作的 FINISH 是重放，
+    # 同一签名在本轮内也只算一次：两条同签名的 FINISH 是重放，
     # 不能因为其中一条的截图哈希不同就变成两次「新增」。
-    new, replays, seen_signatures = [], [], set(prior_signatures)
+    new, replays = [], []
+    seen_signatures = set(prior_signatures)
+    seen_faces = set(prior_faces)
     for record in sorted(records.values(), key=lambda row: row["seq"]):
         if record["seq"] <= since or record["attempt_id"] in prior_ids:
             continue
         if record["status"] not in EXECUTED_STATUSES:
             continue
         token = signature(record)
-        if token in seen_signatures:
+        face = (record["case_id"], record["surf_id"])
+        if token in seen_signatures or (not token[2] and face in seen_faces):
             replays.append(record)
             continue
         seen_signatures.add(token)
+        seen_faces.add(face)
         new.append(record)
 
     # 披露项：证据哈希全部在历史出现过的新执行（重跑同一探针），不据此排除。
@@ -130,6 +161,14 @@ def round_delta(events, plan_surfaces=None, since_seq=0):
         unregistered = [record["attempt_id"] for record in new
                         if record.get("surf_id")
                         and str(record["surf_id"]) not in allowed]
+    # 计划外 ADV：现造 ADV 号能维持增量、让 increment_zero 永不触发——
+    # 与 unregistered_expansion 同口径，照常计入增量、只披露不阻断。
+    unknown_advs = []
+    if plan_adv_ids is not None:
+        allowed_advs = {str(adv) for adv in plan_adv_ids}
+        unknown_advs = sorted({str(record["adv_id"]) for record in new
+                               if record.get("adv_id")
+                               and str(record["adv_id"]) not in allowed_advs})
     blocked = [record for record in records.values()
                if record["seq"] > since and record["status"] == "BLOCKED"]
     through = max([_seq(event, index) for index, event in enumerate(events or [], 1)]
@@ -158,6 +197,7 @@ def round_delta(events, plan_surfaces=None, since_seq=0):
         "replay_not_counted": len(replays),
         "blocked_not_counted": len(blocked),
         "unregistered_expansion": unregistered,
+        "unknown_adv_ids": unknown_advs,
         # 覆盖扩张披露（不作门禁）：只有执行数没有「新增了哪些格」时，
         # 无法回答循环到底扩大了覆盖还是只在原地重跑。
         "new_case_ids": new_case_ids,
