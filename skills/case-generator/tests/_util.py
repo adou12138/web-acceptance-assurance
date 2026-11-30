@@ -11,7 +11,7 @@ REVIEW_SCRIPTS = SKILL_DIR.parent / "requirement-review" / "scripts"
 FIXTURES = TESTS_DIR / "fixtures"
 PACKAGE_ROOT = SKILL_DIR.parents[1]
 
-for _p in (SCRIPTS, REVIEW_SCRIPTS):
+for _p in (SCRIPTS, REVIEW_SCRIPTS, PACKAGE_ROOT / "scripts"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
