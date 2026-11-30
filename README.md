@@ -53,8 +53,8 @@
 | 组件 | 状态 |
 |---|---|
 | 组件级已实证 | 登录页 16 条 fail 收敛 11 条误报；源码变异 5/6 killed；Playwright 注入双侧验证；滑块题四项落地 |
-| E1 检出 A/B（20 run） | 已就绪待执行——协议与矩阵已冻结（`docs/evals-baseline/run-matrix.json`，`M1-2026-11-20`）；执行清单 `docs/evals-baseline/M1-execution-checklist.md` |
-| E2 自主性对照 | 已就绪待执行——协议见 `docs/evals-baseline/autonomy-protocol.md` |
+| E1 检出 A/B（20 run） | 首轮已执行（2026-11-30）——全部 run 环境阻塞（评测者侧未部署被测入口），无有效数据；记录与复跑条件见 `docs/evals-baseline/M1-result.md` |
+| E2 自主性对照 | 首轮已执行（2026-11-30）——runner 链路与 loop 状态机验证通过，但两臂均无有效执行数据（同一环境缺口）；记录见 `docs/evals-baseline/autonomy-result.md` |
 | 真实逃逸样本 | 待项目方提供脱敏素材——现有样本为合成教学需求（`docs/evals-baseline/samples/README.md` 已列接入规范） |
 
 明确不宣称：首次真实 A/B 执行前不得写"已验证改造提升检出能力"；夹具结果不外推全部网站与缺陷类型；E1（检出）与 E2（自主性）分账，不合并分母、不互相外推；负结果如实披露，不改矩阵/阈值/夹具。
