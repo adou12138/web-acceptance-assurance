@@ -1764,3 +1764,32 @@ v1.54 有界自迭代 loop 的修复批，源自对增量口径的影响范围�
 - **本版不宣称的能力**：不宣称检出提升（loop 原型仅验证停机机制）；不宣称
   `unknown_adv_ids` 已有判据级消费方（见决策留痕）。
 - **版本**：plugin.json 1.56.0 → 1.56.1；tag v1.56.1。
+
+### v1.56.2 · 动作窗口归属修复与可选原文核对（2026-11-30）
+
+源自一轮「窗口归属 + 证据链」影响范围审核的修复批。不改检测器判定、不改候选集、
+不放宽任何门禁。
+
+- **动作窗口计数（修复假空窗）**：`run_journeys.cjs` 的 `collectRuntime` 此前漏传
+  采集器的 `windowFindings` 列表，`runtimeWindow.windowFindings` 恒为 `0`——「窗口内
+  确有 1 条标记错误」被记成空窗，且与「采集不可用」不可区分。现按实际列表长度输出
+  三态：有效列表→条数、有效空窗→`0`、缺字段/未装钩/采集失败/noop→`null`（明确不可用）。
+  同时把被恒覆盖的 `collectError` 改为透传采集器自报错误，避免「采集器报错但返回空
+  结果」被伪装成有效采集（采集器当前无写入点，故对既有判定无影响）。
+- **旧产物窗口归属披露**：`observation_to_lead.py` 在输入只有累计 `findings`（无
+  `windowFindings`）且确有 finding 可归属时，于记录 `blind_spot` 披露「窗口归属待核对」，
+  不再静默当作本窗口新增。
+- **可选原文核对**：`review_check.py` 新增 `--verify-quotes`（搭配 `--material-version`），
+  在空白/换行归一化后核对每个 AC 的 `evidence_refs[].quote`，未命中记 warning、不判失败；
+  未传参时行为与 v1.56.1 完全一致，材料不可读按可见阻塞 exit 2。
+- **测试基建**：`case-generator/tests/_util.py` 补包根 `scripts/` 到 `sys.path`，
+  修复 `test_review*.py` 模式在仓库根 discover 时 `ModuleNotFoundError`（基线即存在）。
+- **夹具契约口径**：`responsive-table.html` 合法态声明与观察器已知局限
+  （`references/exploration-runtime.md`「滚动容器仍可能产生误报」）对齐——容器内滚动
+  可能产生同名 `horizontal-overflow` 待复核候选，须按页面与容器的实际滚动复核。
+  **观察器代码未改，候选集不变**；采样精度改进留作独立课题。
+- **回退**：`git revert` 本提交；不涉及门禁判定、候选集与默认评审路径。
+- **本版不宣称的能力**：不宣称 `runtimeWindow` 已有程序化下游消费者（当前为文档口径）；
+  不宣称原文核对具备强制力（只读起步，warning 不改变退出码）；不宣称已消除容器内
+  滚动误报（仅对齐声明）。
+- **版本**：plugin.json 1.56.1 → 1.56.2；tag v1.56.2。
