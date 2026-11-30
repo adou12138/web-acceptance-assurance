@@ -1756,7 +1756,9 @@ v1.54 有界自迭代 loop 的修复批，源自对增量口径的影响范围�
   因 CLI 收紧导致的既有失败。全量 1656 通过 + 388 subtests，零失败。
 - **兼容性**：旧 loop-state 缺新字段可读、新 state 多键不拒（加载只校验
   `n_zero_rounds`/`stopped`/末轮 `products_invalid`）；旧台账无 `adv_id` 走两元组
-  兜底，行为与 v1.56 一致；预算三口径不受签名变化影响（`consumption_from_ledger`
+  兜底，行为与 v1.56 一致（修复只在台账带 `adv_id` 时生效——不产生新检出，也不回归）；
+  已在跑的 loop-state 建议新建：历史轮次的零增量按旧签名计算、不会重算，可能已累计
+  `n_zero_rounds`；预算三口径不受签名变化影响（`consumption_from_ledger`
   独立于增量去重）。
 - **回退**：`git revert` 本提交；不涉及 cache 禁活与门禁判定口径。
 - **本版不宣称的能力**：不宣称检出提升（loop 原型仅验证停机机制）；不宣称

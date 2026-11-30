@@ -469,14 +469,17 @@ class ProbesFloorTests(unittest.TestCase):
 class LoopCliTests(unittest.TestCase):
     """S4：有界循环的状态机与日志；只验停机机制，不判检出。"""
 
-    def _fixture(self, tmp, events_rows, surfaces=("SURF-01",), candidates=None):
+    def _fixture(self, tmp, events_rows, surfaces=("SURF-01",), candidates=None,
+                 obligations=None):
         exp = tmp / "exploration.json"
         exp.write_text(json.dumps(make_data([make_item("EXP-1")])), encoding="utf-8")
         caps = tmp / "capabilities.json"
         caps.write_text(json.dumps(CAPS_AVAILABLE), encoding="utf-8")
+        plan_obj = {"surfaces": [{"id": s} for s in surfaces]}
+        if obligations is not None:
+            plan_obj["obligations"] = [{"id": a} for a in obligations]
         plan = tmp / "adversarial-plan.json"
-        plan.write_text(json.dumps({"surfaces": [{"id": s} for s in surfaces]}),
-                        encoding="utf-8")
+        plan.write_text(json.dumps(plan_obj), encoding="utf-8")
         events = tmp / "events.jsonl"
         events.write_text("\n".join(json.dumps(row, ensure_ascii=False)
                                    for row in chain(events_rows)), encoding="utf-8")
@@ -516,6 +519,35 @@ class LoopCliTests(unittest.TestCase):
                       log_path.read_text(encoding="utf-8").splitlines()]
             self.assertEqual([row["new_executions"] for row in rounds], [1, 0, 0])
             self.assertEqual(rounds[-1]["queue"]["ready"], 1)
+
+    def test_adv_signature_and_unknown_adv_disclosure(self):
+        """同面换 ADV 义务计新执行；计划外 ADV 照常计入但被披露（v1.56.1 接线验证）。"""
+        import tempfile
+        rows = [
+            {"kind": "BEGIN", "attempt_id": "ATT-1", "case_id": "TC-1",
+             "intended_action": "打上界"},
+            {"kind": "FINISH", "attempt_id": "ATT-1", "case_id": "TC-1",
+             "status": "PASS", "surf_id": "SURF-01", "adv_id": "ADV-01",
+             "evidence": [{"path": "/e/a.png", "sha256": "a" * 64}]},
+            {"kind": "BEGIN", "attempt_id": "ATT-2", "case_id": "TC-1",
+             "intended_action": "打回收方向"},
+            {"kind": "FINISH", "attempt_id": "ATT-2", "case_id": "TC-1",
+             "status": "FAIL", "surf_id": "SURF-01", "adv_id": "ADV-02",
+             "evidence": [{"path": "/e/b.png", "sha256": "b" * 64}]},
+            {"kind": "BEGIN", "attempt_id": "ATT-3", "case_id": "TC-3",
+             "intended_action": "现造义务"},
+            {"kind": "FINISH", "attempt_id": "ATT-3", "case_id": "TC-3",
+             "status": "PASS", "surf_id": "SURF-01", "adv_id": "ADV-GHOST",
+             "evidence": [{"path": "/e/c.png", "sha256": "c" * 64}]},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            args, _state, log_path = self._fixture(
+                Path(tmp), rows, obligations=("ADV-01", "ADV-02"))
+            self.assertEqual(er.main(args + ["--n-zero-rounds", "2"]), 0)
+            row = json.loads(log_path.read_text(encoding="utf-8").splitlines()[0])
+            self.assertEqual(row["new_executions"], 3)
+            self.assertEqual(row["unknown_adv_ids"], ["ADV-GHOST"])
+            self.assertFalse(row["obligations_missing"])
 
     def test_n_cannot_change_mid_loop(self):
         import tempfile
@@ -603,14 +635,17 @@ class QueueCapabilityTests(unittest.TestCase):
 
 
 class LoopCoverageAndGovernanceTests(unittest.TestCase):
-    def _fixture(self, tmp, events_rows, surfaces=("SURF-01",), candidates=None):
+    def _fixture(self, tmp, events_rows, surfaces=("SURF-01",), candidates=None,
+                 obligations=None):
         exp = tmp / "exploration.json"
         exp.write_text(json.dumps(make_data([make_item("EXP-1")])), encoding="utf-8")
         caps = tmp / "capabilities.json"
         caps.write_text(json.dumps(CAPS_AVAILABLE), encoding="utf-8")
+        plan_obj = {"surfaces": [{"id": s} for s in surfaces]}
+        if obligations is not None:
+            plan_obj["obligations"] = [{"id": a} for a in obligations]
         plan = tmp / "adversarial-plan.json"
-        plan.write_text(json.dumps({"surfaces": [{"id": s} for s in surfaces]}),
-                        encoding="utf-8")
+        plan.write_text(json.dumps(plan_obj), encoding="utf-8")
         events = tmp / "events.jsonl"
         events.write_text("\n".join(json.dumps(row, ensure_ascii=False)
                                    for row in chain(events_rows)), encoding="utf-8")

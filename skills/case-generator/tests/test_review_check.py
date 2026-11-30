@@ -102,8 +102,12 @@ class TestReviewCheckCli(unittest.TestCase):
             json.dump(data, f, ensure_ascii=False)
             tmp = f.name
         try:
-            p = self.run_cli("--input", tmp, "--strict")
+            # 必须带需求可疑点声明：否则 rc=1 会来自「未声明」而非 strict 警告，
+            # 测试就变成因错误的原因通过（v1.56.1 审核发现）。
+            p = self.run_cli("--input", tmp, "--strict",
+                             "--requirement-issues", str(REVIEW_ISSUES_EMPTY))
             self.assertEqual(p.returncode, 1)
+            self.assertNotIn("requirement-issues", p.stdout + p.stderr)
         finally:
             Path(tmp).unlink(missing_ok=True)
 
