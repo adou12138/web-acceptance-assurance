@@ -69,6 +69,73 @@ def _warn(warnings, msg):
     warnings.append(msg)
 
 
+def _normalize_ws(text):
+    """空白与换行归一化：任意连续空白（含换行）折叠为单个空格。"""
+    return re.sub(r"\s+", " ", str(text or "")).strip()
+
+
+def verify_quotes(data, material_text, material_version=None):
+    """可选原文核对（只读、结果输出起步，方案 D 项）。
+
+    使用者提供本轮冻结材料的本地文本与已确认版本标识。对每个 AC 的
+    evidence_refs[].quote：先按 source 定位语义由人工负责，机械侧在**空白/换行
+    归一化后**于材料全文查 quote——
+    - 命中 → status=found，附 AC ID 与材料中的近似行号（引用位置）；
+    - 未命中（来源不存在/错页错章节/引文只在旧版出现）→ status=missing 并产生
+      warning（可见原因），不判失败——只读核对起步，强制程度由评审者判断；
+    - 空引文仍由既有结构校验（nonempty string required）处理，本函数不重复报。
+    低置信 OCR 不适用：本核对只接受文本材料（图片材料走 visual_evidence 通道）。
+
+    返回 (results, warnings)。"""
+    warnings = []
+    results = []
+    if not isinstance(material_text, str) or not material_text.strip():
+        warnings.append("quote-verification: 材料文本为空，未执行原文核对")
+        return results, warnings
+    # 行号映射：逐行去除全部空白后拼接（CJK 文本空白差异最常见——「保留期为 三十天」
+    # vs「保留期为三十天」；换行差异同理），记每行区间，命中后回查起始行。
+    line_intervals = []
+    buf = ""
+    for lineno, line in enumerate(str(material_text).splitlines(), 1):
+        start = len(buf)
+        buf += re.sub(r"\s+", "", str(line))
+        line_intervals.append((lineno, start, len(buf)))
+    haystack = buf
+    acs = data.get("acceptance") or []
+    for i, row in enumerate(acs):
+        if not isinstance(row, dict):
+            continue
+        aid = str(row.get("acceptance_id") or f"acceptance[{i}]")
+        refs = row.get("evidence_refs") or []
+        for j, ref in enumerate(refs):
+            if not isinstance(ref, dict):
+                continue
+            loc = f"{aid}.evidence_refs[{j}]"
+            quote = str(ref.get("quote") or "")
+            source = str(ref.get("source") or "")
+            if not quote.strip():
+                continue  # 空引文由既有结构校验报错，此处跳过
+            needle = re.sub(r"\s+", "", quote)
+            line_no = None
+            if needle and needle in haystack:
+                start = haystack.index(needle)
+                line_no = next((ln for ln, s, e in line_intervals if s <= start < e), None)
+            result = {
+                "acceptance_id": aid, "ref_index": j, "source": source,
+                "status": "found" if needle in haystack else "missing",
+                "line": line_no,
+            }
+            if material_version:
+                result["material_version"] = str(material_version)
+            results.append(result)
+            if result["status"] == "missing":
+                warnings.append(
+                    f"{loc}: 引文在提供的{('版本 ' + str(material_version) + ' ') if material_version else ''}"
+                    "材料中无法定位（可能为不存在的来源、错页/错章节，或引文只在旧版出现）"
+                    "——请人工复核该引用位置")
+    return results, warnings
+
+
 def check_requirement_issues(issues, migration_warn=False):
     """校验需求可疑点清单（requirement-issues.json 的数组）。
 
@@ -530,6 +597,12 @@ def main():
                                                 "缺省时判失败：必须显式声明，空数组表示已审阅且无疑点")
     ap.add_argument("--requirement-issues-migration", action="store_true",
                     help="迁移期口径：未声明需求可疑点仅记 warning 不判失败（仅用于既有资产过渡，新批次不得用）")
+    ap.add_argument("--verify-quotes",
+                    help="可选原文核对（只读起步）：本轮冻结材料的本地文本文件路径；"
+                         "提供后对每个 AC 的 evidence_refs.quote 在空白/换行归一化后核对，"
+                         "未命中记 warning（不判失败），不提供则保持既有结构校验行为")
+    ap.add_argument("--material-version", default=None,
+                    help="已确认的材料版本标识（与 --verify-quotes 搭配，记入核对结果）")
     args = ap.parse_args()
 
     path = Path(args.input)
@@ -544,6 +617,22 @@ def main():
         sys.exit(2)
 
     errors, warnings, counts = check(data)
+    # 可选原文核对（方案 D 项）：仅在显式提供材料时启用；材料不可读=可见阻塞（exit 2）。
+    quote_results = None
+    if args.verify_quotes:
+        material_path = Path(args.verify_quotes)
+        if not material_path.is_file():
+            print(f"原文核对材料不存在：{material_path}（无法定位材料，核对未执行）", file=sys.stderr)
+            sys.exit(2)
+        try:
+            material_text = material_path.read_text(encoding="utf-8-sig")
+        except OSError as exc:
+            print(f"原文核对材料读取失败：{exc}", file=sys.stderr)
+            sys.exit(2)
+        quote_results, quote_warnings = verify_quotes(data, material_text, args.material_version)
+        warnings.extend(quote_warnings)
+        counts["quote_checks"] = len(quote_results)
+        counts["quote_missing"] = sum(1 for r in quote_results if r["status"] == "missing")
     issues = None
     if args.requirement_issues:
         issues_path = Path(args.requirement_issues)
@@ -569,6 +658,13 @@ def main():
         "warnings": warnings,
         "counts": counts,
     }
+    if quote_results is not None:
+        payload["quote_verification"] = {
+            "enabled": True,
+            "material": args.verify_quotes,
+            "material_version": args.material_version,
+            "results": quote_results,
+        }
     if args.json:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:

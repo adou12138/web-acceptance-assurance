@@ -62,6 +62,14 @@ description: 砺衡专家包内 skill：需求评审。收到需求文档/正文
 python scripts/review_check.py --input <绝对路径>/review-result.json
 python scripts/review_check.py --input <绝对路径>/review-result.json --json --strict
 
+# 可选原文核对（只读、结果输出起步）：仅在本轮冻结材料的本地文本可用时启用。
+# 对每个 AC 的 evidence_refs.quote 在空白/换行归一化后于材料全文核对；
+# 未命中记 warning（不判失败）并给出可见原因——不存在的来源、错页/错章节、
+# 引文只在旧版出现均由此暴露；空引文仍按既有结构校验报错。
+# 引用的强制程度、材料版本与限定条件是否已确认，由评审者判断，工具不代裁。
+python scripts/review_check.py --input <绝对路径>/review-result.json --json \
+  --verify-quotes <绝对路径>/本轮冻结材料.txt --material-version <版本标识>
+
 # 摘要渲染（纯派生，不新增判定）
 python scripts/render_review.py --input <绝对路径>/review-result.json --out <绝对路径>/review-summary.md
 

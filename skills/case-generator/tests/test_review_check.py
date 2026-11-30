@@ -74,6 +74,90 @@ class TestReviewCheck(unittest.TestCase):
         self.assertTrue(any("oracle: 空话" in e for e in errors))
 
 
+class TestQuoteVerification(unittest.TestCase):
+    """可选原文核对（方案 D 项）：只读、结果输出起步；未启用时保持既有行为。"""
+
+    def run_cli(self, *args):
+        import subprocess
+        return subprocess.run(
+            [sys.executable, str(Path(rc.__file__)), *args],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+
+    def setUp(self):
+        self.data = load(REVIEW_PASS)
+        self.data["acceptance"][0]["evidence_refs"] = [
+            {"source": "冻结材料 第一章", "quote": "回收站保留期为三十天。"},
+        ]
+        self.material = "第一章 基本规则\n回收站保留期为 三十天。\n其他规则略。\n"
+
+    def test_quote_found_reports_ac_and_line(self):
+        results, warnings = rc.verify_quotes(self.data, self.material, "v2026-11-30")
+        self.assertEqual(len(results), 1)
+        r = results[0]
+        self.assertEqual(r["status"], "found")
+        self.assertEqual(r["acceptance_id"], self.data["acceptance"][0]["acceptance_id"])
+        self.assertEqual(r["line"], 2)
+        self.assertEqual(r["material_version"], "v2026-11-30")
+        self.assertEqual(warnings, [])
+
+    def test_quote_missing_flags_ac_with_reason(self):
+        self.data["acceptance"][0]["evidence_refs"][0]["quote"] = "回收站保留期为六十天（旧版口径）"
+        results, warnings = rc.verify_quotes(self.data, self.material, "v2026-11-30")
+        self.assertEqual(results[0]["status"], "missing")
+        self.assertTrue(any("无法定位" in w for w in warnings))
+        self.assertTrue(any("AC-" in w for w in warnings), warnings)
+
+    def test_quote_matched_across_lines_and_whitespace(self):
+        self.data["acceptance"][0]["evidence_refs"][0]["quote"] = "回收站保留期\n为 三十天。"
+        results, _ = rc.verify_quotes(self.data, self.material)
+        self.assertEqual(results[0]["status"], "found")
+
+    def test_empty_quote_left_to_existing_structure_check(self):
+        self.data["acceptance"][0]["evidence_refs"][0]["quote"] = "  "
+        errors, _, _ = rc.check(self.data)
+        self.assertTrue(any("evidence_refs[0].quote" in e for e in errors))
+        results, _ = rc.verify_quotes(self.data, self.material)
+        self.assertEqual(results, [])  # 核对器不重复报空引文
+
+    def test_not_enabled_keeps_legacy_behavior(self):
+        errors, warnings, counts = rc.check(self.data)
+        self.assertEqual(errors, [])
+        self.assertNotIn("quote_checks", counts)
+        self.assertTrue(all("无法定位" not in w for w in warnings))
+
+    def test_cli_missing_material_exit_2(self):
+        p = self.run_cli("--input", str(REVIEW_PASS),
+                         "--requirement-issues", str(REVIEW_ISSUES_EMPTY),
+                         "--verify-quotes", "Z:/no/such/material.txt")
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("材料不存在", p.stderr)
+
+    def test_cli_with_material_outputs_quote_verification(self):
+        import json
+        import tempfile
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as f:
+            f.write(self.material)
+            material = f.name
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as f:
+            json.dump(self.data, f, ensure_ascii=False)
+            tmp_input = f.name
+        try:
+            p = self.run_cli("--input", tmp_input, "--json",
+                             "--requirement-issues", str(REVIEW_ISSUES_EMPTY),
+                             "--verify-quotes", material, "--material-version", "v2026-11-30")
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            payload = json.loads(p.stdout)
+            qv = payload["quote_verification"]
+            self.assertTrue(qv["enabled"])
+            self.assertEqual(qv["results"][0]["status"], "found")
+            self.assertEqual(payload["counts"]["quote_checks"], 1)
+            self.assertEqual(payload["counts"]["quote_missing"], 0)
+        finally:
+            Path(material).unlink(missing_ok=True)
+            Path(tmp_input).unlink(missing_ok=True)
+
+
 class TestReviewCheckCli(unittest.TestCase):
     def run_cli(self, *args):
         import subprocess
