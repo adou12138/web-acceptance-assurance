@@ -127,8 +127,9 @@ def _all_allowed_rows(parameters, constraints, limit):
 def parameters_from_attack_surface(surface, min_values=2):
     """把 attack-surface.json 的 list_params 段转成 pairwise 参数表。
 
-    只取出现至少两个不同取值的参数；单值参数无法构成组合轴，跳过而不是编造取值。
-    同一参数多条记录按出现顺序去重合并。
+    取值来源两路合并、按出现顺序去重：value 是观察到/当前值；options 是
+    页面 select 自己声明的值域（观察器枚举产生）。只有当前值时单次盘点
+    凑不齐组合轴，单值参数跳过而不是编造取值。
     """
     if not isinstance(surface, dict):
         raise PairwiseError("attack-surface 必须为对象")
@@ -145,12 +146,12 @@ def parameters_from_attack_surface(surface, min_values=2):
         if name not in grouped:
             grouped[name] = []
             order.append(name)
-        value = item.get("value")
-        if value is None:
-            continue
-        text = str(value).strip()
-        if text and text not in grouped[name]:
-            grouped[name].append(text)
+        for value in [item.get("value")] + list(item.get("options") or []):
+            if value is None:
+                continue
+            text = str(value).strip()
+            if text and text not in grouped[name]:
+                grouped[name].append(text)
     parameters = [{"name": name, "values": grouped[name]} for name in order
                   if len(grouped[name]) >= min_values]
     if not parameters:

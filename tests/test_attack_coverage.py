@@ -160,6 +160,35 @@ class CliContract(unittest.TestCase):
                                   "--residual-note", '{"items": []}',
                                   "--atk-absent-reason", NO_ATK_REASON]), 0)
 
+    def test_plan_meta_filters_cancelled_obligations(self):
+        """_plan_meta 把 cancelled 义务排除在 probe_inputs 之外，并单独留痕取消清单。"""
+        plan = self.dir / "plan.json"
+        plan.write_text(json.dumps({
+            "surfaces": [{"id": "SURF-01"}],
+            "obligations": [
+                {"id": "ADV-1", "status": "cancelled", "cancel_reason": "被 ADV-2 替代",
+                 "probe_inputs": [{"field": "delta", "op": "eq", "value": 99}]},
+                {"id": "ADV-2", "status": "planned",
+                 "probe_inputs": [{"field": "delta", "op": "le", "value": 100}]},
+            ]}), encoding="utf-8")
+        meta = ac._plan_meta(plan)
+        self.assertNotIn("ADV-1", meta["probe_inputs"])
+        self.assertIn("ADV-2", meta["probe_inputs"])
+        self.assertEqual(meta["cancelled_obligations"], ["ADV-1"])
+
+    def test_plan_meta_cancelled_without_reason_is_not_exempt(self):
+        """取消必须附理由：否则改 status 就能消音「参数未执行」检查。"""
+        plan = self.dir / "plan.json"
+        plan.write_text(json.dumps({
+            "surfaces": [{"id": "SURF-01"}],
+            "obligations": [
+                {"id": "ADV-1", "status": "cancelled",
+                 "probe_inputs": [{"field": "delta", "op": "eq", "value": 99}]},
+            ]}), encoding="utf-8")
+        meta = ac._plan_meta(plan)
+        self.assertIn("ADV-1", meta["probe_inputs"])
+        self.assertEqual(meta["cancelled_obligations"], [])
+
     def test_accepts_csv_and_emits_reports(self):
         ledger = self.dir / "l.csv"
         with ledger.open("w", newline="", encoding="utf-8") as fh:
@@ -1114,6 +1143,83 @@ class WeakeningNoticesCannotPass(unittest.TestCase):
         self.assertEqual([g["code"] for g in result["gaps"]], [])
         self.assertIn("driver_forbidden_observed", result["weakening_notices"])
         self.assertEqual(result["verdict_ceiling"], "待核实")
+
+    def test_forbidden_driver_pass_released_only_by_cited_retest(self):
+        """理由必须引用同风险面已完成的用户路径 PASS，光写理由不算数。"""
+        records = self._healthy()
+        retest = records[1]["id"]  # 同面用户路径 PASS，带证据
+        records[0]["driver"] = "page_internal_fn"
+        records[0]["driver_justified"] = f"只读调用；已按 {retest} 的用户路径复测确认"
+        result = ac.analyse(records, residual_note=RESIDUAL_CLEAR,
+                            atk_absent_reason=NO_ATK_REASON,
+                            plan_surfaces={"SURF-01"})
+        self.assertEqual([g["code"] for g in result["gaps"]], [])
+        self.assertNotIn("driver_forbidden_observed", result["weakening_notices"])
+        self.assertIn("driver_bypass_disclosed",
+                      [n["code"] for n in result["notices"]])
+        self.assertEqual(result["verdict_ceiling"], "通过")
+
+    def test_forbidden_driver_free_text_justification_still_blocks(self):
+        """自由文本理由不是放行开关：没有可核对的复测记录就照常压档。"""
+        records = self._healthy()
+        records[0]["driver"] = "page_internal_fn"
+        records[0]["driver_justified"] = "仅读取页面状态，不改变数据"
+        result = ac.analyse(records, residual_note=RESIDUAL_CLEAR,
+                            atk_absent_reason=NO_ATK_REASON,
+                            plan_surfaces={"SURF-01"})
+        self.assertIn("driver_forbidden_observed", result["weakening_notices"])
+        self.assertEqual(result["verdict_ceiling"], "待核实")
+
+    def test_replay_or_stub_never_released_even_with_cited_retest(self):
+        """重放/桩补全页面行为不得计通过（主提示词第 5 条），引用复测也不解除。"""
+        records = self._healthy()
+        records[0]["driver"] = "replay_or_stub"
+        records[0]["driver_justified"] = f"已按 {records[1]['id']} 的用户路径复测确认"
+        result = ac.analyse(records, residual_note=RESIDUAL_CLEAR,
+                            atk_absent_reason=NO_ATK_REASON,
+                            plan_surfaces={"SURF-01"})
+        self.assertIn("driver_forbidden_observed", result["weakening_notices"])
+        self.assertEqual(result["verdict_ceiling"], "待核实")
+
+    def test_forbidden_driver_observation_does_not_block(self):
+        """如实留痕的绕径观察（非 PASS）不再压档：压档只针对被当作通过证据的记录。"""
+        records = self._healthy()
+        records[0]["status"] = "SKIPPED"
+        records[0]["driver"] = "replay_or_stub"
+        result = ac.analyse(records, residual_note=RESIDUAL_CLEAR,
+                            atk_absent_reason=NO_ATK_REASON,
+                            plan_surfaces={"SURF-01"})
+        self.assertNotIn("driver_forbidden_observed", result["weakening_notices"])
+        self.assertIn("driver_bypass_disclosed",
+                      [n["code"] for n in result["notices"]])
+        self.assertEqual(result["verdict_ceiling"], "通过")
+
+    def test_hand_edited_forbidden_pass_still_blocks_enforce(self):
+        """合法落账写不进「绕径 PASS 无理由」，故只剩手改台账这一种形态：仍须拦住。"""
+        records = self._healthy()
+        records[0]["driver"] = "page_internal_fn"
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = Path(tmp) / "l.jsonl"
+            ledger.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in records),
+                              encoding="utf-8")
+            plan = Path(tmp) / "plan.json"
+            plan.write_text(json.dumps({"surfaces": [{"id": "SURF-01"}]}), encoding="utf-8")
+            code = ac.main(["--ledger", str(ledger), "--enforce", "--plan", str(plan),
+                            "--residual-note", '{"items": []}',
+                            "--atk-absent-reason", NO_ATK_REASON])
+        self.assertEqual(code, 2)
+
+    def test_cancelled_probe_inputs_do_not_trigger_unexecuted_notice(self):
+        """已取消义务的 probe_inputs 不是未执行欠账：同面替代探针覆盖时不压档。"""
+        result = ac.analyse(self._healthy(), residual_note=RESIDUAL_CLEAR,
+                            atk_absent_reason=NO_ATK_REASON,
+                            plan_surfaces={"SURF-01"},
+                            plan_meta={"probe_inputs": {
+                                           "ADV-1": [{"field": "delta", "op": "eq", "value": 99}]},
+                                       "cancelled_obligations": ["ADV-1"]})
+        self.assertNotIn("probe_inputs_unexecuted",
+                         [n["code"] for n in result["notices"]])
+        self.assertEqual(result["verdict_ceiling"], "通过")
 
     def test_high_risk_replay_suggestion_is_not_treated_as_weakening(self):
         """纯披露（高风险单一方法建议、密度低）不得被误压成待核实。"""

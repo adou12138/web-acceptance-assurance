@@ -1874,3 +1874,35 @@ v1.54 有界自迭代 loop 的修复批，源自对增量口径的影响范围�
 - 不宣称三阶段闸门可防伪造：确认码仍在状态文件里，`autonomous` 模式取消了换会话，独立性靠证据与自述记录，不靠脚本。
 
 **回退**：`git revert` 本提交；`bench/` 若已进分发包，需同时调整打包排除。
+
+### v1.57.1 · 绕径压档收窄（2026-12-01）
+
+来源：v1.57.0 D9 复核。D9 把「绕径驱动」整体与通过互斥，连带压住了如实留痕的记录：
+观察/失败/跳过也压档，已说明理由的 PASS 同样压档且补测无法解除——如实登记的人
+永远过不了、不登记的人反而能过。S5 原文（`references/exploration-runtime.md` 触发方式
+声明）本来就是「门禁侧出披露 notice」，本版把口径收回 S5。
+
+- `driver_forbidden_observed` 收窄为：绕径 PASS 且理由**未引用同风险面已完成的用户路径
+  PASS**（`case_id`/`id`/`attempt_id`）。理由本身不是放行开关，防「补一句话就白拿通过」；
+  `replay_or_stub` 无论理由如何都不解除（主提示词第 5 条：禁止用脚本、桩或重放补全后
+  计为通过）。
+- 观察/失败/跳过，以及理由已引用同面用户路径复测的 `page_internal_fn` PASS，改出纯披露
+  `driver_bypass_disclosed`，不进 `weakening_notices`。
+- 取消豁免要求 `cancel_reason` 非空（`_plan_meta` 直读 plan、不经契约校验）；理由为空按
+  未取消处理，防「把 status 改成 cancelled 就消音参数未执行检查」。
+- 控件回退选择器锚定到最近 `id` 祖先或 `documentElement`，并按元素身份去重；修复跨两个
+  结构相同的表格仍生成同一 selector、被下游合并丢控件的问题。
+- **口径冲突登记**：三处口径并存——v1.57.0 D9「绕径一律与通过互斥」、S5 原文「说明
+  理由即披露」、主提示词第 5 条「禁止用脚本、桩或重放补全后计为通过」。本版以主提示词
+  为硬约束：S5 的「理由即可」收窄为「理由须引用同面已完成的用户路径复测」，D9 的
+  「一律压档」收窄为「仅未引用复测的 PASS 压档」。
+- `TOOL_VERSION` 7 → 8：归档产物按 v7 判定，与 v8 重判可能不同，引用时须写明版本。
+- 测试：`test_forbidden_driver_pass_released_only_by_cited_retest`、
+  `test_forbidden_driver_free_text_justification_still_blocks`、
+  `test_replay_or_stub_never_released_even_with_cited_retest`、
+  `test_forbidden_driver_observation_does_not_block`、
+  `test_hand_edited_forbidden_pass_still_blocks_enforce`、
+  `test_plan_meta_cancelled_without_reason_is_not_exempt`；原
+  `test_justified_pass_accepted_and_disclosed` 改为
+  `test_justified_pass_without_retest_still_blocks`。
+- 本版是压档条件收窄，不新增压档条件，故不触发 v4.1 §3「新增压档须对照证明召回提升」。

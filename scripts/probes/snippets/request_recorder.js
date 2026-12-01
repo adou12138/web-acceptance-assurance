@@ -35,6 +35,18 @@ async (args = {}) => {
       const url = typeof input === "string" ? input : (input && input.url) || "";
       const method = String((init && init.method) || (input && input.method) || "GET").toUpperCase();
       let body = init && init.body;
+      // fetch(new Request(url, {method, body})) 的请求体在 input 里，init.body
+      // 是 undefined——不读 Request 克隆就会把真实提交体记成 null，
+      // 后续变形器也生成不出针对原字段的变体。
+      let requestClone = null;
+      if ((body === undefined || body === null) &&
+          typeof Request === "function" && input instanceof Request && input.body) {
+        try { requestClone = input.clone(); } catch (_) { requestClone = null; }
+      }
+      if (requestClone) {
+        try { body = (await requestClone.text()) || null; }
+        catch (_) { body = "[unreadable]"; }
+      }
       try {
         if (body && typeof body !== "string" && !(body instanceof FormData)) {
           body = JSON.stringify(body);

@@ -251,7 +251,8 @@ class S5Driver(unittest.TestCase):
             self._finish(attack)
         self.assertIn("driver_justified", str(ctx.exception))
 
-    def test_justified_pass_accepted_and_disclosed(self):
+    def test_justified_pass_without_retest_still_blocks(self):
+        """落账接受理由（S5），但门禁不接受它单独支撑通过：须引用同面用户路径复测。"""
         attack = {"path_type": "positive", "surf_id": "SURF-01", "method": "boundary",
                   "oracle_source": "self_attested", "discovery_mode": "designed_probe",
                   "driver": "page_internal_fn",
@@ -264,6 +265,7 @@ class S5Driver(unittest.TestCase):
                             plan_meta={"persistence": {}, "axes": {}, "probe_inputs": {}})
         codes = [n["code"] for n in result.get("notices", [])]
         self.assertIn("driver_forbidden_observed", codes)
+        self.assertIn("driver_forbidden_observed", result["weakening_notices"])
 
     def test_user_path_pass_ok_without_justification(self):
         attack = {"path_type": "positive", "surf_id": "SURF-01", "method": "boundary",
@@ -494,7 +496,7 @@ class S10DeliveryBinding(unittest.TestCase):
         self.assertEqual(result["verdict_ceiling_suggestion"], "待核实")
 
     def test_tool_version_bumped(self):
-        self.assertEqual(ac.TOOL_VERSION, "7")
+        self.assertEqual(ac.TOOL_VERSION, "8")
 
 
 if __name__ == "__main__":

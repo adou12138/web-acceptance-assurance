@@ -921,7 +921,18 @@ def record_batch(workspace, design, context, payload):
             except ValueError as exc:
                 errors.append(f"[{index}] {case_id}/{attempt_id}: {exc}")
                 continue
-            has_begin = any(e["kind"] == "BEGIN" and e["attempt_id"] == attempt_id for e in events)
+            # 身份一致：已有 BEGIN 的 attempt 只能收尾到同一个 case_id。
+            # 否则会出现 BEGIN(A)/FINISH(B) 的合法哈希链——B 被计为完成，
+            # A 的未完成 attempt 却阻塞重试保护，副作用对账语义被破坏。
+            existing_begin = next((e for e in events
+                                   if e["kind"] == "BEGIN" and e["attempt_id"] == attempt_id), None)
+            if existing_begin is not None and existing_begin.get("case_id") != case_id:
+                errors.append(
+                    f"[{index}] attempt_id {attempt_id} 已由 BEGIN 绑定到用例 "
+                    f"{existing_begin.get('case_id')}：不得跨用例收尾，换新 attempt_id "
+                    "或先对账原 attempt")
+                continue
+            has_begin = existing_begin is not None
             prepared.append((attempt_id, case_id, item, payload_item, has_begin))
         if errors:
             raise ValueError("批次校验失败，整批拒绝（未写入任何一条）：\n" + "\n".join(errors))

@@ -153,8 +153,22 @@ def main(argv=None):
     parser.add_argument("--output", help="输出路径（默认 stdout）")
     args = parser.parse_args(argv)
     data = json.loads(open(args.input, encoding="utf-8-sig").read())
-    records = data.get("requests") if isinstance(data, dict) else data
-    result = mutate_many(records or [])
+    if isinstance(data, dict):
+        records = data.get("requests")
+        if records is None:
+            # 错误包装必须报错而不是静默生成零条：请求记录器的 dump 是
+            # {records: [...]}，误传时调用方需要知道取哪一段，而不是拿到
+            # "generated: 0" 还以为没有可变形的请求。
+            print("--input 为 JSON 对象时必须含 requests 数组；请求记录器的 dump "
+                  "是 {records: [...]}，请先提取其中的 records 数组再传入",
+                  file=sys.stderr)
+            return 2
+    else:
+        records = data
+    if not isinstance(records, list):
+        print("--input 须为请求记录数组或 {\"requests\": [...]} 包装", file=sys.stderr)
+        return 2
+    result = mutate_many(records)
     text = json.dumps({"generated": len(result), "executed": False,
                        "mutations": result}, ensure_ascii=False, indent=2)
     if args.output:

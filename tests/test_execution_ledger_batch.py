@@ -122,6 +122,23 @@ class BatchLedgerTests(unittest.TestCase):
                                    [self.result("TC-NAME-002", "ATT-B2")])
         self.assertIn("声明清单", str(ctx.exception))
 
+    def test_batch_rejects_attempt_reused_across_cases(self):
+        """已有 BEGIN 的 attempt 只能收尾到同一用例，不得跨 case 写合法哈希链。"""
+        self.declare(cases=[{"case_id": "TC-NAME-001"}, {"case_id": "TC-NAME-002"}])
+        self.tool.begin(self.workspace, self.design, self.context,
+                        "ATT-SHARED", "TC-NAME-001", "手工开始的执行")
+        with self.assertRaises(ValueError) as ctx:
+            self.tool.record_batch(self.workspace, self.design, self.context,
+                                   [self.result("TC-NAME-002", "ATT-SHARED")])
+        self.assertIn("不得跨用例收尾", str(ctx.exception))
+        # 拒绝后不得出现 BEGIN(A)/FINISH(B) 的串账记录。
+        events = self.tool.read_events(self.workspace)
+        self.assertEqual([e["kind"] for e in events], ["BEGIN"])
+        # 同用例同 attempt 仍可正常批写收尾。
+        out = self.tool.record_batch(self.workspace, self.design, self.context,
+                                     [self.result("TC-NAME-001", "ATT-SHARED")])
+        self.assertEqual(out["written"], 1)
+
     def test_batch_rejects_mixed_batch_ids(self):
         self.declare()
         self.declare("BATCH-2")

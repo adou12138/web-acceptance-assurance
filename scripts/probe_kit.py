@@ -58,6 +58,34 @@ def cmd_list(args):
     return 0
 
 
+def _execute_args(inputs):
+    """把登记的 inputs 展开成片段可执行的对象参数。
+
+    片段读的是 args 对象（args.url / args.times / args.body.name），
+    不是 [{field, value}] 数组——直接注入数组只会得到 undefined。
+    field 按 "." 拆分嵌套（P-31 的 body.name → {body: {name: …}}）。
+    file 型载荷无法变成注入参数，单独列出提醒，不静默丢弃。
+    返回 (args, skipped_fields)。
+    """
+    args = {}
+    skipped = []
+    for item in inputs or []:
+        field = str(item.get("field") or "").strip()
+        if not field or "file" in item:
+            skipped.append(field or "(未命名字段)")
+            continue
+        keys = field.split(".")
+        node = args
+        for key in keys[:-1]:
+            child = node.get(key)
+            if not isinstance(child, dict):
+                child = {}
+                node[key] = child
+            node = child
+        node[keys[-1]] = item.get("value")
+    return args, skipped
+
+
 def cmd_gen(args):
     probe = registry.by_id(args.probe)
     if probe is None:
@@ -78,10 +106,19 @@ def cmd_gen(args):
                  if probe["mode"] == "write" else
                  "只读探针：可直接执行，结果可批量落台账。"),
     }
+    # 执行参数对所有探针统一输出：片段探针直接可注入；载荷型探针拿到空对象
+    # 与被跳过的字段清单（file 型载荷无法变成注入参数，显式列出而非静默丢弃）。
+    exec_args, skipped_fields = _execute_args(inputs)
+    payload["execute_args"] = exec_args
+    if skipped_fields:
+        payload["execute_args_skipped_fields"] = skipped_fields
     if probe["snippet"]:
         payload["snippet_source"] = str(registry.SNIPPET_DIR / probe["snippet"])
-        payload["inject_hint"] = ("读取 snippet_source 后，按 (片段函数)(inputs_json) 注入；"
-                                  "inputs_json 即上方 inputs 的 JSON 数组")
+        payload["inject_hint"] = (
+            "读取 snippet_source 后，按 (片段函数)(execute_args_json) 注入；"
+            "execute_args_json 即上方 execute_args 的 JSON 对象。"
+            "inputs 数组只作台账 actual_inputs 登记，片段读的是对象参数，"
+            "直接注入数组会拿到 undefined")
     if probe["payload_set"]:
         payload["payload_set"] = probe["payload_set"]
         payload["payload_set_meta"] = {

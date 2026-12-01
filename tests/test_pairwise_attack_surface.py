@@ -53,6 +53,21 @@ class PairwiseAttackSurface(unittest.TestCase):
             self.module.parameters_from_attack_surface(
                 {"list_params": [{"name": "page", "value": "1"}]})
 
+    def test_select_options_expand_single_collect_axis(self):
+        """观察器单次盘点只有当前值时，select 的 options 值域补齐组合轴。"""
+        surface = {"list_params": [
+            {"name": "status", "value": "draft", "options": ["draft", "published", "archived"]},
+            {"name": "page", "value": "1"},
+        ]}
+        parameters = self.module.parameters_from_attack_surface(surface)
+        self.assertEqual([row["name"] for row in parameters], ["status"])
+        self.assertEqual(parameters[0]["values"], ["draft", "published", "archived"])
+        # value 与 options 合并去重，不产生重复轴值。
+        surface = {"list_params": [
+            {"name": "status", "value": "published", "options": ["draft", "published"]}]}
+        parameters = self.module.parameters_from_attack_surface(surface)
+        self.assertEqual(parameters[0]["values"], ["published", "draft"])
+
     def test_cli_attack_surface(self):
         run = subprocess.run([sys.executable, str(SCRIPT), "--attack-surface", str(FIXTURE)],
                              capture_output=True, text=True, encoding="utf-8")

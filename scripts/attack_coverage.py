@@ -65,7 +65,7 @@ COVERAGE_SCHEMA = "attack-coverage/1"
 # v4：M1 证据等级门禁——ATK「未命中」新增 verified_by/attempt_id/evidence 字段；
 # 推演/走读判「未命中」且影响面属功能/数据/权限时须解释或复打；practical 未命中
 # 须挂 E1 执行记录或落盘证据。同一份台账在 v3 与 v4 下可能得到不同 verdict_ceiling。
-TOOL_VERSION = "7"  # v4.1 D9：独立判据证据须落盘可读 + 弱化调用通知压上限
+TOOL_VERSION = "8"  # v1.57.1：绕径 PASS 须引用同面用户路径复测，方不压档
 
 # 路径类型：positive 表示"确认功能可用"，其余全部是攻击维度（非正向）。
 ATTACK_PATH_TYPES = (
@@ -118,9 +118,11 @@ SUSPICIOUS_PHRASES = ("应该没问题", "大概没问题", "似乎没问题",
 # v4.1 D9-2：弱化/豁免/未走台账类通知。这类通知本身说明某一项核对没有真正发生，
 # 或某种绕径被观察到却仍被当作证据——出现任何一条时，结论上限不得再是「通过」。
 # 只收「核对机制被绕过」的通知，不收纯披露（密度低、方法少、计划外发现、ATK 停滞等）。
+# v1.57.1 收窄：绕径驱动只在「PASS 且未引用同面用户路径复测」时才算仍被当作通过证据；
+# 观察/失败/跳过与已说明理由的 PASS 走纯披露 driver_bypass_disclosed，不进本表。
 WEAKENING_NOTICE_CODES = (
     "plan_cross_check_absent",      # 未与对抗 plan 交叉核对风险面
-    "driver_forbidden_observed",    # 记录里出现绕径驱动，不得作为通过证据
+    "driver_forbidden_observed",    # 绕径 PASS 未说明理由，不得作为通过证据
     "probe_inputs_unexecuted",      # plan 声明了探针参数但台账无执行留痕
 )
 
@@ -1208,7 +1210,10 @@ def analyse(records, density_threshold=DEFAULT_DENSITY_THRESHOLD,
                                     f"但以下轴零条记录：{missing_axes}"
                                     "——逐资源类型铺开（额度实证：sms 有通道、OCR/多媒体零通道）"})
     adv_ids = {str(r.get("adv_id") or "").strip() for r in records} - {""}
+    cancelled_adv_ids = set(meta.get("cancelled_obligations") or [])
     for adv_id, pis in sorted(probe_inputs_map.items()):
+        if adv_id in cancelled_adv_ids:
+            continue
         if adv_id not in adv_ids:
             notices.append({"code": "probe_inputs_unexecuted",
                             "message": f"ADV {adv_id} 声明了 probe_inputs 但台账无 adv_id 关联记录"
@@ -1241,13 +1246,58 @@ def analyse(records, density_threshold=DEFAULT_DENSITY_THRESHOLD,
                          "message": f"ADV {adv_id} 的实执行输入不满足声明边界（F2 场景："
                                     f"声明差一单位、实执行 100 填 200）：{'；'.join(mismatched[:4])}"
                                     "——须按声明边界重打，或修订 plan 并说明变更"})
-    forbidden_drivers = [str(r.get("driver")) for r in records
-                         if r.get("driver") in ("page_internal_fn", "replay_or_stub")]
-    if forbidden_drivers:
+    # v1.57.1 收窄：绕径记录只在「仍被当作通过证据」时压档。PASS 要解除压档，
+    # 理由不能是自由文本——必须在同风险面引用一条已完成的用户路径 PASS
+    # （case_id/id/attempt_id），否则改为「补一句理由」就能白拿通过。
+    # replay_or_stub 是「重放/桩补全页面行为」，无论理由如何都不解除
+    # （主提示词第 5 条：禁止用脚本、桩或重放补全后计为通过）。
+    forbidden = [r for r in records
+                 if str(r.get("driver") or "").strip().lower()
+                 in ("page_internal_fn", "replay_or_stub")]
+
+    def _is_user_path_pass(record):
+        return (str(record.get("driver") or "ui_user_path").strip().lower() == "ui_user_path"
+                and str(record.get("status") or "").strip().upper() == "PASS"
+                and bool(_evidence_list(record)))
+
+    retest_tokens = {}
+    for record in records:
+        if not _is_user_path_pass(record):
+            continue
+        surf = str(record.get("surf_id") or "").strip()
+        if not surf:
+            continue
+        tokens = retest_tokens.setdefault(surf, set())
+        for key in ("case_id", "id", "attempt_id"):
+            value = str(record.get(key) or "").strip()
+            if value:
+                tokens.add(value)
+
+    def _released(record):
+        if str(record.get("driver") or "").strip().lower() != "page_internal_fn":
+            return False
+        reason = str(record.get("driver_justified") or "").strip()
+        if not reason:
+            return False
+        tokens = retest_tokens.get(str(record.get("surf_id") or "").strip()) or set()
+        return any(re.search(r"(?<![A-Za-z0-9_-])" + re.escape(token) + r"(?![A-Za-z0-9_-])", reason)
+                   for token in tokens)
+
+    blocking_forbidden = [
+        r for r in forbidden
+        if str(r.get("status") or "").strip().upper() == "PASS" and not _released(r)]
+    blocking_ids = {id(r) for r in blocking_forbidden}
+    if blocking_forbidden:
         notices.append({"code": "driver_forbidden_observed",
-                        "message": f"{len(forbidden_drivers)} 条记录的触发方式为绕径驱动"
-                                   "（page_internal_fn/replay_or_stub）：不得作为通过证据，"
-                                   "仅观察/线索；PASS 类须有 driver_justified（落账已强制）"})
+                        "message": f"{len(blocking_forbidden)} 条绕径驱动的 PASS 不能作为通过"
+                                   "证据：理由须引用同风险面已完成的用户路径 PASS"
+                                   "（case_id），replay_or_stub 不解除（合法落账已拒绝无理由"
+                                   "形态，疑似手改台账）"})
+    disclosed_forbidden = [r for r in forbidden if id(r) not in blocking_ids]
+    if disclosed_forbidden:
+        notices.append({"code": "driver_bypass_disclosed",
+                        "message": f"{len(disclosed_forbidden)} 条绕径驱动记录（观察/失败/跳过，"
+                                   "或理由已引用同面用户路径复测）仅作线索披露，不计入通过证据"})
     if hyp_without_surface:
         gaps.append({"code": "hypothesis_without_surface",
                      "message": f"{len(hyp_without_surface)} 条失效假设未关联风险面："
@@ -1788,6 +1838,10 @@ def _plan_meta(path):
     """v1.56 S2/S3/S4：plan 侧元数据——persistence / resource_axes / ADV probe_inputs。
 
     probe_inputs 按 ADV id 索引；与执行记录的 adv_id/actual_inputs 对照（F2 场景）。
+    已取消义务不是待执行义务：其 probe_inputs 不参与「声明了参数但无执行留痕」判定，
+    覆盖责任由同风险面的替代探针承担。但取消必须附非空 cancel_reason——否则
+    「把 status 改成 cancelled」就成了消音门禁的手工开关（本脚本直读 plan，
+    不经过 adversarial_data 的契约校验）。理由为空按未取消处理。
     """
     data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
     surfaces = data.get("surfaces")
@@ -1795,10 +1849,20 @@ def _plan_meta(path):
         raise ValueError("plan 缺 surfaces 数组")
     obligations = data.get("obligations")
     probe_inputs = {}
+    cancelled_ids = []
     if isinstance(obligations, list):
         for ob in obligations:
-            if isinstance(ob, dict) and isinstance(ob.get("probe_inputs"), list):
-                probe_inputs[str(ob.get("id"))] = ob["probe_inputs"]
+            if not isinstance(ob, dict):
+                continue
+            ob_id = str(ob.get("id") or "")
+            cancel_reason = str(ob.get("cancel_reason") or "").strip()
+            if (str(ob.get("status") or "").strip().lower() == "cancelled"
+                    and cancel_reason):
+                if ob_id:
+                    cancelled_ids.append(ob_id)
+                continue
+            if ob_id and isinstance(ob.get("probe_inputs"), list):
+                probe_inputs[ob_id] = ob["probe_inputs"]
     return {
         "persistence": {str(s_.get("id")): bool(s_.get("persistence"))
                         for s_ in surfaces if isinstance(s_, dict) and s_.get("id")
@@ -1807,6 +1871,7 @@ def _plan_meta(path):
                  for s_ in surfaces if isinstance(s_, dict) and s_.get("id")
                  and isinstance(s_.get("resource_axes"), list) and s_.get("resource_axes")},
         "probe_inputs": probe_inputs,
+        "cancelled_obligations": cancelled_ids,
     }
 
 

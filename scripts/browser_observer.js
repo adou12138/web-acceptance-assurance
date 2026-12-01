@@ -113,6 +113,10 @@
       name: cleanText(item.name, 80),
       kind: LIST_PARAM_KINDS.includes(item.kind) ? item.kind : 'filter',
       value: item.value === null || item.value === undefined ? null : cleanText(item.value, 120),
+      // select 的值域是页面自己声明的组合轴：归一化时保留，不得静默丢弃。
+      options: Array.isArray(item.options)
+        ? Array.from(new Set(item.options.map(v => cleanText(v, 120)).filter(Boolean))).slice(0, 24)
+        : [],
       selector: cleanText(item.selector, 200) || null
     })).filter(item => item.name);
     const seenWords = new Set();
@@ -579,6 +583,22 @@
       if (element === doc.activeElement && ['input', 'select', 'textarea'].includes(tag) && visible) facts.focusedInput = item;
     }
     const selectorCache = new WeakMap();
+    // 同一元素可能被多条特征命中（如 button + role=button + tabindex），
+    // 按元素身份去重，避免重复登记同一个控件。
+    const seenControls = new WeakSet();
+    function nthOfType(element) {
+      // nth-of-type 的语义是"同类型兄弟中的序号"：只数同标签前置兄弟。
+      // 之前把全部前置兄弟都数进去，<span/><button/> 的按钮会得到
+      // button:nth-of-type(2)，该选择器根本命中不了它。
+      const tag = element.localName || '*';
+      let index = 1;
+      let sibling = element.previousElementSibling;
+      while (sibling) {
+        if ((sibling.localName || '') === tag) index += 1;
+        sibling = sibling.previousElementSibling;
+      }
+      return tag + ':nth-of-type(' + index + ')';
+    }
     function selectorOf(element) {
       if (!element) return '';
       if (selectorCache.has(element)) return selectorCache.get(element);
@@ -590,12 +610,22 @@
           if (name) selector = (element.localName || '*') + '[name="' + name.replace(/["\\]/g, '') + '"]';
         }
         if (!selector) {
-          let index = 1;
-          let sibling = element;
-          try {
-            while (sibling && sibling.previousElementSibling) { index += 1; sibling = sibling.previousElementSibling; }
-          } catch (_) { index = 1; }
-          selector = (element.localName || '*') + ':nth-of-type(' + index + ')';
+          // 回退选择器必须唯一可回定位：只拼两级祖先且不锚根时，两个表格里的
+          // 首个按钮都会得到 tr:nth-of-type(1) > td:nth-of-type(1) >
+          // button:nth-of-type(1)，下游按 selector 去重仍会合并成一个。
+          // 因此一直走到最近的 id 祖先或 documentElement 才停，保证路径从根锚定。
+          const parts = [nthOfType(element)];
+          let node = element.parentElement;
+          while (node) {
+            if (node.id) {
+              parts.unshift('#' + String(node.id).replace(/[^\w-]/g, ''));
+              break;
+            }
+            parts.unshift(nthOfType(node));
+            if (node === doc.documentElement || parts.length >= 9) break;
+            node = node.parentElement;
+          }
+          selector = parts.join(' > ');
         }
       } catch (_) {
         selector = element.localName || '*';
@@ -644,7 +674,8 @@
           (tag === 'a' && hasAttr(element, 'href')) ||
           ['button', 'link', 'checkbox', 'radio', 'textbox', 'combobox', 'switch', 'tab', 'menuitem', 'slider'].includes(role) ||
           (hasAttr(element, 'tabindex') && Number(element.tabIndex) >= 0) || element.isContentEditable === true;
-        if (interactive) {
+        if (interactive && !seenControls.has(element)) {
+          seenControls.add(element);
           const named = hasName(element);
           surface.controls.push({ selector, tag, role: role || null, kind: role || type || tag,
             hasAccessibleName: named, name: named ? cleanText(element.textContent || safeAttr(element, 'aria-label') || safeAttr(element, 'title'), 120) : '',
@@ -672,9 +703,22 @@
           }
         }
         if (tag === 'select') {
-          const name = cleanText(safeAttr(element, 'name'), 80);
-          if (name) surface.list_params.push({ name, kind: classifyParam(name),
-            value: cleanText(element.value, 120) || null, selector });
+          // 参数名：name 优先，其次 id，最后回退选择器——无 name 的 select
+          // （如本靶场的状态/排序控件）此前完全不进组合轴。
+          const label = cleanText(safeAttr(element, 'name'), 80)
+            || cleanText(safeAttr(element, 'id'), 80) || selector;
+          // 枚举页面声明的值域：只采当前值时，单次盘点凑不齐组合工具
+          // 要求的"每参数至少两个取值"，options 是页面自己给的候选轴。
+          const options = [];
+          try {
+            for (const option of element.options || []) {
+              const value = cleanText(option.value, 120);
+              if (value && !options.includes(value)) options.push(value);
+            }
+          } catch (_) { /* options 不可枚举时留空，不猜 */ }
+          surface.list_params.push({ name: label, kind: classifyParam(label),
+            value: cleanText(element.value, 120) || null,
+            options: options.slice(0, 24), selector });
         }
       }
       let bodyText = '';

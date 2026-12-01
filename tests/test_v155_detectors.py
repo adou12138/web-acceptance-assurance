@@ -232,7 +232,7 @@ class R3DirectionObligation(unittest.TestCase):
         self.assertIn("direction_undeclared", notice_codes)
 
     def test_tool_version_bumped(self):
-        self.assertEqual(ac.TOOL_VERSION, "7")  # v1.56 S2-S5 进入 gaps 判定
+        self.assertEqual(ac.TOOL_VERSION, "8")  # v1.57.1 绕径压档收窄
 
 
 class R4UiHandoff(unittest.TestCase):

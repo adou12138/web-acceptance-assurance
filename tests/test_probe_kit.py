@@ -10,6 +10,7 @@
 import json
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -121,6 +122,29 @@ class ActualInputs(unittest.TestCase):
         proc = self._gen("--probe", "P-99")
         self.assertEqual(proc.returncode, 2)
 
+    def test_gen_execute_args_match_snippet_contract(self):
+        """片段读 args 对象；gen 必须给出可直接注入的参数，而不是让人注入 inputs 数组。"""
+        proc = self._gen("--probe", "P-31", "--json")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        data = json.loads(proc.stdout)
+        # concurrent_double.js 读 args.url 与 args.body：嵌套字段必须展开成对象。
+        self.assertEqual(data["execute_args"],
+                         {"url": "/api/names", "body": {"name": "并发同名"}})
+        self.assertIn("execute_args", data["inject_hint"])
+        self.assertNotIn("inputs_json", data["inject_hint"])
+        # P-32 的平铺字段同样落在顶层键上。
+        proc = self._gen("--probe", "P-32", "--json")
+        data = json.loads(proc.stdout)
+        self.assertEqual(data["execute_args"], {"times": 5, "countUrl": "/api/names"})
+
+    def test_gen_execute_args_lists_unconvertible_file_payloads(self):
+        """file 型载荷无法变成注入参数，必须显式列出，不得静默丢弃。"""
+        proc = self._gen("--probe", "P-33", "--json")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        data = json.loads(proc.stdout)
+        self.assertEqual(data["execute_args"], {})
+        self.assertIn("file", data["execute_args_skipped_fields"])
+
 
 class CliListing(unittest.TestCase):
     def test_list_text(self):
@@ -193,6 +217,32 @@ class MutationGenerator(unittest.TestCase):
         result = mutations.mutate(self.SAMPLE)
         dropped = [item for item in result if item["mutation"] == "drop_required"]
         self.assertTrue(any("name" not in item["body"] for item in dropped))
+
+    def _cli(self, payload_path):
+        return subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "probes" / "mutations.py"),
+             "--input", str(payload_path)],
+            capture_output=True, text=True, encoding="utf-8")
+
+    def test_cli_rejects_recorder_dump_wrapper_instead_of_silent_zero(self):
+        """错误包装必须报错：把记录器 dump 原样传入曾静默生成零条。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            dump = Path(tmp) / "dump.json"
+            dump.write_text(json.dumps({"installed": True, "total": 1,
+                                        "records": [self.SAMPLE]}), encoding="utf-8")
+            run = self._cli(dump)
+            self.assertEqual(run.returncode, 2)
+            self.assertIn("records", run.stderr)
+
+    def test_cli_still_accepts_requests_wrapper_and_arrays(self):
+        for name, payload in (("wrapped.json", {"requests": [self.SAMPLE]}),
+                              ("array.json", [self.SAMPLE])):
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / name
+                path.write_text(json.dumps(payload), encoding="utf-8")
+                run = self._cli(path)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertGreater(json.loads(run.stdout)["generated"], 0)
 
 
 class FaultRecipes(unittest.TestCase):
