@@ -1493,7 +1493,7 @@ v1.47.2 复审（两轮）发现其 G1（`context.allowed_origins`）虽未改�
 ### v1.49.1 · 发布后审查修复（2026-11-25 变更审查闭环）
 
 - **死解构清理（低）**：`run_journeys.cjs:33` 减法后残留 `resolveChrome` 死解构 → 改 `const { stabilize } = require('../stabilize.js')`（`stabilize` 仍用于 498/551 行，非死 import）；`node --check` 通过。
-- **核对表回填（低）**：`consumer-checklist-v149.md` 六行 G1 复核列由「待复核」回填为复核结论 + grep/测试证据锚点（phase-verdict-check/2 三真实副本 / surface_path CSV / runtime 四产物 / handoff 诊断）。
+- **核对表回填（低）**：v1.49 新输出消费者核对表的六行 G1 复核列由「待复核」回填为复核结论 + grep/测试证据锚点（phase-verdict-check/2 三真实副本 / surface_path CSV / runtime 四产物 / handoff 诊断）。
 - **真实副本补测取证（关闭潜在风险）**：3 个真实旧状态副本（liheng-slider-20261124 / checkin-1037672-20261124 / online-signing-1037575-20261120）只读跑 `check_verdict`——均 `phase-verdict-check/2`、不崩、`ceiling=待核实`、B2 靶点 `pending_inputs` 点名采集缺口（`pending_has_collection=true`）；确认 check-verdict 分支纯读不写状态（`phase_gate.py:1904-1914`）。
 - **版本**：plugin.json 1.49.0→1.49.1（发布后缺陷修复 patch；全量 **928 tests OK**，此前报告 893 为 C2 阶段中途统计数，现更正为实测值）。
 
@@ -1835,7 +1835,7 @@ v1.54 有界自迭代 loop 的修复批，源自对增量口径的影响范围�
 
 ### v1.57.0 · 检出能力优先（v4.1 全量落地，2026-11-30）
 
-来源：2026-11-30 综合审核、v4 方案自审、三次真实漏测的归因（`docs/砺衡-真实漏测归因-2026-11-30.md`）。
+来源：2026-11-30 综合审核、v4 方案自审、三次真实漏测的归因记录（过程文档，已随临时方案稿一并清理）。
 本版只做与「多发现缺陷」直接相关的事；单元测试体系、CI、仓库卫生按 v4.1 附录暂缓。
 
 **新增测量（D1/D2）**
