@@ -83,7 +83,7 @@
 - `references/self-check.md`：开工 6 问 / 交付 8 问 + v1.56 补问 8 条（共 22 问），把既有规则的触发点固定在建台账与出报告两处，答不上来按既有口径压档。
 - `references/route-prompts.json`：判路回归基线；`references/schemas/` 5 个 JSON Schema（adversarial-plan/events/scenarios、challenge-results、finding-reviews）。
 
-**scripts/（35 项，产物→消费方）**：`case_data.py`（用例校验→case-generator 门禁）、`execution_ledger.py`（台账→attack_coverage/报告）、`phase_gate.py`（三阶段状态机→check-verdict/交接包）、`amendment_class.py`（修订分类→phase_gate/台账）、`attack_coverage.py`（攻击覆盖→check-verdict/报告 CSV）、`adversarial_data.py`（plan/场景校验→adversarial_gate）、`adversarial_gate.py`（对抗门禁→check-verdict）、`exploration_state.py`（探索清单+gate→observation_bridge/报告）、`input_inventory.py`（输入盘点→phase_gate 压档）、`observation_bridge.py`（观察候选→清单条目）、`browser_observer.js`（只读采集→observation_bridge）、`ui_measure.js`+`ui_metrics.py`（UI 量化→报告）、`pairwise.py`/`state_matrix.py`/`control_traversal.py`/`copy_consistency.py`（覆盖构造→清单条目）、`assertion_mutation.py`/`blind_eval.py`/`challenge_summary.py`/`finding_summary.py`（断言挑战与汇总→M1/E2 评测）、`change_impact.py`（影响追踪→回归候选）、`coverage_matrix.py`/`design_fingerprint.py`/`legacy_scan.py`/`eval_cases.py`（结构评分与基线）、`perf_matrix.py`（性能矩阵→报告）、`render_report_html.py`（HTML 呈现）、`runtime_probe.py` 与 `exploration_runner.py`（运行时能力探测与批次编排，`iteration_delta.py` 的增量与水位线供其停机判定）、`gate_absent_check.py`（门禁缺席检测→self-check 交付前第 1 问/收尾退出码）、`delivery_ledger_binding.py`（交付 CSV↔台账 FINISH 绑定→self-check 交付前补问第 13 问/收尾）、`observation_to_lead.py`（专项观察 collect 输出→OBS-ACT- 采集记录与候选清单→phase_gate `--collection`）、`probe_kit.py`（探针载荷与页面内批打片段→台账 `actual_inputs`，写探针只生成不执行；`scripts/probes/` 下为载荷库与片段）。
+**scripts/（35 项，产物→消费方）**：`case_data.py`（用例校验→case-generator 门禁）、`execution_ledger.py`（台账→attack_coverage/报告）、`phase_gate.py`（三阶段状态机→check-verdict/交接包）、`amendment_class.py`（修订分类→phase_gate/台账）、`attack_coverage.py`（攻击覆盖→check-verdict/报告 CSV）、`adversarial_data.py`（plan/场景校验→adversarial_gate）、`adversarial_gate.py`（对抗门禁→check-verdict）、`exploration_state.py`（探索清单+gate→observation_bridge/报告）、`input_inventory.py`（输入盘点→phase_gate 压档）、`observation_bridge.py`（观察候选→清单条目）、`browser_observer.js`（只读采集→observation_bridge）、`ui_measure.js`+`ui_metrics.py`（UI 量化→报告）、`pairwise.py`/`state_matrix.py`/`control_traversal.py`/`copy_consistency.py`（覆盖构造→清单条目）、`assertion_mutation.py`/`blind_eval.py`/`challenge_summary.py`/`finding_summary.py`（断言挑战与汇总→M1/E2 评测）、`change_impact.py`（影响追踪→回归候选）、`coverage_matrix.py`/`design_fingerprint.py`/`legacy_scan.py`/`eval_cases.py`（结构评分与基线）、`perf_matrix.py`（性能矩阵→报告）、`render_report_html.py`（HTML 呈现）、`runtime_probe.py` 与 `exploration_runner.py`（运行时能力探测与批次编排，`iteration_delta.py` 的增量与水位线供其停机判定）、`gate_absent_check.py`（门禁缺席检测→self-check 交付前「台账/门禁产物都在吗」，`--enforce` 时退出码 1）、`delivery_ledger_binding.py`（交付 CSV↔台账 FINISH 绑定→self-check 补问「交付记录绑定台账了吗」，`--enforce` 时退出码 1）、`observation_to_lead.py`（专项观察 collect 输出→OBS-ACT- 采集记录与候选清单→phase_gate `--collection`）、`probe_kit.py`（探针载荷与页面内批打片段→台账 `actual_inputs`，写探针只生成不执行；`scripts/probes/` 下为载荷库与片段）。
 
 **skills/（4 个包内 skill）**：requirement-review（需求评审八维度）、case-generator（用例生成，cases JSON 唯一事实源）、api-test（接口专项，契约审查/冒烟/16 列问题单）、figma-ui-parity（页面还原 45 维）。
 
@@ -93,7 +93,7 @@
 
 **examples/**：`examples/cases-example.json` 教学示例（同目录 `.yaml` 由脚本生成比对）。
 
-**tests/**：全部校验器、门禁与契约的防回归网（1218 项），不代表专家实测效果。
+**tests/**：全部校验器、门禁与契约的防回归网（项数随用例增长，以 `python -m pytest tests/ --collect-only -q` 的实时收集数为准，此处不固定数字），不代表专家实测效果。
 
 ## 结果口径 / 安装注册 / 典型用法
 

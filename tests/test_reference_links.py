@@ -157,23 +157,42 @@ class ReferenceLinkTests(unittest.TestCase):
         「28 项」且 `gate_absent_check.py`/`delivery_ledger_binding.py`/`iteration_delta.py`/
         `observation_to_lead.py`/`self-check.md` 五项零提及——按 README 找入口的人不会知道
         门禁缺席检测和双自检清单存在，等于新增能力少一条被用到的通道。
+
+        v1.57 复审补两处漏：
+        - 只查 `scripts/` 顶层会放过子目录——`scripts/probes/` 整棵子树当时只在正文被顺带
+          提到，若没提到守卫照样通过。现要求每个子目录名都出现在 README。
+        - 原先给 `tests/` 固定数字（881→1138→1218，实际已到 1265）：每加一个用例都会失真，
+          而收集数没有廉价校验手段。改为锁定"必须指向 `--collect-only`、且不得再固定
+          「（N 项）」"，把权威口径留在文档里，而不是留一个必然漂移的数字。
         """
         readme = read(ROOT / "README.md")
         scripts = sorted(p.name for p in (ROOT / "scripts").iterdir() if p.is_file())
         missing_scripts = [name for name in scripts if name not in readme]
         self.assertEqual(missing_scripts, [], f"README scripts 清单需登记：{missing_scripts}")
         self.assertIn(f"**scripts/（{len(scripts)} 项", readme,
-                      f"README scripts 标题计数需等于磁盘文件数（磁盘 {len(scripts)}）")
+                      f"README scripts 标题计数需等于磁盘顶层文件数（磁盘 {len(scripts)}）")
         self.assertIn(f"包级 {len(scripts)} 个脚本", readme,
                       "「发现能力工具箱」条目的脚本数需与磁盘一致")
         self.assertIn(f"的 {len(scripts)} 个脚本不驱动浏览器", readme,
                       "「能力边界」条目的脚本数需与磁盘一致")
+        subdirs = sorted(d.name for d in (ROOT / "scripts").iterdir()
+                         if d.is_dir() and d.name != "__pycache__")
+        for name in subdirs:
+            with self.subTest(subdir=name):
+                self.assertIn(f"scripts/{name}/", readme,
+                              f"README 需登记 scripts/ 子目录 {name}/，否则整棵子树不可见")
         refs = sorted(p.name for p in REFERENCES.iterdir() if p.is_file())
         missing_refs = [name for name in refs if name not in readme]
         self.assertEqual(missing_refs, [], f"README references 清单需登记：{missing_refs}")
-        schemas = [p.name for p in (REFERENCES / "schemas").iterdir() if p.is_file()]
-        self.assertIn(f"**references/（{len(refs) + len(schemas)} 项）**", readme,
-                      "README references 计数口径 = 顶层文档 + schemas 文件数")
+        ref_total = sum(1 for p in REFERENCES.rglob("*")
+                        if p.is_file() and "__pycache__" not in p.parts)
+        self.assertIn(f"**references/（{ref_total} 项）**", readme,
+                      f"README references 计数需等于 references/ 下全部文件数（磁盘 {ref_total}）")
+        tests_line = next((l for l in readme.splitlines() if l.startswith("**tests/**")), "")
+        self.assertIn("--collect-only", tests_line,
+                      "tests 条目须给出可核对的收集命令，否则任何数字都无从校验")
+        self.assertNotRegex(tests_line, r"（\d+ 项）",
+                            "tests 条目不得固定用例数：每加一个用例即失真，改为指向 --collect-only")
 
 
 class EmbeddedScriptCopyTests(unittest.TestCase):
