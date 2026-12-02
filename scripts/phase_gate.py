@@ -1026,7 +1026,7 @@ def _ui_handoff_check_text(raw_text):
 
 def complete(state, phase, note=None, session=None, attack_coverage=None,
              exploration=None, artifacts=None, assumptions=None, regression=None,
-             collection=None, ui_handoff=None):
+             collection=None, ui_handoff=None, findings=None):
     session = _require_session(state, session)
     entry = _entry(state, phase)
     if entry["status"] != "in_progress":
@@ -1082,16 +1082,50 @@ def complete(state, phase, note=None, session=None, attack_coverage=None,
                     f"path_type ∈ {conflict} 的记录（S7 交叉核验）——"
                     "请交真实放弃清单或修正 path_type 标注")
         entry["ui_handoff"] = _ui_handoff_check(ui_handoff)
+    elif phase == "adjudicate":
+        # 裁决收尾消费结构化裁决：同一份 findings 先过 check-adjudication 校验、
+        # 再渲染（render_report_html.py --adjudication）、再收尾——三步吃同一份文件，
+        # 不各算一套。结构违规 = 交付失败，拒绝收尾（补齐后重交）；不自动改写业务结论。
+        if attack_coverage is not None or exploration is not None or ui_handoff is not None:
+            extra = [n for n, v in (("--attack-coverage", attack_coverage),
+                                    ("--exploration", exploration),
+                                    ("--ui-handoff", ui_handoff)) if v is not None]
+            raise ValueError(f"{' / '.join(extra)} 只对 execute 阶段生效（当前 phase={phase}）："
+                             "这些结论是执行期的机械检查，check_verdict 只读 execute")
+        if collection is not None and findings is None:
+            raise ValueError("--collection 在 adjudicate 阶段只随 --findings 使用"
+                             "（作为证据归因输入），单独传入不产生任何效果")
+        if findings is not None:
+            records = _load_records(findings)
+            collection_records = _load_records(collection) if collection is not None else None
+            violations = check_adjudications(records, collection_records=collection_records)
+            notices = [v for v in violations if v.get("notice")]
+            blocking = [v for v in violations if not v.get("notice")]
+            if blocking:
+                raise ValueError(
+                    f"裁决条目存在 {len(blocking)} 处结构违规，未收尾："
+                    f"{blocking[0].get('code')}（{blocking[0].get('message', '')[:80]}）；"
+                    "补齐缺陷四要素/证据等级/证据归因后重新 complete——交付失败与业务结论"
+                    "分开判定，此处不自动改写业务结论")
+            entry["findings"] = {"state": "provided" if records else "empty",
+                                 "records": len(records), "violations": [],
+                                 "notices": notices, "checked_at": _now(),
+                                 "evidence_attribution": ("checked" if collection_records is not None
+                                                          else "not_run")}
+        else:
+            entry["findings"] = {"state": "not_provided", "checked_at": _now()}
     elif attack_coverage is not None or exploration is not None or collection is not None \
-            or ui_handoff is not None:
+            or ui_handoff is not None or findings is not None:
         # 这两个结论只对 execute 有意义，check_verdict 也只读 execute。静默丢弃会让
         # 调用方以为"交了、被记录了"，实际没进任何门禁——收尾时最不该有的错觉。
         extra = [n for n, v in (("--attack-coverage", attack_coverage),
                                 ("--exploration", exploration),
                                 ("--collection", collection),
-                                ("--ui-handoff", ui_handoff)) if v is not None]
-        raise ValueError(f"{' / '.join(extra)} 只对 execute 阶段生效（当前 phase={phase}）："
-                         "这两个结论是执行期的机械检查，check_verdict 只读 execute")
+                                ("--ui-handoff", ui_handoff),
+                                ("--findings", findings)) if v is not None]
+        raise ValueError(f"{' / '.join(extra)} 对当前 phase={phase} 不生效："
+                         "attack-coverage/exploration/collection/ui-handoff 只对 execute 阶段生效，"
+                         "findings 只对 adjudicate 阶段生效")
     # 裁决前置的两份清单：允许在 execute 收尾时提前登记，让「终检会索要什么」在检查点
     # 就可见。此前只有 check_verdict 才索要，执行期结束毫无提示，被迫在下一会话补登
     # ——与「每阶段停会话换模型」直接冲突。登记只做结构校验，不替代终检的独立判断：
@@ -1991,8 +2025,46 @@ def scan_collection_records(records):
     return violations
 
 
-def check_adjudications(findings):
-    """裁决阶段合规检查：诚实性规则的机械投影。"""
+# 确认缺陷的叙事四要素：现象/复现步骤/预期/实际。判缺陷除既有 E1+page_observed 外，
+# 还须四要素齐备——只给结论不给复现步骤与预期的"缺陷"，外部读者无法复核也无法修复，
+# 等于没交付（实测：报告引用了 13 条裁决记录，缺陷详情整块缺失，交付后被外部追问补出）。
+DEFECT_NARRATIVE_FIELDS = ("symptom", "reproduction_steps", "expected", "actual")
+
+
+def _evidence_attribution_index(records):
+    """从采集记录构建证据归因索引：记录 ID + 登记的 evidence_paths（全路径与文件名）。"""
+    index = set()
+    for record in records or []:
+        if not isinstance(record, dict):
+            continue
+        ident = record.get("id")
+        if ident:
+            index.add(str(ident))
+        for path in record.get("evidence_paths") or []:
+            text = str(path).strip()
+            if not text:
+                continue
+            index.add(text)
+            index.add(Path(text).name)
+    return index
+
+
+def _evidence_ref_attributable(ref, index):
+    """证据引用能否归因：命中记录 ID、登记证据的全路径或文件名都算可归因。"""
+    if not ref or not index:
+        return False
+    if ref in index:
+        return True
+    name = Path(ref).name
+    return bool(name) and name in index
+
+
+def check_adjudications(findings, collection_records=None):
+    """裁决阶段合规检查：诚实性规则的机械投影。
+
+    判定为违规的是「交付失败」——裁决条目本身不完整或证据错账，阻断的是交付收尾；
+    业务结论由 check_verdict 与既有门禁另行合成，此处不自动改写业务结论。
+    """
     violations = []
     for index, finding in enumerate(findings):
         if not isinstance(finding, dict):
@@ -2025,13 +2097,54 @@ def check_adjudications(findings):
                                "message": "禁止用脚本补全页面行为后判定；页面未呈现的状态不得计为通过"})
         grade = finding.get("evidence_grade")
         if classification == "product_defect":
-            if grade and grade != "E1":
+            if not grade:
+                violations.append({"index": index, "id": ident, "code": "defect_grade_missing",
+                                   "message": "产品缺陷须标注 evidence_grade；缺等级不能按缺陷交付"
+                                              "（E1 才能判缺陷，E2/E3 记待核实）"})
+            elif grade != "E1":
                 violations.append({"index": index, "id": ident, "code": "defect_grade_too_low",
                                    "value": grade,
                                    "message": "产品缺陷须为 E1（真实执行）证据；E2/E3 只能记待核实"})
             if finding.get("page_observed") is not True:
                 violations.append({"index": index, "id": ident, "code": "defect_not_observed",
                                    "message": "判为产品缺陷须 page_observed=true（页面实际呈现）"})
+            # 四要素齐全性。旧格式兼容：条目完全不含四要素字段时按旧格式出声披露
+            # （notice，不阻断），补齐后重交；只缺其中一部分 = 新格式没填完，
+            # 属阻断级缺口，不得按旧格式放过——"写了一半"比"整块没写"更难被读者发现。
+            present = [k for k in DEFECT_NARRATIVE_FIELDS if k in finding]
+            if present:
+                for field in DEFECT_NARRATIVE_FIELDS:
+                    value = finding.get(field)
+                    if field == "reproduction_steps":
+                        ok = bool(value) and (
+                            (isinstance(value, list) and any(str(s).strip() for s in value))
+                            or (isinstance(value, str) and value.strip()))
+                    else:
+                        ok = bool(str(value or "").strip())
+                    if not ok:
+                        violations.append({"index": index, "id": ident,
+                                           "code": "defect_missing_field", "field": field,
+                                           "message": f"确认缺陷缺必填字段 {field}；"
+                                                      "现象/复现步骤/预期/实际缺一即不得按缺陷交付"})
+            else:
+                violations.append({"index": index, "id": ident, "code": "legacy_adjudication_format",
+                                   "notice": True,
+                                   "message": "裁决条目不含现象/复现步骤/预期/实际字段（旧格式）："
+                                              "本轮按旧格式兼容放行并留痕，重交时请补齐四要素——"
+                                              "否则报告无法呈现缺陷详情"})
+        # 证据归因（可选举证通道）：提供采集记录时，每条 evidence_refs 须能归因到
+        # 本轮采集——记录 ID 或登记的 evidence_paths 文件（全路径或文件名均可）。
+        # 归因失败即阻断：引用一份与本轮采集无关的证据（如另一任务的截图）看似有据、
+        # 实为错账，台账会带着不属于自己的证据过门。
+        if collection_records is not None:
+            attribution = _evidence_attribution_index(collection_records)
+            for ref in [str(r).strip() for r in refs if str(r).strip()]:
+                if not _evidence_ref_attributable(ref, attribution):
+                    violations.append({"index": index, "id": ident, "code": "evidence_unattributed",
+                                       "ref": ref,
+                                       "message": f"证据引用 {ref} 无法归因到本轮采集记录"
+                                                  "（既非记录 ID，也非登记的证据文件）："
+                                                  "请核对引用是否指向本轮实际证据"})
     return violations
 
 
@@ -2149,6 +2262,11 @@ def main(argv=None):
                    help="无判据定性 UI 项的放弃清单 JSON 路径（每条 view/item + criterion 或 "
                         "not_evaluable_reason）；纯接口批次传字面量 not_applicable。"
                         "execute 阶段收尾缺失则压档（ui_handoff_missing），revise 可补正")
+    p.add_argument("--findings",
+                   help="结构化裁决条目文件（findings JSONL/JSON 数组，与 check-adjudication "
+                        "同一输入）。adjudicate 阶段收尾提供则先过裁决合规校验，违规拒绝收尾；"
+                        "缺失记 not_provided 留痕；建议同一份文件依次 校验→渲染"
+                        "（render_report_html.py --adjudication）→收尾")
 
     p = sub.add_parser("revise", help="补正已完成阶段的机械结论（不改状态、留痕）；--collection 补正必须 --note 写明依据（无人工放行，留痕供人核对，不防有意伪造）")
     p.add_argument("state")
@@ -2208,6 +2326,10 @@ def main(argv=None):
 
     p = sub.add_parser("check-adjudication", help="裁决条目合规检查（诚实性规则）")
     p.add_argument("findings")
+    p.add_argument("--collection",
+                   help="本轮采集记录 JSONL/JSON 数组路径（可选）；提供时对每条 evidence_refs "
+                        "做证据归因校验——引用须能对应到记录 ID 或登记的证据文件，"
+                        "否则报 evidence_unattributed")
 
     args = parser.parse_args(argv)
     try:
@@ -2219,10 +2341,13 @@ def main(argv=None):
             return 0 if not violations else 1
         if args.command == "check-adjudication":
             findings = _load_records(args.findings)
-            violations = check_adjudications(findings)
+            collection_records = (_load_records(args.collection)
+                                  if getattr(args, "collection", None) else None)
+            violations = check_adjudications(findings, collection_records=collection_records)
             print(json.dumps({"violations": violations, "count": len(findings),
-                              "ok": not violations}, ensure_ascii=False, indent=2))
-            return 0 if not violations else 1
+                              "ok": not [v for v in violations if not v.get("notice")]},
+                             ensure_ascii=False, indent=2))
+            return 0 if not [v for v in violations if not v.get("notice")] else 1
 
         if args.command == "init":
             result = init_state(args.state, args.task, args.session, args.model_class,
@@ -2258,7 +2383,8 @@ def main(argv=None):
                      assumptions=args.assumptions,
                      regression=args.regression,
                      collection=args.collection,
-                     ui_handoff=getattr(args, "ui_handoff", None))
+                     ui_handoff=getattr(args, "ui_handoff", None),
+                     findings=getattr(args, "findings", None))
         elif args.command == "revise":
             revise(state, args.phase,
                    attack_coverage=_read_json_arg(args.attack_coverage),

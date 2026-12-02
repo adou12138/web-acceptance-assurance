@@ -797,11 +797,16 @@ class CollectionClosureTests(PhaseGateTestBase):
 
 class AdjudicationHonestyTests(PhaseGateTestBase):
     def valid(self, **overrides):
+        # 四要素是 v1.57.2 起判缺陷的必填字段；完整缺陷夹具 = 结构 + 叙事 + 证据三组都齐。
         finding = {"id": "BUG-1", "classification": "product_defect",
                    "evidence_refs": ["evidence/step1.png"],
                    "basis": ["observed_ui", "observed_network"],
                    "source": "observed", "evidence_grade": "E1",
-                   "page_observed": True}
+                   "page_observed": True,
+                   "symptom": "提交后列表出现重复行",
+                   "reproduction_steps": ["打开列表页", "提交一次表单", "观察列表"],
+                   "expected": "列表新增 1 行",
+                   "actual": "列表新增 2 行"}
         finding.update(overrides)
         return finding
 

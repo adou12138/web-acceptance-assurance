@@ -1906,3 +1906,57 @@ v1.54 有界自迭代 loop 的修复批，源自对增量口径的影响范围�
   `test_justified_pass_accepted_and_disclosed` 改为
   `test_justified_pass_without_retest_still_blocks`。
 - 本版是压档条件收窄，不新增压档条件，故不触发 v4.1 §3「新增压档须对照证明召回提升」。
+
+### v1.57.2 · 裁决交付链路闭环（2026-12-02）
+
+来源：1037802 轮审核。该轮裁决记录只有分类与等级，缺陷现象/复现步骤/预期/实际整块缺失，
+报告只给计数与标题，交付后被外部追问补出缺陷单；台账还引用了与本轮采集无关的证据截图
+（错账）。审核确认问题不在执行侧而在交付链路：check_adjudications 只有独立命令，
+adjudicate 阶段 complete 只检产物路径，渲染器没有裁决输入——同一份裁决没有"依次校验、
+渲染、收尾"的通道。
+
+- `phase_gate.py check_adjudications` 补强：
+  - 确认缺陷（product_defect）四要素必填：symptom / reproduction_steps / expected / actual
+    齐备且非空（`defect_missing_field`）；只缺一部分按缺字段阻断，完全不含四要素字段
+    按旧格式出声披露（`legacy_adjudication_format`，notice 不阻断）——"写了一半"比
+    "整块没写"更难被读者发现，故两侧口径不同。
+  - 空证据等级不再被 `if grade and grade != "E1"` 放过：缺 `evidence_grade` 记
+    `defect_grade_missing`（空值本应最严，旧写法反而最松）。
+  - 证据归因（可选举证通道）：`check-adjudication --collection` 或 adjudicate 收尾
+    `complete --findings --collection` 时，每条 evidence_refs 须能对应到采集记录 ID 或
+    登记的 evidence_paths（全路径或文件名），否则 `evidence_unattributed`。
+- `phase_gate.py complete --findings`（adjudicate 阶段）：收尾消费结构化裁决，结构违规
+  拒绝收尾并留痕（交付失败），不自动改写业务结论——业务结论仍由 check_verdict 与既有
+  门禁另行合成。缺失记 not_provided；`--collection` 单独传入（无 findings）显式拒绝，
+  不静默丢弃。
+- `render_report_html.py --adjudication`：新增「裁决条目与缺陷详情」节，确认缺陷逐条呈现
+  四要素与证据引用，缺字段显式标注「裁决条目未提供该字段」，不静默省略；JSONL 与 JSON
+  数组均可；stdout 摘要新增 `adjudication_records`。后续节号顺延（无障碍六/性能七/
+  证据八/未测项九）。
+- 参考文档补漏测归因：`requirement-challenge.md` 角度 2 增加交付层五类差异盘点
+  （文案/图标/导出格式集/纸张/交互入口）与判据来源（差异必须有需求原文或产品确认的
+  一致性要求作判据，无判据登记待确认）；`methodology.md` 新增「多载体与导出格式的核对」
+  （详情/原始记录/默认报告/单个/批量导出/自动化取值逐载体登记，.docx/.doc 须实际渲染
+  核对，解析出单段落不证明渲染无换行）；`self-check.md` 开工前新增第 7 问（端覆盖盘点，
+  320px 与移动端互不替代）；`output-templates.md` §6 新增缺陷详情进最终报告、判缺陷
+  机械条件、交付失败与业务结论分账三条。
+- 新增守卫 `tests/test_adjudication_delivery.py`（21 条）：真实交付入口（违规拒绝收尾/
+  干净放行留痕/缺失留痕/单独 --collection 拒绝）、字段与证据缺失逐项拦截、空等级回归
+  （旧写法变异）、旧格式 notice 兼容、证据归因回放（无关截图必须被拦）、渲染侧详情呈现
+  与缺字段标注。
+- `AdjudicationHonestyTests.valid()` 夹具按新契约补齐四要素（契约刻意收紧，夹具同步）。
+
+**准出记录**：`unittest discover tests` 全量通过（含新增 21 条与既有回归）；缓存守卫
+（旧版本缓存 SKILL.md 禁活）通过；发版节四块齐备。
+
+**兼容性**：旧格式裁决条目（完全缺四要素）兼容放行并 notice 留痕，不阻断既有产物回放；
+`complete --findings` 缺失时记 not_provided 不阻断（与 collection 同口径）；渲染器不传
+--adjudication 时输出与旧版一致（仅节号顺延）；`check-adjudication` 不传 --collection 时
+不运行归因通道。TOOL_VERSION 维持 8（attack_coverage.py 本版未改，归档产物判定口径不变）。
+
+**回退**：`git revert` 本提交；版本号回退 plugin.json。
+
+**本版不宣称的能力**：不宣称裁决内容本身已可自动判真伪——四要素与证据归因是结构门禁，
+"现象是否真实、步骤是否可复现"仍靠人工复核与 finding-triage 候选复核；不宣称渲染器的
+「未提供该字段」标注能证明裁决条目格式合规（那是 check-adjudication 的职责）；多载体
+对照与端覆盖盘点是文档级触发点，无脚本强制。

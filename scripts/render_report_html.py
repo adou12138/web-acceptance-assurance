@@ -9,12 +9,15 @@ base64 内联，保证单文件搬移后图片不裂。数据本身仍以 CSV/JS
         --dataset "标注::台账.csv::门禁.json" [--dataset ...]
         [--screenshot "图片路径::标题::说明" ...] [--performance 摘要.json ...]
         [--lighthouse report.json ...] [--evidence-dir 证据目录] [--note 补充边界 ...]
+        [--adjudication findings.jsonl]
 
 约束：
 - 数据集、截图、性能摘要、审计报告路径都必须存在，缺失即报错退出 2，不产半成品。
 - 输出拒绝覆盖，父目录需存在；成功向 stdout 输出 JSON 摘要。
 - 台账中同一记录的多视角合并展示，视角数量之和可大于候选总数，不是重复计数。
 - 未采指标与缺失视角原样列出，不用 0 或“达标”代替未知。
+- 提供裁决条目时逐条呈现缺陷详情（现象/复现步骤/预期/实际/证据）；确认缺陷缺字段
+  显式标注“未提供”，不静默省略——渲染器只呈现原文，不判定缺陷。
 """
 import argparse
 import base64
@@ -37,6 +40,11 @@ COVERAGE_LABELS = {"available": ("t-green", "已采"), "partial": ("t-amber", "�
 # 与 execution_ledger.HEADLINE_SCHEMA 同值：schema 不一致即视为旧摘要，
 # 回退推断并标注，不静默按新口径解读旧字段（字段语义可能已变）。
 HEADLINE_SCHEMA = "ledger-headline/2"  # v1.55 R7：新增 blocked/uncovered；/1 旧摘要走版本不符回退并标注
+ADJ_CLASS_LABELS = {"product_defect": ("t-red", "产品缺陷"),
+                    "environment_failure": ("t-amber", "环境失败"),
+                    "test_step_error": ("t-amber", "测试步骤错误"),
+                    "requirement_issue": ("t-blue", "需求问题"),
+                    "not_a_defect": ("t-gray", "非缺陷")}
 
 CSS = """
 *{box-sizing:border-box}
@@ -97,6 +105,30 @@ def read_json(path, label):
         return json.loads(path.read_text(encoding="utf-8-sig"))
     except json.JSONDecodeError as exc:
         raise ValueError(f"{label}不是合法JSON: {path} ({exc})") from exc
+
+
+def read_findings(path, label):
+    """读裁决条目文件：JSON 数组或 JSONL 均可，与 check-adjudication 的输入同一格式。"""
+    path = Path(path)
+    if not path.is_file():
+        raise ValueError(f"{label}不存在: {path}")
+    text = path.read_text(encoding="utf-8-sig").strip()
+    if not text:
+        return []
+    if text.startswith("["):
+        data = json.loads(text)
+        if not isinstance(data, list):
+            raise ValueError(f"{label}必须是 JSON 数组或 JSONL: {path}")
+        return data
+    records = []
+    for line_no, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            records.append(json.loads(line))
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{label}第 {line_no} 行不是合法 JSON: {path} ({exc})") from exc
+    return records
 
 
 def read_ledger(path, label):
@@ -197,6 +229,59 @@ def load_headline(path):
                       "字段语义可能已变，首屏限制因素改由报告渲染器按台账记录推断，"
                       "请用同一版本重新生成 summary 后再渲染首屏")
     return headline, ""
+
+
+def render_adjudication_section(findings):
+    """裁决条目详情节：确认缺陷逐条呈现四要素与证据；缺字段显式标注，不静默省略。"""
+    parts = []
+    add = parts.append
+    defects = [f for f in findings if isinstance(f, dict)
+               and f.get("classification") == "product_defect"]
+    others = [f for f in findings
+              if not (isinstance(f, dict) and f.get("classification") == "product_defect")]
+    add("<h2>五、裁决条目与缺陷详情</h2><div class='card'>")
+    add(f"<p class='sub'>裁决条目共 {len(findings)} 条，其中确认缺陷 {len(defects)} 条。"
+        "详情取自裁决文件原文，渲染器只呈现、不判定；条目缺字段时显式标注「未提供」，"
+        "不做推断补全。</p>")
+    for index, finding in enumerate(defects, 1):
+        ident = finding.get("id") or f"#{index}"
+        add(f"<h3>{esc(ident)}　{tag(ADJ_CLASS_LABELS, finding.get('classification'))}</h3>")
+        add("<table><tr><th style='width:110px'>要素</th><th>内容</th></tr>")
+        for key, label in (("symptom", "现象"), ("reproduction_steps", "复现步骤"),
+                           ("expected", "预期"), ("actual", "实际")):
+            value = finding.get(key)
+            if isinstance(value, list):
+                body = ("<ol>" + "".join(f"<li>{esc(str(item))}</li>" for item in value)
+                        + "</ol>") if value else ""
+            else:
+                body = esc(str(value)) if value not in (None, "") else ""
+            if not body.strip():
+                body = "<span class='tag t-amber'>裁决条目未提供该字段</span>"
+            add(f"<tr><td style='color:#656d76'>{esc(label)}</td><td>{body}</td></tr>")
+        grade = finding.get("evidence_grade")
+        observed = "是" if finding.get("page_observed") is True else "否/未标注"
+        add(f"<tr><td style='color:#656d76'>证据</td><td>"
+            f"等级 {esc(grade or '未标注')}　·　页面实测 {esc(observed)}</td></tr>")
+        refs = [str(r) for r in (finding.get("evidence_refs") or []) if str(r).strip()]
+        refs_text = " ".join(f"<code>{esc(r)}</code>" for r in refs) \
+            or "<span class='tag t-amber'>未提供证据引用</span>"
+        add(f"<tr><td style='color:#656d76'>证据引用</td><td>{refs_text}</td></tr>")
+        add("</table>")
+    if others:
+        add("<h3>非缺陷裁决条目</h3>"
+            "<table><tr><th style='width:190px'>条目 ID</th><th style='width:110px'>分类</th>"
+            "<th style='width:90px'>证据等级</th><th>说明</th></tr>")
+        for finding in others:
+            ident = finding.get("id") or "—"
+            note = (finding.get("symptom") or finding.get("note")
+                    or finding.get("description") or "")
+            add(f"<tr><td><code>{esc(ident)}</code></td>"
+                f"<td>{tag(ADJ_CLASS_LABELS, finding.get('classification'))}</td>"
+                f"<td>{esc(finding.get('evidence_grade') or '—')}</td>"
+                f"<td>{esc(str(note))}</td></tr>")
+        add("</table>")
+    add("</div>")
+    return "\n".join(parts)
 
 
 def build(args):
@@ -431,8 +516,13 @@ def build(args):
             f"<td>{esc(row.get('action', ''))}</td></tr>")
     add("</table></div>")
 
+    adjudication_findings = None
+    if getattr(args, "adjudication", None):
+        adjudication_findings = read_findings(args.adjudication, "裁决条目")
+        add(render_adjudication_section(adjudication_findings))
+
     if audits:
-        add("<h2>五、基础无障碍（外部审计）</h2><div class='card'>")
+        add("<h2>六、基础无障碍（外部审计）</h2><div class='card'>")
         for audit in audits:
             if audit["scores"]:
                 add("<table><tr><th>类别</th><th style='width:120px'>得分</th></tr>")
@@ -450,7 +540,7 @@ def build(args):
         add("</div>")
 
     if performance_runs or not_available:
-        add("<h2>六、性能（分族实测）</h2><div class='card'>")
+        add("<h2>七、性能（分族实测）</h2><div class='card'>")
         for run in performance_runs:
             add(f"<h3>{esc(run.get('kind', '未标注场景'))}</h3>")
             add("<table><tr><th style='width:200px'>指标</th><th style='width:120px'>观测值</th><th>说明</th></tr>")
@@ -471,7 +561,7 @@ def build(args):
         if not folder.is_dir():
             raise ValueError(f"证据目录不存在: {folder}")
         files = sorted(name for name in os.listdir(folder) if (folder / name).is_file())
-        add("<h2>七、证据文件与指纹</h2><div class='card'><table>")
+        add("<h2>八、证据文件与指纹</h2><div class='card'><table>")
         add("<tr><th>文件</th><th style='width:170px'>大小</th><th>SHA-256</th></tr>")
         for name in files:
             path = folder / name
@@ -479,7 +569,7 @@ def build(args):
                 f"<td><code>{sha256(path)[:32]}…</code></td></tr>")
         add("</table></div>")
 
-    add("<h2>八、未测项与边界</h2><div class='card'><ul>")
+    add("<h2>九、未测项与边界</h2><div class='card'><ul>")
     if missing_views:
         add(f"<li>以下视角本轮无台账记录：{esc('、'.join(missing_views))}，相关结论一概不成立。</li>")
     if thin_views:
@@ -497,7 +587,7 @@ def build(args):
     add(f"<div class='foot'>本报告由台账 CSV 与采集 JSON 自动渲染，页面数字与台账一致，未手工改写。"
         f"报告为阅读视图，数据以 CSV 与 JSON 原件为准。生成于 {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}。</div>")
     add("</div></body></html>")
-    return "\n".join(parts), len(records)
+    return "\n".join(parts), len(records), adjudication_findings
 
 
 def main(argv=None):
@@ -521,10 +611,15 @@ def main(argv=None):
                         help="台账 summary JSON（execution_ledger.py summary 的输出）。"
                              "提供时首屏直接消费其 headline（完成范围/必查项状态/限档原因）；"
                              "未提供或缺 headline 字段时回退到渲染器推断，并在首屏如实标注")
+    parser.add_argument("--adjudication", default=None,
+                        help="裁决条目文件（findings JSONL/JSON 数组，与 phase_gate.py "
+                             "check-adjudication 同一输入）。提供时渲染「裁决条目与缺陷详情」节，"
+                             "确认缺陷逐条呈现现象/复现步骤/预期/实际与证据引用；建议与 "
+                             "check-adjudication 校验、complete --findings 收尾共用同一份文件")
     parser.add_argument("--note", action="append", default=[], help="本次特有的未测项说明，可多次")
     args = parser.parse_args(argv)
     try:
-        document, count = build(args)
+        document, count, adjudication_findings = build(args)
         output = Path(args.output)
         if not output.parent.is_dir():
             raise ValueError("输出父目录不存在")
@@ -532,7 +627,9 @@ def main(argv=None):
             handle.write(document)
         print(json.dumps({"output": str(output), "records": count,
                           "bytes": output.stat().st_size,
-                          "inline_images": "data:image/png;base64," in document},
+                          "inline_images": "data:image/png;base64," in document,
+                          "adjudication_records": len(adjudication_findings)
+                          if adjudication_findings is not None else None},
                          ensure_ascii=False))
         return 0
     except (ValueError, OSError, TypeError) as exc:
