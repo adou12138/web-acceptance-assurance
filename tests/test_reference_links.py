@@ -12,6 +12,19 @@ LINK = re.compile(r"(?<![\w/.-])references/([A-Za-z0-9_/-]+\.md)")
 # 有意隔离的目录不参与回链检查（legacy-schemas/README 已声明"未实现、仅供参考"）
 BACKLINK_EXCLUDED = {"legacy-schemas"}
 
+# 参考文档里内嵌、可粘贴运行的完整检测器 ↔ scripts/ 下的实现（必须同源）
+EMBEDDED_COPY_PAIRS = (
+    ("skills/figma-ui-parity/references/responsive.md",
+     "skills/figma-ui-parity/scripts/responsive_check.js"),
+)
+JS_FENCE = re.compile(r"```javascript\n((?:.|\n)*?)\n```")
+ISSUE_TYPE = re.compile(r"type:[ \t]*'([a-z_]+)'")
+
+
+def _squeeze(js):
+    """去掉全部空白后比对：允许两边缩进/换行不同，不允许判据不同。"""
+    return re.sub(r"\s+", "", js)
+
 
 def markdown_corpus():
     files = [ROOT / "README.md", ROOT / "agents" / "web-acceptance-assurance.md"]
@@ -167,6 +180,50 @@ class ReferenceLinkTests(unittest.TestCase):
         schemas = [p.name for p in (REFERENCES / "schemas").iterdir() if p.is_file()]
         self.assertIn(f"**references/（{len(refs) + len(schemas)} 项）**", readme,
                       "README references 计数口径 = 顶层文档 + schemas 文件数")
+
+
+class EmbeddedScriptCopyTests(unittest.TestCase):
+    """参考文档内嵌的完整检测器是「第二执行通道」，必须与 scripts/ 下的实现同源。
+
+    这类 reference 直接把一段可粘贴到 browser_evaluate 运行的脚本放在正文里（例如响应式
+    健康检查），实际执行时走的是文档副本，不是 scripts/ 里的那份。副本一旦漂移，同一维度
+    两条通道就按不同判据下结论，而报告上看不出差别——属于「声明与实现脱钩」里最难自查的
+    一种：脚本单测全绿，因为测的是另一份代码。
+    """
+
+    def _js_blocks(self, path):
+        return [b for b in JS_FENCE.findall(read(path)) if "issues.push" in b]
+
+    def test_detector_copy_matches_script_verbatim(self):
+        for doc_rel, script_rel in EMBEDDED_COPY_PAIRS:
+            with self.subTest(doc=doc_rel, script=script_rel):
+                blocks = self._js_blocks(ROOT / doc_rel)
+                self.assertEqual(len(blocks), 1,
+                                 f"{doc_rel} 应保留恰好一段可运行的检测器副本，实际 {len(blocks)} 段")
+                script = read(ROOT / script_rel)
+                same = _squeeze(blocks[0]) == _squeeze(script)
+                detail = ""
+                if not same:
+                    doc_types = set(ISSUE_TYPE.findall(blocks[0]))
+                    js_types = set(ISSUE_TYPE.findall(script))
+                    detail = (f"；副本独有 {sorted(doc_types - js_types)}，"
+                              f"实现独有 {sorted(js_types - doc_types)}")
+                self.assertTrue(same,
+                                f"{doc_rel} 的检测器副本与 {script_rel} 不一致："
+                                f"两条执行通道会按不同判据出结论{detail}")
+
+    def test_detector_copy_reports_same_issue_types(self):
+        for doc_rel, script_rel in EMBEDDED_COPY_PAIRS:
+            with self.subTest(doc=doc_rel, script=script_rel):
+                blocks = self._js_blocks(ROOT / doc_rel)
+                self.assertTrue(blocks, f"{doc_rel} 未找到检测器副本")
+                doc_types = set(ISSUE_TYPE.findall(blocks[0]))
+                js_types = set(ISSUE_TYPE.findall(read(ROOT / script_rel)))
+                self.assertTrue(doc_types, f"{doc_rel} 副本未解析到任何 issue 类型")
+                self.assertEqual(doc_types, js_types,
+                                 "副本与实现的 issue 类型不一致："
+                                 f"副本独有 {sorted(doc_types - js_types)}，"
+                                 f"实现独有 {sorted(js_types - doc_types)}")
 
 
 if __name__ == "__main__":
