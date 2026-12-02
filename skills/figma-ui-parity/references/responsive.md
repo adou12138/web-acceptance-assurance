@@ -34,102 +34,32 @@
 
 **响应式健康检查脚本**（在每个断点下执行）：
 
-```javascript
-(() => {
-  const vw = document.documentElement.clientWidth;
-  const issues = [];
+判据单源：健康检查只有 `skills/figma-ui-parity/scripts/responsive_check.js` 一份实现，手动路径加载它执行，不在文档或会话里维护第二份副本（历史教训：文档内嵌副本与脚本构成两条执行通道，副本漂移时脚本单测仍全绿、报告却看不出判据已分叉）。
 
-  // 1) 横向溢出：页面出现水平滚动条
-  const docEl = document.documentElement;
-  if (docEl.scrollWidth > docEl.clientWidth + 1) {
-    issues.push({
-      type: 'horizontal_overflow',
-      severity: 'high',
-      detail: `文档横向溢出 ${docEl.scrollWidth} > ${docEl.clientWidth}`,
-      element: 'document'
-    });
-  }
+```text
+MCP browser_evaluate 手动路径（推荐托管加载，规避传参吃反斜杠——见 extraction.md「MCP 传参会吃掉一层反斜杠」）：
+  1. 本地起静态服务器托管 skills/figma-ui-parity/scripts/ 目录
+  2. 传给 browser_evaluate（该片段本身不含反斜杠，可安全传参）：
+       (async () => {
+         const src = await (await fetch('http://127.0.0.1:<PORT>/responsive_check.js')).text();
+         return eval(src);
+       })()
 
-  const all = Array.from(document.querySelectorAll('body *'));
-
-  for (const el of all) {
-    const cs = getComputedStyle(el);
-    if (cs.display === 'none' || cs.visibility === 'hidden') continue;
-    if (cs.position === 'fixed') continue; // 固定定位元素不参与溢出判定
-    const rect = el.getBoundingClientRect();
-    if (rect.width < 1 || rect.height < 1) continue;
-
-    // 2) 元素跑出视口右侧 / 左侧
-    if (rect.right > vw + 1) {
-      issues.push({
-        type: 'overflow_right',
-        severity: 'high',
-        detail: `右边界 ${Math.round(rect.right)} 超出视口 ${vw}`,
-        element: el.tagName.toLowerCase() + (el.id ? '#' + el.id : '.' + String(el.className).split(' ')[0])
-      });
-    }
-    if (rect.left < -1) {
-      issues.push({
-        type: 'overflow_left',
-        severity: 'medium',
-        detail: `左边界 ${Math.round(rect.left)} 为负`,
-        element: el.tagName.toLowerCase() + (el.id ? '#' + el.id : '.' + String(el.className).split(' ')[0])
-      });
-    }
-
-    // 3) 内容被裁剪（文字截断）：有溢出但容器 hidden/ellipsis
-    const clipped = el.scrollWidth > el.clientWidth + 1;
-    if (clipped && (cs.overflowX === 'hidden' || cs.textOverflow === 'ellipsis')) {
-      const txt = (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 40);
-      issues.push({
-        type: 'text_clipped',
-        severity: 'medium',
-        detail: `内容被裁剪 ${el.scrollWidth} > ${el.clientWidth}：${txt}`,
-        element: el.tagName.toLowerCase() + (el.id ? '#' + el.id : '.' + String(el.className).split(' ')[0])
-      });
-    }
-
-    // 4) 触控目标过小（仅窄屏断点，vw <= 480 时检查）
-    if (vw <= 480) {
-      const interactive = el.matches('button, a, input, select, textarea, [role="button"], [onclick]');
-      if (interactive && (rect.height < 44 || rect.width < 44)) {
-        issues.push({
-          type: 'touch_target_small',
-          severity: 'medium',
-          detail: `触控目标 ${Math.round(rect.width)}×${Math.round(rect.height)} 小于 44×44`,
-          element: el.tagName.toLowerCase() + (el.id ? '#' + el.id : '.' + String(el.className).split(' ')[0])
-        });
-      }
-    }
-  }
-
-  // 5) 相邻关键元素重叠（同层、面积相交超过 30%）
-  const boxes = all
-    .map(el => ({ el, r: el.getBoundingClientRect() }))
-    .filter(o => o.r.width > 20 && o.r.height > 20)
-    .slice(0, 300); // 控制计算量
-  for (let i = 0; i < boxes.length; i++) {
-    for (let j = i + 1; j < boxes.length; j++) {
-      const a = boxes[i], b = boxes[j];
-      if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
-      const ox = Math.max(0, Math.min(a.r.right, b.r.right) - Math.max(a.r.left, b.r.left));
-      const oy = Math.max(0, Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top));
-      const area = ox * oy;
-      const minArea = Math.min(a.r.width * a.r.height, b.r.width * b.r.height);
-      if (minArea > 0 && area / minArea > 0.3) {
-        issues.push({
-          type: 'overlap',
-          severity: 'medium',
-          detail: `元素重叠 ${Math.round(area / minArea * 100)}%`,
-          element: a.el.tagName.toLowerCase() + ' × ' + b.el.tagName.toLowerCase()
-        });
-      }
-    }
-  }
-
-  return JSON.stringify({ viewport: vw, issueCount: issues.length, issues: issues.slice(0, 50) });
-})()
+无托管条件时改走 node 入口（读同一份脚本，天然无传参变形）：
+  node scripts/node/run_page_probes.cjs --url "<页面URL>" --probes responsive
 ```
+
+产出为 JSON 字符串：`{ viewport, issueCount, issues }`，issues 逐条含 `type` / `severity` / `detail` / `element`。判据一览：
+
+| type | severity | 触发条件 |
+|---|---|---|
+| `horizontal_overflow` | high | 文档 scrollWidth > clientWidth（页面出现横向滚动条） |
+| `overflow_right` / `overflow_left` | high / medium | 元素矩形越出视口右/左边界 |
+| `text_clipped` | medium | 内容超宽且 `overflowX: hidden` 或省略号（被裁剪） |
+| `touch_target_small` | medium | 窄屏（≤480px）可交互元素小于 44×44 |
+| `overlap` | medium | 同层非包含元素面积相交 >30% |
+
+**已知边界**：元素内容宽于自身盒子但 `overflowX` 为 `visible`（溢出可见、未被裁剪）时以上判据均不触发——溢出部分直接画到盒外压住邻居属本检查盲区，需结合 7.4.3 跨断点断言与逐断点截图人工复核。
 
 **7.4.3 跨视口断言（把 `constraints` 翻译成可验证的规则）**
 

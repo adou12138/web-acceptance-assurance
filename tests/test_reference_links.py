@@ -12,18 +12,12 @@ LINK = re.compile(r"(?<![\w/.-])references/([A-Za-z0-9_/-]+\.md)")
 # 有意隔离的目录不参与回链检查（legacy-schemas/README 已声明"未实现、仅供参考"）
 BACKLINK_EXCLUDED = {"legacy-schemas"}
 
-# 参考文档里内嵌、可粘贴运行的完整检测器 ↔ scripts/ 下的实现（必须同源）
-EMBEDDED_COPY_PAIRS = (
-    ("skills/figma-ui-parity/references/responsive.md",
-     "skills/figma-ui-parity/scripts/responsive_check.js"),
-)
+# 判据单源化：这些参考文档的手动路径加载 scripts/ 下的正式实现，文档不得再内嵌副本
+SINGLE_SOURCE_DETECTORS = {
+    "skills/figma-ui-parity/references/responsive.md":
+        "skills/figma-ui-parity/scripts/responsive_check.js",
+}
 JS_FENCE = re.compile(r"```javascript\n((?:.|\n)*?)\n```")
-ISSUE_TYPE = re.compile(r"type:[ \t]*'([a-z_]+)'")
-
-
-def _squeeze(js):
-    """去掉全部空白后比对：允许两边缩进/换行不同，不允许判据不同。"""
-    return re.sub(r"\s+", "", js)
 
 
 def markdown_corpus():
@@ -183,47 +177,36 @@ class ReferenceLinkTests(unittest.TestCase):
 
 
 class EmbeddedScriptCopyTests(unittest.TestCase):
-    """参考文档内嵌的完整检测器是「第二执行通道」，必须与 scripts/ 下的实现同源。
+    """参考文档不得内嵌「第二执行通道」：判据只允许在 scripts/ 存在一份。
 
-    这类 reference 直接把一段可粘贴到 browser_evaluate 运行的脚本放在正文里（例如响应式
-    健康检查），实际执行时走的是文档副本，不是 scripts/ 里的那份。副本一旦漂移，同一维度
-    两条通道就按不同判据下结论，而报告上看不出差别——属于「声明与实现脱钩」里最难自查的
-    一种：脚本单测全绿，因为测的是另一份代码。
+    历史：responsive.md 曾内嵌完整检测器副本（可粘贴 browser_evaluate），与
+    scripts/ 下的实现构成两条执行通道。副本一旦漂移，同一维度按不同判据出
+    结论而报告上看不出差别——脚本单测全绿，因为测的是另一份代码。现已单源
+    化：手动路径改为加载正式脚本，文档退化为操作指引；本守卫防止内嵌副本
+    回潮。手动/自动两入口的产出一致性靠同一份脚本文件保证，不靠文本比对。
     """
 
     def _js_blocks(self, path):
         return [b for b in JS_FENCE.findall(read(path)) if "issues.push" in b]
 
-    def test_detector_copy_matches_script_verbatim(self):
-        for doc_rel, script_rel in EMBEDDED_COPY_PAIRS:
+    def test_single_source_script_exists(self):
+        for doc_rel, script_rel in SINGLE_SOURCE_DETECTORS.items():
             with self.subTest(doc=doc_rel, script=script_rel):
-                blocks = self._js_blocks(ROOT / doc_rel)
-                self.assertEqual(len(blocks), 1,
-                                 f"{doc_rel} 应保留恰好一段可运行的检测器副本，实际 {len(blocks)} 段")
-                script = read(ROOT / script_rel)
-                same = _squeeze(blocks[0]) == _squeeze(script)
-                detail = ""
-                if not same:
-                    doc_types = set(ISSUE_TYPE.findall(blocks[0]))
-                    js_types = set(ISSUE_TYPE.findall(script))
-                    detail = (f"；副本独有 {sorted(doc_types - js_types)}，"
-                              f"实现独有 {sorted(js_types - doc_types)}")
-                self.assertTrue(same,
-                                f"{doc_rel} 的检测器副本与 {script_rel} 不一致："
-                                f"两条执行通道会按不同判据出结论{detail}")
+                self.assertTrue((ROOT / script_rel).is_file(),
+                                f"{doc_rel} 指向的正式检测器 {script_rel} 不存在："
+                                "手动路径将没有可加载的实现")
+                text = read(ROOT / doc_rel)
+                self.assertIn(script_rel.split("/")[-1], text,
+                              f"{doc_rel} 未引用正式检测器 {script_rel}：单源指引缺失")
 
-    def test_detector_copy_reports_same_issue_types(self):
-        for doc_rel, script_rel in EMBEDDED_COPY_PAIRS:
+    def test_no_embedded_detector_copies(self):
+        for doc_rel, script_rel in SINGLE_SOURCE_DETECTORS.items():
             with self.subTest(doc=doc_rel, script=script_rel):
                 blocks = self._js_blocks(ROOT / doc_rel)
-                self.assertTrue(blocks, f"{doc_rel} 未找到检测器副本")
-                doc_types = set(ISSUE_TYPE.findall(blocks[0]))
-                js_types = set(ISSUE_TYPE.findall(read(ROOT / script_rel)))
-                self.assertTrue(doc_types, f"{doc_rel} 副本未解析到任何 issue 类型")
-                self.assertEqual(doc_types, js_types,
-                                 "副本与实现的 issue 类型不一致："
-                                 f"副本独有 {sorted(doc_types - js_types)}，"
-                                 f"实现独有 {sorted(js_types - doc_types)}")
+                self.assertEqual(blocks, [],
+                                 f"{doc_rel} 不得内嵌可运行的检测器副本（含 issues.push 的"
+                                 f" javascript 块）：判据只允许存在 {script_rel} 一处，"
+                                 "手动路径改为加载正式脚本")
 
 
 if __name__ == "__main__":
