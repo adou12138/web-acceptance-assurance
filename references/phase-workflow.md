@@ -155,7 +155,7 @@ python scripts/phase_gate.py amend phase-state.json --phase plan --by tester \
  "evidence_paths": ["evidence/step1.png"], "lead": null}
 ```
 
-机械禁令（`python scripts/phase_gate.py scan-collection <records.jsonl>`，有违规 rc=1）：
+机械禁令（`python scripts/phase_gate.py scan-collection <records.jsonl>`，有阻断级违规 rc=1；notice 级（疑似线索键）出声留痕但 rc=0（身份键诊断在裁决归因层：重复身份键被引用按 `evidence_ambiguous_id` 阻断，缺 `id` 不在采集层出声），与 `check-adjudication` 的 `ok` 口径一致）：
 
 - 禁判定字段：`verdict` / `judgement` / `conclusion` / `severity` / `defect` / `classification` / `root_cause` / `pass_fail`——**含任意嵌套层**（`observed`/`lead` 值/列表深层同样被拒，`judgement_key_nested`；`observed.network[].status=500` 是可观测事实不受影响）。
 - `collection_state` 只许 `collected` / `blocked` / `not_run` / `skipped` / `partial`；出现 `PASS` / `FAIL` / `通过` 即拒绝。
@@ -185,6 +185,8 @@ python scripts/phase_gate.py amend phase-state.json --phase plan --by tester \
 | `script_completed_behavior` | `page_behavior_completed_by_script=true` | **禁止用脚本补全或伪造缺失的页面行为**——页面没做的事不能替它做完再报成功 |
 | `defect_grade_too_low` | 产品缺陷用 E2/E3 证据 | 模拟/静态扫描只能记"待核实" |
 | `defect_not_observed` | 产品缺陷 `page_observed != true` | 页面实际没呈现，就不能判成页面缺陷 |
+| `evidence_unattributed` | 提供 `--collection` 时，引用对应不上任何记录身份键或登记证据文件（全路径/文件名） | 无落点的引用是错账，台账会带走不属于自己的证据 |
+| `evidence_ambiguous_id` | 提供 `--collection` 时，引用命中文件内重复的身份键 | 歧义引用无法唯一回链；不得靠同名登记文件回退放行 |
 
 **诚实性规则（裁决阶段必读，直接写进裁决记录与报告）**：
 

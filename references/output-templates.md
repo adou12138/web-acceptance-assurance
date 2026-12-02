@@ -310,7 +310,7 @@ UI 问题的“请求参数”可填实际表单输入与操作，未观察到�
 
 **缺陷详情必须进最终报告**：交付的 HTML 报告（`render_report_html.py --adjudication`）逐条呈现每个确认缺陷的详情——现象（symptom）、复现步骤、预期、实际、证据引用；确认缺陷缺任一字段时报告须显式标注“裁决条目未提供该字段”，不得静默省略。只有缺陷计数或标题的“缺陷单”不算交付完成——外部读者拿不到复现步骤与证据的缺陷清单等于没交付（实测：报告引用了 13 条裁决记录而分类表只合计 11 条，缺陷详情整块缺失，交付后被外部追问补出）。
 
-**判缺陷的机械条件**（`phase_gate.py check-adjudication`）：symptom/reproduction_steps/expected/actual 四要素齐备且非空、evidence_grade=E1、page_observed=true、evidence_refs 非空且能归因到本轮采集记录或登记证据文件（记录 ID 或证据文件名）；缺任一项按待核实记，不判缺陷。旧格式裁决条目（完全不含四要素字段）显式披露兼容处理并留痕，不静默放行；只缺其中一部分按缺字段阻断——“写了一半”比“整块没写”更难被读者发现。
+**判缺陷的机械条件**（`phase_gate.py check-adjudication`）：symptom/reproduction_steps/expected/actual 四要素齐备且非空、evidence_grade=E1、page_observed=true、evidence_refs 非空且能归因到本轮采集记录或登记证据文件（唯一记录身份键——`id` 为契约、`record_id` 历史兼容，或证据文件名；引用命中重复身份键按 `evidence_ambiguous_id` 阻断）；缺任一项按待核实记，不判缺陷。旧格式裁决条目（完全不含四要素字段）显式披露兼容处理并留痕，不静默放行；只缺其中一部分按缺字段阻断——“写了一半”比“整块没写”更难被读者发现。
 
 **交付失败与业务结论分开判定**：裁决条目结构违规拒绝收尾（complete --findings，属交付失败），不自动改写业务结论；业务结论由 check_verdict 与既有门禁另行合成。同一份结构化裁决依次走 校验（check-adjudication）→ 渲染（--adjudication）→ 收尾（complete --findings），三步吃同一份文件，不各算一套。
 

@@ -2176,11 +2176,10 @@ def check_adjudications(findings, collection_records=None):
                     violations.append({"index": index, "id": ident, "ref": ref,
                                        "code": "evidence_ambiguous_id",
                                        "positions": positions,
-                                       "message": f"证据引用 {ref} 命中采集记录中重复的身份键"
-                                                  f"（{len(positions)} 条记录共用，位置 "
-                                                  + ", ".join(f"#{i}" for i in positions) + "）："
-                                                  "歧义引用无法唯一回链，请改用唯一身份键"
-                                                  "或引用明确登记的证据文件"})
+                                       "message": "歧义引用无法唯一回链：请改用唯一身份键"
+                                                  "或引用明确登记的证据文件"
+                                                  f"（引用 {ref} 命中重复身份键，位置 "
+                                                  + ", ".join(f"#{i}" for i in positions) + "）"})
                     continue
                 if not _evidence_ref_attributable(ref, attribution):
                     violations.append({"index": index, "id": ident, "code": "evidence_unattributed",
@@ -2371,8 +2370,9 @@ def main(argv=None):
     p.add_argument("findings")
     p.add_argument("--collection",
                    help="本轮采集记录 JSONL/JSON 数组路径（可选）；提供时对每条 evidence_refs "
-                        "做证据归因校验——引用须能对应到记录 ID 或登记的证据文件，"
-                        "否则报 evidence_unattributed")
+                        "做证据归因校验——引用须能对应到唯一记录 ID 或登记的证据文件："
+                        "对应不上报 evidence_unattributed，命中文件内重复身份键报 "
+                        "evidence_ambiguous_id（均阻断收尾）")
 
     args = parser.parse_args(argv)
     try:
