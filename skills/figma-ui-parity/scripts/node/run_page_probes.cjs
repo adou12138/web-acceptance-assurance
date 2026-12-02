@@ -108,6 +108,7 @@ function responsiveFindings(perViewport) {
     overflow_right: '元素超出视口右侧',
     overflow_left: '元素左边界为负',
     text_clipped: '文本被裁剪',
+    text_overflow_visible: '溢出可见未裁剪',
     touch_target_small: '触控目标小于 44×44',
     overlap: '元素重叠',
   };
@@ -133,7 +134,7 @@ function responsiveFindings(perViewport) {
         status: SEVERITY_TO_STATUS[worst.severity] || 'pending',
         symptom: '[' + entry.width + 'px] ' + (TYPE_LABEL[type] || type) + ' 共 ' + items.length + ' 处：'
           + String(first.detail || '').slice(0, 60),
-        expected: '该断点下无横向溢出 / 裁剪 / 重叠 / 过小触控目标',
+        expected: '该断点下无横向溢出 / 裁剪 / 溢出可见 / 重叠 / 过小触控目标',
         actual: type + ' × ' + items.length + '（首个元素：' + (first.element || '未知') + '）',
         severityHint: worst.severity === 'high' ? 'P1' : 'P2',
         element: first.element || null,

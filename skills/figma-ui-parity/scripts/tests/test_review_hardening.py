@@ -53,5 +53,45 @@ class TestWarnSeverity(unittest.TestCase):
                         "已执行的 warn 不得被 notRun 覆盖")
 
 
+class TestResponsiveTypeLabelContract(unittest.TestCase):
+    """responsive_check.js 产出的每个 issue 类型必须在 run_page_probes 的
+    TYPE_LABEL 里有中文标签——缺标签时报告以英文原名混入，症状与期望
+    成对可读性下降（历史实测：漏配标签不报错、只变难读，易被忽视）。
+    """
+
+    TYPE_RE = None  # 在 setUpClass 中编译，避免模块级重复
+
+    @classmethod
+    def setUpClass(cls):
+        import re
+        cls.TYPE_RE = re.compile(r"type:\s*'([a-z_]+)'")
+        cls.script = (SCRIPTS / "responsive_check.js").read_text(encoding="utf-8")
+        cls.driver = (SCRIPTS / "node" / "run_page_probes.cjs").read_text(encoding="utf-8")
+
+    def test_every_issue_type_has_label(self):
+        import re
+        types = set(self.TYPE_RE.findall(self.script))
+        self.assertTrue(types, "responsive_check.js 未解析到任何 issue 类型")
+        for t in sorted(types):
+            self.assertRegex(self.driver.split("TYPE_LABEL")[1].split("};")[0],
+                             rf"(?m)^\s*{t}:", f"issue 类型 {t} 缺少 TYPE_LABEL 中文标签")
+
+    def test_output_sorts_by_severity_before_truncate(self):
+        # 截断上限只保留 50 条：不按严重度排序时，大量 medium 会按 DOM 序
+        # 把 high 挤出报告——高严重度静默丢失是可见性倒挂。
+        self.assertIn("const ORDER = { high: 0, medium: 1, low: 2 }", self.script)
+        self.assertIn("sort((a, b) =>", self.script)
+        self.assertIn("truncated:", self.script,
+                      "输出必须带 truncated 标记，消费方才能区分全量计数与保留条数")
+
+    def test_overflow_visible_gated_on_geometry(self):
+        # 祖先豁免必须看几何事实（溢出是否实际超出祖先裁剪边界），不能单凭
+        # 祖先样式豁免——否则祖先 hidden 但溢出仍在可见区内的真遮挡被漏掉。
+        self.assertIn("overflowClippedByAncestor", self.script)
+        self.assertIn("contentRight > ar.left + a.clientWidth", self.script)
+        self.assertIn("nodeType === 3", self.script,
+                      "溢出判据只认直属文本节点，容器被子块撑开时由子块上报")
+
+
 if __name__ == "__main__":
     unittest.main()

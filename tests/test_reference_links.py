@@ -208,6 +208,27 @@ class EmbeddedScriptCopyTests(unittest.TestCase):
                                  f" javascript 块）：判据只允许存在 {script_rel} 一处，"
                                  "手动路径改为加载正式脚本")
 
+    def test_criterion_table_matches_script_types(self):
+        """文档判据表登记的类型集合必须与脚本产出的类型集合一致。
+
+        单源化后文档不再内嵌代码，判据表是手动通道使用者理解产出的唯一依据：
+        脚本加了新类型而表没跟上，使用者会把新信号当未知字段；表登记了脚本
+        已删的类型，则指引指向不存在的行为。
+        """
+        import re
+        for doc_rel, script_rel in SINGLE_SOURCE_DETECTORS.items():
+            with self.subTest(doc=doc_rel, script=script_rel):
+                script = read(ROOT / script_rel)
+                js_types = set(re.findall(r"type:\s*'([a-z_]+)'", script))
+                table_types = set(re.findall(
+                    r"^\| `([a-z_]+)` \| (?:high|medium|low)",
+                    read(ROOT / doc_rel), re.M))
+                self.assertTrue(js_types, f"{script_rel} 未解析到任何 issue 类型")
+                self.assertEqual(table_types, js_types,
+                                 f"{doc_rel} 判据表与 {script_rel} 类型集合同源失败："
+                                 f"表独有 {sorted(table_types - js_types)}，"
+                                 f"脚本独有 {sorted(js_types - table_types)}")
+
 
 if __name__ == "__main__":
     unittest.main()

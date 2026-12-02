@@ -10,7 +10,7 @@
 
 1. 先看设计稿有没有多断点 frame：从流程阶段 2 取到的文件结构里，查找同级或同页面下名称含尺寸/断点关键词的 frame（如 `1440`、`1280`、`768`、`Mobile`、`响应式`）。
    - **有** → 逐断点导出 PNG 并逐一比对，与设计稿逐一对齐。
-   - **无** → 只做页面侧的「响应式健康检查」，**不判还原度**，只报破版类问题（溢出/重叠/截断/触控区过小），并在报告中注明"设计稿未提供多断点稿，本节仅做响应式健康检查"。
+   - **无** → 只做页面侧的「响应式健康检查」，**不判还原度**，只报破版类问题（溢出可见/重叠/截断/触控区过小），并在报告中注明"设计稿未提供多断点稿，本节仅做响应式健康检查"。
 2. 断点列表取 `RESPONSIVE_BREAKPOINTS`（默认 `1440,1280,1024,768,414,375`）；若设计稿 frame 已给出断点，以设计稿为准。**必须包含设计稿原始宽度**（作为基准断点，用于校验缩放是否等比）。
 
 **7.4.2 逐断点执行**
@@ -49,17 +49,19 @@ MCP browser_evaluate 手动路径（推荐托管加载，规避传参吃反斜�
   node scripts/node/run_page_probes.cjs --url "<页面URL>" --probes responsive
 ```
 
-产出为 JSON 字符串：`{ viewport, issueCount, issues }`，issues 逐条含 `type` / `severity` / `detail` / `element`。判据一览：
+产出为 JSON 字符串：`{ viewport, issueCount, truncated, issues }`——`issueCount` 始终为全量计数，`issues` 按严重度排序（high 在前）后截断保留前 50 条，`truncated` 标记保留条数 < 全量（消费方可区分完整计数与展示条数）；issues 逐条含 `type` / `severity` / `detail` / `element`。判据一览：
 
 | type | severity | 触发条件 |
 |---|---|---|
 | `horizontal_overflow` | high | 文档 scrollWidth > clientWidth（页面出现横向滚动条） |
-| `overflow_right` / `overflow_left` | high / medium | 元素矩形越出视口右/左边界 |
+| `overflow_right` | high | 元素矩形越出视口右边界 |
+| `overflow_left` | medium | 元素矩形越出视口左边界 |
 | `text_clipped` | medium | 内容超宽且 `overflowX: hidden` 或省略号（被裁剪） |
+| `text_overflow_visible` | medium | 直属文本宽于盒子且 `overflowX: visible`（溢出可见、未被裁剪，溢出部分画出盒外可能压住相邻内容）；祖先虽有裁剪样式但溢出仍在其可见区内时**不豁免**（按几何事实判定，不看样式） |
 | `touch_target_small` | medium | 窄屏（≤480px）可交互元素小于 44×44 |
 | `overlap` | medium | 同层非包含元素面积相交 >30% |
 
-**已知边界**：元素内容宽于自身盒子但 `overflowX` 为 `visible`（溢出可见、未被裁剪）时以上判据均不触发——溢出部分直接画到盒外压住邻居属本检查盲区，需结合 7.4.3 跨断点断言与逐断点截图人工复核。
+**已知边界**：`text_overflow_visible` 是待复核的布局信号——单断点几何无法确认溢出部分是否真遮挡邻居（`overlap` 判据按元素盒矩形相交计算，文本画出盒外的部分不在盒矩形内，抓不到这类遮挡），需结合逐断点截图人工复核；不可断的长串（长 URL、无空格连续字母）在窄容器内同样触发，属真实溢出形态而非误报；`display: inline` 元素（如无盒子的 span 长文本）`scrollWidth`/`clientWidth` 恒为 0，本判据与 `text_clipped` 均不覆盖，行内长文本溢出需靠截图复核；表格单元格被内容撑开时盒子随内容增长、不属本判据（表格固定布局或受限宽度时仍会触发）；祖先为滚动容器（`auto`/`scroll`）时子元素溢出被滚动区容纳、按几何事实豁免；`body`/`html` 级 `overflow: hidden` 时元素级溢出仍会报——文档级 `horizontal_overflow` 同步报 high，两者是同一事实的不同层级信号，取高处理不重复计数；RTL 布局的方向假设未覆盖，detail 给出实测数字供人工核对。
 
 **7.4.3 跨视口断言（把 `constraints` 翻译成可验证的规则）**
 
