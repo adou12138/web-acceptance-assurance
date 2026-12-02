@@ -1959,7 +1959,11 @@ def _nested_judgement_violations(node, path, ident, index, violations):
 
 
 def scan_collection_records(records):
-    """采集阶段记录合规检查：只许观察，不许判定（含任意嵌套层——R1-1 封堵）。"""
+    """采集阶段记录合规检查：只许观察，不许判定（含任意嵌套层——R1-1 封堵）。
+
+    身份键（id/record_id）的重复与缺失不在本层出声：采集入口的放行口径保持
+    v1.57.3 不变，身份键诊断只存在于裁决归因层（check_adjudications）。
+    """
     violations = []
     for index, record in enumerate(records):
         if not isinstance(record, dict):
@@ -2031,17 +2035,39 @@ def scan_collection_records(records):
 DEFECT_NARRATIVE_FIELDS = ("symptom", "reproduction_steps", "expected", "actual")
 
 
+def _identity(value):
+    """身份键统一解析：id 为当前契约，record_id 仅为历史兼容输入；首尾空白不参与匹配。"""
+    return str(value or "").strip()
+
+
+def _duplicate_identity_keys(records):
+    """文件内出现多于一次的身份键 → {键: [位置]}。归因引用命中它即歧义，无法唯一回链。"""
+    counts = {}
+    for index, record in enumerate(records or []):
+        if not isinstance(record, dict):
+            continue
+        ident = _identity(record.get("id") or record.get("record_id"))
+        if ident:
+            counts.setdefault(ident, []).append(index)
+    return {key: indices for key, indices in counts.items() if len(indices) > 1}
+
+
 def _evidence_attribution_index(records):
-    """从采集记录构建证据归因索引：记录 ID + 登记的 evidence_paths（全路径与文件名）。"""
+    """从采集记录构建证据归因索引：记录 ID + 登记的 evidence_paths（全路径与文件名）。
+
+    记录 ID 同时接受 id 与 record_id：历史轮次的采集记录以 record_id 命名且不含
+    id 键，索引只认 id 会让记录 ID 归因通道对历史形状静默失效——两个键都收，
+    契约与回链规范仍以 id 为准。键值统一经 _identity 归一，与重复检测同口径。
+    """
     index = set()
     for record in records or []:
         if not isinstance(record, dict):
             continue
-        ident = record.get("id")
+        ident = _identity(record.get("id") or record.get("record_id"))
         if ident:
-            index.add(str(ident))
+            index.add(ident)
         for path in record.get("evidence_paths") or []:
-            text = str(path).strip()
+            text = _identity(path)
             if not text:
                 continue
             index.add(text)
@@ -2050,7 +2076,12 @@ def _evidence_attribution_index(records):
 
 
 def _evidence_ref_attributable(ref, index):
-    """证据引用能否归因：命中记录 ID、登记证据的全路径或文件名都算可归因。"""
+    """证据引用能否归因：命中记录 ID、登记证据的全路径或文件名都算可归因。
+
+    已知边界（弱匹配）：引用写的是未登记路径、但存在同名登记文件时会被接受——
+    文件名匹配不区分目录，不在此处以阻断解决，属人工复核范围。
+    """
+    ref = _identity(ref)
     if not ref or not index:
         return False
     if ref in index:
@@ -2138,7 +2169,19 @@ def check_adjudications(findings, collection_records=None):
         # 实为错账，台账会带着不属于自己的证据过门。
         if collection_records is not None:
             attribution = _evidence_attribution_index(collection_records)
+            duplicate_ids = _duplicate_identity_keys(collection_records)
             for ref in [str(r).strip() for r in refs if str(r).strip()]:
+                if ref in duplicate_ids:
+                    positions = duplicate_ids[ref]
+                    violations.append({"index": index, "id": ident, "ref": ref,
+                                       "code": "evidence_ambiguous_id",
+                                       "positions": positions,
+                                       "message": f"证据引用 {ref} 命中采集记录中重复的身份键"
+                                                  f"（{len(positions)} 条记录共用，位置 "
+                                                  + ", ".join(f"#{i}" for i in positions) + "）："
+                                                  "歧义引用无法唯一回链，请改用唯一身份键"
+                                                  "或引用明确登记的证据文件"})
+                    continue
                 if not _evidence_ref_attributable(ref, attribution):
                     violations.append({"index": index, "id": ident, "code": "evidence_unattributed",
                                        "ref": ref,

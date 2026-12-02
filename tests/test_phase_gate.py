@@ -846,6 +846,92 @@ class AdjudicationHonestyTests(PhaseGateTestBase):
         self.assertTrue(any(v["code"] == "bad_classification" for v in violations))
 
 
+class IdentityAttributionTests(PhaseGateTestBase):
+    """身份键归因：id 为当前契约，record_id 为历史兼容输入；引用依赖重复身份键必须拒收。
+
+    采集入口（scan-collection / revise）的放行行为不在本层变化：身份键诊断只存在
+    于裁决归因（check_adjudications），采集校验不新增违规类型。
+    """
+
+    def valid(self, **overrides):
+        # 与 AdjudicationHonestyTests 同一缺陷夹具形状：结构 + 叙事 + 证据三组都齐。
+        finding = {"id": "BUG-1", "classification": "product_defect",
+                   "evidence_refs": ["evidence/step1.png"],
+                   "basis": ["observed_ui", "observed_network"],
+                   "source": "observed", "evidence_grade": "E1",
+                   "page_observed": True,
+                   "symptom": "提交后列表出现重复行",
+                   "reproduction_steps": ["打开列表页", "提交一次表单", "观察列表"],
+                   "expected": "列表新增 1 行",
+                   "actual": "列表新增 2 行"}
+        finding.update(overrides)
+        return finding
+
+    def collected(self, **overrides):
+        record = {"id": "OBS-ACT-1", "collection_state": "collected",
+                  "evidence_paths": ["evidence/step1.png"],
+                  "observed": {"page": "占位页面"}}
+        record.update(overrides)
+        return record
+
+    def test_record_id_historical_shape_attributable(self):
+        """历史批次以 record_id 命名且不含 id：按身份键可归因，引用记录 ID 不报错。"""
+        record = self.collected()
+        del record["id"]
+        record["record_id"] = "OBS-ACT-1"
+        findings = [self.valid(evidence_refs=["OBS-ACT-1"])]
+        self.assertEqual(self.pg.check_adjudications(
+            findings, collection_records=[record]), [])
+
+    def test_duplicate_identity_cited_is_blocked(self):
+        """两条记录共用同一身份键且被引用：歧义引用无法唯一回链，必须拒收。"""
+        records = [self.collected(evidence_paths=["evidence/a.png"]),
+                   self.collected(evidence_paths=["evidence/b.png"])]
+        findings = [self.valid(evidence_refs=["OBS-ACT-1"])]
+        violations = self.pg.check_adjudications(
+            findings, collection_records=records)
+        ambiguous = [v for v in violations if v["code"] == "evidence_ambiguous_id"]
+        self.assertEqual(len(ambiguous), 1)
+        self.assertNotIn("notice", ambiguous[0], "歧义引用属阻断级，不是提示")
+        self.assertEqual(ambiguous[0]["positions"], [0, 1])
+
+    def test_duplicate_identity_uncited_shared_evidence_passes(self):
+        """重复身份键未被引用、两条记录共用已登记截图：不得误伤合法证据引用。"""
+        records = [self.collected(evidence_paths=["evidence/step1.png"]),
+                   self.collected(evidence_paths=["evidence/step1.png"])]
+        findings = [self.valid()]  # 引用 evidence/step1.png（登记文件，非身份键）
+        self.assertEqual(self.pg.check_adjudications(
+            findings, collection_records=records), [])
+
+    def test_duplicate_id_not_rescued_by_registered_filename(self):
+        """引用命中重复身份键时不得靠同名登记文件回退放行：要求明确引用。"""
+        records = [self.collected(id="report", evidence_paths=[]),
+                   self.collected(id="report", evidence_paths=["report"])]
+        findings = [self.valid(evidence_refs=["report"])]
+        violations = self.pg.check_adjudications(
+            findings, collection_records=records)
+        self.assertTrue(any(v["code"] == "evidence_ambiguous_id" for v in violations),
+                        "同时命中重复 ID 与登记文件名时必须要求明确引用")
+
+    def test_identity_whitespace_normalized_consistently(self):
+        """重复检测与归因索引用同一套归一：带空白的键与裸键视为同一个身份键。"""
+        records = [self.collected(id=" X1 "),
+                   self.collected(id="X1", evidence_paths=["evidence/step1.png"])]
+        findings = [self.valid(evidence_refs=["X1"])]
+        violations = self.pg.check_adjudications(
+            findings, collection_records=records)
+        self.assertTrue(any(v["code"] == "evidence_ambiguous_id" for v in violations))
+
+    def test_unique_record_id_with_space_still_attributable(self):
+        """历史形状键值带首尾空白：归一后仍可归因，不因空白差异误拒。"""
+        record = self.collected()
+        del record["id"]
+        record["record_id"] = " OBS-ACT-1 "
+        findings = [self.valid(evidence_refs=["OBS-ACT-1"])]
+        self.assertEqual(self.pg.check_adjudications(
+            findings, collection_records=[record]), [])
+
+
 class PhaseGateCliTests(PhaseGateTestBase):
     def cli(self, *args):
         return subprocess.run([sys.executable, str(SCRIPT), *args],
