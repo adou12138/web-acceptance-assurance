@@ -1963,7 +1963,7 @@ adjudicate 阶段 complete 只检产物路径，渲染器没有裁决输入—�
 
 ### v1.57.3 · 参考副本同源守卫（补记，2026-12-02）
 
-来源：审核发现 `references/responsive.md` 正文内嵌一份可粘贴进 `browser_evaluate` 直接运行的
+来源：审核发现 `skills/figma-ui-parity/references/responsive.md` 正文内嵌一份可粘贴进 `browser_evaluate` 直接运行的
 响应式检测器副本，与 `scripts/responsive_check.js` 构成两条执行通道（自动管线 / 手动 MCP）。
 两者在 HEAD 时归一空白后逐字一致；一旦只改脚本，脚本单测仍全绿（测的是另一份代码），
 报告上却看不出判据已分叉。
