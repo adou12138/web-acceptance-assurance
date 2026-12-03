@@ -129,6 +129,19 @@ def _esc(value):
     return html.escape(str(value if value is not None else ""))
 
 
+def _join_texts(first, second):
+    """把两段陈述拼成一段：前段已有句末标点就直接接，否则补句号，不产生「。。」。"""
+    first = str(first or "").strip()
+    second = str(second or "").strip()
+    if not first:
+        return second
+    if not second:
+        return first
+    if first[-1] in "。！？；…":
+        return f"{first}{second}"
+    return f"{first}。{second}"
+
+
 def _cn(mapping, value):
     """枚举值翻成人话；未知值原样保留，不猜、不吞。"""
     text = str(value if value is not None else "").strip()
@@ -309,8 +322,14 @@ def render_standalone_html(workspace, final_dir, manifest, title=None, notes=Non
         if item.get("evidence_grade"):
             tags.append(str(item["evidence_grade"]))
         parts.append('<div class="tags">' + "".join(f"<span>{_esc(t)}</span>" for t in tags) + "</div>")
-        if item.get("symptom"):
-            parts.append(f'<p><b>现象：</b>{_esc(item["symptom"])}</p>')
+        symptom = str(item.get("symptom") or "").strip()
+        actual = str(item.get("actual") or "").strip()
+        if symptom and actual:
+            parts.append(f'<p><b>现象与实际：</b>{_esc(_join_texts(symptom, actual))}</p>')
+        elif symptom:
+            parts.append(f'<p><b>现象：</b>{_esc(symptom)}</p>')
+        elif actual:
+            parts.append(f'<p><b>实际：</b>{_esc(actual)}</p>')
         steps = item.get("reproduction_steps")
         if steps:
             steps = steps if isinstance(steps, list) else [steps]
@@ -318,9 +337,8 @@ def render_standalone_html(workspace, final_dir, manifest, title=None, notes=Non
             for step in steps:
                 parts.append(f"<li>{_esc(step)}</li>")
             parts.append("</ol>")
-        for label, key in (("预期", "expected"), ("实际", "actual")):
-            if item.get(key):
-                parts.append(f'<p><b>{label}：</b>{_esc(item[key])}</p>')
+        if item.get("expected"):
+            parts.append(f'<p><b>预期：</b>{_esc(item["expected"])}</p>')
         shots = _shot_list(item)
         if shots:
             for shot in shots:

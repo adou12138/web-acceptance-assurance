@@ -264,6 +264,56 @@ class BundleBuild(unittest.TestCase):
         self.assertEqual(build["html_report"]["state"], "ok",
                          f"传 dataset 即应产完整报告，实际：{build['html_report']}")
 
+class FindingCardNarrative(unittest.TestCase):
+    """缺陷卡片的现象/实际合并：只合渲染层，findings 数据契约不动。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def _build(self, symptom, actual):
+        root = Path(self.tmp.name)
+        minimal_workspace(root)
+        finding = {"id": "F-1", "classification": "product_defect", "status": "open",
+                   "title": "示例"}
+        if symptom is not None:
+            finding["symptom"] = symptom
+        if actual is not None:
+            finding["actual"] = actual
+        (root / "findings.jsonl").write_text(
+            json.dumps(finding, ensure_ascii=False) + "\n", encoding="utf-8")
+        build = db.build(str(root))
+        return Path(build["standalone_html"]["path"]).read_text(encoding="utf-8")
+
+    def test_symptom_and_actual_merge_into_one_paragraph(self):
+        text = self._build("下拉仍为白底，与深色背景反差强烈。",
+                           "下拉白底可观察到，控件仍存在，无失效证据。")
+        self.assertIn("<b>现象与实际：</b>", text)
+        self.assertIn("反差强烈。下拉白底可观察到", text, "前段有句末标点时直接接后段")
+        self.assertNotIn("<b>现象：</b>", text, "合并后不得再出独立现象段")
+        self.assertNotIn("<b>实际：</b>", text)
+
+    def test_terminal_punctuation_joins_without_extra_period(self):
+        text = self._build("保存后样式丢失。", "样式文件未生效。")
+        self.assertIn("保存后样式丢失。样式文件未生效", text)
+        self.assertNotIn("。。", text)
+
+    def test_single_field_keeps_own_label(self):
+        self.assertIn("<b>现象：</b>只有现象", self._build("只有现象", None))
+        self.assertIn("<b>实际：</b>只有实际", self._build(None, "只有实际"))
+
+    def test_expected_stays_separate(self):
+        text = self._build("现象文本", "实际文本")
+        self.assertNotIn("预期", text, "夹具没写 expected 时不得渲染预期段")
+        root = Path(self.tmp.name)
+        finding = json.loads((root / "findings.jsonl").read_text(encoding="utf-8"))
+        finding["expected"] = "应保留交互"
+        (root / "findings.jsonl").write_text(
+            json.dumps(finding, ensure_ascii=False) + "\n", encoding="utf-8")
+        build = db.build(str(root))
+        text2 = Path(build["standalone_html"]["path"]).read_text(encoding="utf-8")
+        self.assertIn("<b>预期：</b>应保留交互", text2, "预期是判断基线，保持独立段")
+
     def test_standalone_gone_is_detected_by_verify(self):
         root, manifest_path = minimal_workspace(self.tmp.name)
         manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
