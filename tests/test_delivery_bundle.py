@@ -199,6 +199,38 @@ class PhaseGateWiring(unittest.TestCase):
         self.assertEqual(pg.REASON_POLICY["delivery_not_provided"]["mode"], "downgrade")
         self.assertEqual(pg.REASON_POLICY["delivery_incomplete"]["mode"], "downgrade")
 
+    def test_revise_adjudicate_can_supply_missing_delivery_with_note(self):
+        """漏交交付清单可补正——complete 只能调一次，没有补正入口承诺就落空。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root, manifest_path = minimal_workspace(tmp)
+            state = pg.init_state(str(Path(tmp) / "state.json"), "T", "SESS-1",
+                                  mode="autonomous")
+            handoff = phase_artifacts(tmp)
+            pg.start(state, "plan", "SESS-1")
+            pg.complete(state, "plan", session="SESS-1")
+            pg.submit(state, "execute", session="SESS-1", artifacts=handoff)
+            pg.start(state, "execute", "SESS-1")
+            pg.complete(state, "execute", session="SESS-1")
+            pg.submit(state, "adjudicate", session="SESS-1")
+            pg.start(state, "adjudicate", "SESS-1")
+            pg.complete(state, "adjudicate", session="SESS-1")
+            self.assertEqual(state["phases"]["adjudicate"]["delivery"]["state"],
+                             "not_provided")
+            with self.assertRaises(ValueError) as ctx:
+                pg.revise(state, "adjudicate", delivery=manifest_path, session="SESS-1")
+            self.assertIn("--note", str(ctx.exception))
+            pg.revise(state, "adjudicate", delivery=manifest_path, session="SESS-1",
+                      note="补交统一交付清单")
+            self.assertEqual(state["phases"]["adjudicate"]["delivery"]["state"], "provided")
+            codes = [x.get("code") for x in pg.check_verdict(state)["limitations"]]
+            self.assertNotIn("delivery_not_provided", codes)
+
+    def test_revise_adjudicate_rejects_execute_fields(self):
+        state = pg.new_state("T", "SESS-1", mode="autonomous")
+        with self.assertRaises(ValueError) as ctx:
+            pg.revise(state, "adjudicate", collection="x.json", session="SESS-1")
+        self.assertIn("execute", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

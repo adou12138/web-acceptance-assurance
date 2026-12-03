@@ -849,7 +849,7 @@ def _attack_check(coverage):
 
 
 def revise(state, phase, attack_coverage=None, exploration=None, collection=None,
-           ui_handoff=None, note=None, session=None, allow_relax=False):
+           ui_handoff=None, note=None, session=None, allow_relax=False, delivery=None):
     """对已完成阶段的机械结论做**补正**（不改阶段状态、不改 completed_at）。
 
     存在目的：execute 在 S2 收尾时冻结 attack_coverage / exploration / collection 快照；
@@ -869,10 +869,39 @@ def revise(state, phase, attack_coverage=None, exploration=None, collection=None
     3. 必须留痕：history 记 revise 事件，其中 transitions 记下每次 ceiling 迁移。
     """
     session = _require_session(state, session)
+    # adjudicate 的 delivery 补正与 execute 三件套同级：漏交无法重跑 complete，
+    # 没有补正入口会让"交付完整性可补正"的承诺落空。两分支字段互不越界。
+    if phase == "adjudicate":
+        if delivery is None:
+            raise ValueError("revise adjudicate 只支持 --delivery（统一交付清单补正）；"
+                             "attack_coverage / exploration / collection / ui_handoff 只对 execute 生效")
+        if any(v is not None for v in (attack_coverage, exploration, collection, ui_handoff)):
+            raise ValueError("revise adjudicate 不接受 execute 阶段的机械结论参数；"
+                             "这些字段 check_verdict 只读 execute，写到裁决阶段是死数据")
+        if not (isinstance(note, str) and note.strip()):
+            raise ValueError("revise adjudicate --delivery 必须带 --note 写明补正依据："
+                             "该入口无需人工放行即可解除交付缺口，留痕供人核对"
+                             "（不防有意伪造，防线是阶段会话边界）")
+        adjudicate_entry = _entry(state, phase)
+        if adjudicate_entry["status"] != "done":
+            raise ValueError(f"阶段 {phase} 尚未完成（status={adjudicate_entry['status']}）："
+                             "revise 只用于补正已完成阶段")
+        verdict = _DELIVERY.verify(delivery)
+        adjudicate_entry["delivery"] = {
+            "state": "provided" if verdict.get("ok") else "incomplete",
+            "path": str(Path(delivery).resolve()),
+            "gaps": verdict.get("gaps") or [],
+            "verdict_ceiling_suggestion": verdict.get("verdict_ceiling_suggestion"),
+            "checked_at": _now(), "revised": True}
+        _record(state, "revise", phase, {"fields": ["delivery"], "note": note,
+                                        "session": session, "auto": True,
+                                        "basis": (note or "").strip(), "transitions": {}})
+        return state
     if phase != "execute":
         raise ValueError("revise 只支持 execute 阶段的机械结论"
-                         "（attack_coverage / exploration / collection）；"
-                         f"当前 phase={phase}：check_verdict 只读 execute，写到其他阶段是死数据")
+                         "（attack_coverage / exploration / collection）与 "
+                         "adjudicate 阶段的 delivery；"
+                         f"当前 phase={phase}：写到无关阶段是死数据")
     entry = _entry(state, phase)
     if entry["status"] != "done":
         raise ValueError(f"阶段 {phase} 尚未完成（status={entry['status']}）："
@@ -2358,7 +2387,8 @@ def main(argv=None):
     p = sub.add_parser("revise", help="补正已完成阶段的机械结论（不改状态、留痕）；--collection 补正必须 --note 写明依据（无人工放行，留痕供人核对，不防有意伪造）")
     p.add_argument("state")
     p.add_argument("--phase", required=True,
-                   help="仅支持 execute：check_verdict 只读该阶段的机械结论")
+                   help="execute（attack_coverage/exploration/collection/ui_handoff）或 "
+                        "adjudicate（仅 --delivery，漏交交付清单的补正入口）")
     p.add_argument("--note")
     p.add_argument("--session", help="本会话标识")
     p.add_argument("--attack-coverage", help="补正用的 attack_coverage.py 结论")
@@ -2372,6 +2402,9 @@ def main(argv=None):
     p.add_argument("--ui-handoff",
                    help="补正用的定性 UI 放弃清单路径或字面量 not_applicable：解除 "
                         "ui_handoff_missing 压档——不传则保持原状")
+    p.add_argument("--delivery",
+                   help="adjudicate 阶段补正用的 delivery-manifest.json：解除 "
+                        "delivery_not_provided/incomplete 压档；需 --note 写明依据")
     p.add_argument("--allow-relax", action="store_true",
                    help="允许把未通过结论升级为「通过」。默认禁止；仅在补齐探针后重跑门禁"
                         "确实得「通过」时使用，note 须写明依据——history 的 transitions 字段留痕")
@@ -2481,7 +2514,8 @@ def main(argv=None):
                    collection=args.collection,
                    ui_handoff=getattr(args, "ui_handoff", None),
                    note=args.note, session=args.session,
-                   allow_relax=args.allow_relax)
+                   allow_relax=args.allow_relax,
+                   delivery=getattr(args, "delivery", None))
         elif args.command == "amend":
             request_amendment(state, args.phase, args.by, args.note, args.session,
                               declaration=_read_json_arg(args.declaration))

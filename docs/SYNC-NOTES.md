@@ -2317,3 +2317,10 @@ v1.57.5 行为；plugin.json 版本号一并回退。单一来源 import 不存�
 阶段结论或缺陷判定；不宣称 HTML 报告总能生成——缺真实台账 CSV/探索门禁时如实跳过，
 Markdown 与 CSV 仍是交付入口；不宣称交付登记防伪造——manifest 可手工改写，防线是
 路径存在性核对与阶段会话边界，不防有意造假。
+
+**补正（同版增量）**：发版自查发现 `revise` 只支持 execute，裁决阶段漏交 delivery
+后无补正入口——与"交付完整性可补正"的承诺冲突。已扩展 `revise adjudicate --delivery`：
+只接受 delivery、拒绝 execute 字段、`--note` 必填（无需人工放行即解除压档，留痕供人核对，
+不防有意伪造），写 `revised=true` 且 history 记 auto 事件。新增 2 项测试（漏交补正须带
+note、execute 字段拒绝）；补正后 `tests/` 1343 项 + bench 42 项全绿。回退该增量只需
+回退 `phase_gate.py` 的 revise 分支与新增两项测试，不影响 v1.58.0 其余能力。
