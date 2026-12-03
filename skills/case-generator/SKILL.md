@@ -97,7 +97,7 @@ python scripts/batch.py aggregate --workdir <工作区> --cases <cases JSON>
 |---|---|
 | 给人看（存档/评审/交付同事） | **19 列 Excel**：`render_xlsx.py --cases <JSON> --out 测试用例_{task_id}.xlsx --verify`（JSON 留在工作区作事实源，不单独交付） |
 | 给程序/下游接着读 | **交付 JSON**：`render_json.py --cases <JSON> --out <路径>`（结构见 `references/output-json.md`） |
-| 由本专家继续执行 | `render_csv.py --cases <JSON> --out <目录> --task-id <...> --verify` 生成五视角 CSV（视角映射复用 `exploration_state.VIEWS`；摘要分列 `view_rows` 与 `unique_cases`，跨视角重复行不作用例数），加可选 HTML + 执行台账（`execution_ledger.py` 直接吃同一份 cases JSON，无需转换） |
+| 由本专家继续执行 | `render_csv.py --cases <JSON> --out <目录> --task-id <...> --verify` 生成合并 CSV（首列「视角」列出归属，跨视角去重复用一行；视角映射复用 `exploration_state.VIEWS`）；`--split` 切回五视角分文件；摘要分列 `view_rows` 与 `unique_cases`，跨视角重复行不作用例数。加可选 HTML + 执行台账（`execution_ledger.py` 直接吃同一份 cases JSON，无需转换） |
 | 明确"两种都要" | 交付 JSON + 19 列 Excel 分别落 `outputs/json/` 与 `outputs/xlsx/`，文件名带时间戳；交付前核对两者 `case_id` 集合与条数一致 |
 | 冒烟/核心集先跑 | `render_csv.py --only P0,P1 --verify`（精选视图；回读校验以筛选后集合为基准，不会因"比全集少"假失败） |
 | 只要评审级测试点 | `render_testpoints.py --cases <JSON> --out test_points.csv --verify`：按「功能点 × 验收标准」折叠出 9 列测试点清单（覆盖层 / 设计方法 / 用例数 / 最高优先级 / 含冒烟 / 缺口随行）。**派生视图，不替代用例生成**，台账会拒收该 CSV |
@@ -125,7 +125,7 @@ python scripts/gate_checks.py --cases <JSON> [--scope <scope JSON>] [--json]
 # 视图渲染
 python scripts/render_xlsx.py --cases <JSON> --out <xlsx> --verify --task-id <...>
 python scripts/render_json.py --cases <JSON> --out <json>
-python scripts/render_csv.py --cases <JSON> --out <目录> --task-id <...> --verify [--only P0,P1]
+python scripts/render_csv.py --cases <JSON> --out <目录> --task-id <...> --verify [--only P0,P1] [--split]
 python scripts/render_testpoints.py --cases <JSON> --out test_points.csv --verify
 
 # 四层覆盖矩阵（COV-LAYERS 的同一份数据源）

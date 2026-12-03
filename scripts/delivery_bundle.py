@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import html
 import json
 import subprocess
 import sys
@@ -29,6 +30,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 MANIFEST_SCHEMA = "delivery-manifest/1"
+STANDALONE_HTML = "最终交付.html"
 
 # 单一来源：交付角色。glob 只用相对 workspace 的路径，命中多个时全部登记。
 # required=True 的角色缺失会让总装 exit 3 并在 manifest 里点名，不静默跳过。
@@ -75,6 +77,113 @@ def discover(workspace):
 def _find_one(root, glob_name):
     hits = sorted(root.glob(glob_name))
     return str(hits[0]) if hits else None
+
+
+def _load_lines(path):
+    """读 JSONL/文本行；缺文件或坏行跳过，不因噪声阻断门面生成。"""
+    if not path or not Path(path).is_file():
+        return []
+    out = []
+    for line in Path(path).read_text(encoding="utf-8-sig").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(item, dict):  # 只收对象行；测试夹具或噪声里的列表/标量跳过
+            out.append(item)
+    return out
+
+
+def _esc(value):
+    return html.escape(str(value if value is not None else ""))
+
+
+def render_standalone_html(workspace, final_dir, manifest, title=None, notes=None):
+    """自包含交付门面：内嵌结论、裁决表、交付清单与缺口披露。
+
+    只读已存在的真实产物（manifest / ledger-summary / findings / 验收报告），不依赖
+    render_report_html 的 dataset，也不构造任何门禁输入。缺数据时留空并标注「未提供」，
+    永远能生成——它是交付索引，不是新的判定结果。
+    """
+    root = Path(workspace)
+    final = Path(final_dir)
+    out = final / STANDALONE_HTML
+    entries = manifest.get("roles") or []
+    summary = {}
+    summary_path = _find_one(root, "ledger-summary.json")
+    if summary_path:
+        try:
+            summary = json.loads(Path(summary_path).read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            summary = {}
+    findings = _load_lines(_find_one(root, "findings.jsonl"))
+
+    parts = ["<!DOCTYPE html>", '<html lang="zh-CN"><head><meta charset="utf-8">',
+             '<meta name="viewport" content="width=device-width,initial-scale=1">',
+             f"<title>{_esc(title or '最终交付')}</title>",
+             "<style>body{font-family:-apple-system,'Segoe UI',sans-serif;max-width:960px;"
+             "margin:32px auto;padding:0 20px;color:#1f2328;line-height:1.6}"
+             "h1{font-size:22px}h2{font-size:17px;margin-top:28px}"
+             "table{border-collapse:collapse;width:100%;font-size:13px}"
+             "th,td{border:1px solid #d0d7de;padding:6px 10px;text-align:left}"
+             "th{background:#f6f8fa}.tag{font-size:12px;padding:2px 8px;border-radius:10px;"
+             "background:#eef2ff;color:#3730a3}.ok{color:#1a7f37}.missing{color:#cf222e}"
+             ".note{color:#57606a;font-size:13px}</style></head><body>"]
+    parts.append(f"<h1>{_esc(title or '最终交付')}</h1>")
+    parts.append(f'<p class="note">生成时间 {_esc(manifest.get("built_at"))}'
+                 f' · 工作区 {_esc(manifest.get("workspace"))}</p>')
+
+    ceiling = summary.get("verdict_ceiling")
+    counts = (summary.get("headline") or {}).get("counts") or {}
+    if ceiling or counts:
+        parts.append("<h2>验收结论</h2>")
+        parts.append('<table><tr><th>项目</th><th>值</th></tr>')
+        if ceiling:
+            parts.append(f"<tr><td>技术结论上限</td><td>{_esc(ceiling)}</td></tr>")
+        for key, value in counts.items():
+            parts.append(f"<tr><td>{_esc(key)}</td><td>{_esc(value)}</td></tr>")
+        parts.append("</table>")
+
+    parts.append("<h2>裁决明细</h2>")
+    if findings:
+        parts.append("<table><tr><th>ID</th><th>分类</th><th>状态</th><th>标题</th></tr>")
+        for item in findings:
+            parts.append(f"<tr><td>{_esc(item.get('id'))}</td>"
+                         f"<td>{_esc(item.get('classification'))}</td>"
+                         f"<td>{_esc(item.get('status'))}</td>"
+                         f"<td>{_esc(item.get('title'))}</td></tr>")
+        parts.append("</table>")
+    else:
+        parts.append('<p class="note">未提供裁决明细。</p>')
+
+    parts.append("<h2>交付清单</h2>")
+    parts.append("<table><tr><th>阶段</th><th>角色</th><th>说明</th><th>状态</th></tr>")
+    for item in entries:
+        state = item.get("status")
+        cls = "ok" if state == "ok" else "missing"
+        parts.append(f"<tr><td>{_esc(item.get('phase'))}</td>"
+                     f"<td>{_esc(item.get('role'))}</td>"
+                     f"<td>{_esc(item.get('label'))}</td>"
+                     f'<td class="{cls}">{_esc(state)}</td></tr>')
+    html_state = (manifest.get("html_report") or {}).get("state")
+    parts.append(f"<tr><td>统一入口</td><td>html_report</td><td>完整探索报告</td>"
+                 f"<td>{_esc(html_state)}</td></tr>")
+    parts.append("</table>")
+
+    notes = list(notes or [])
+    for gap in manifest.get("missing_required") or []:
+        notes.append(f"必需交付角色缺失：{gap}")
+    if notes:
+        parts.append("<h2>备注与缺口</h2><ul>")
+        for note in notes:
+            parts.append(f"<li>{_esc(note)}</li>")
+        parts.append("</ul>")
+    parts.append("</body></html>")
+    out.write_text("\n".join(parts), encoding="utf-8")
+    return {"state": "ok", "path": str(out)}
 
 
 def render_html(workspace, final_dir, title=None, subject=None, notes=None, renderer=None,
@@ -148,15 +257,6 @@ def build(workspace, out_dir=None, title=None, subject=None, notes=None, rendere
                        renderer=renderer, dataset=dataset)
 
     csv_path = final / "交付清单.csv"
-    with csv_path.open("w", encoding="utf-8-sig", newline="") as fh:
-        writer = csv.writer(fh)
-        writer.writerow(CSV_COLUMNS)
-        for item in entries:
-            writer.writerow([item["phase"], item["role"], item["label"], item["format"],
-                             item["path"] or "", item["status"]])
-        writer.writerow(["统一入口", "html_report", "单文件 HTML 验收报告", ".html",
-                         html.get("path") or "", html["state"]])
-
     missing = [item["role"] for item in entries
                if item["required"] and item["status"] != "ok"]
     manifest = {
@@ -169,6 +269,21 @@ def build(workspace, out_dir=None, title=None, subject=None, notes=None, rendere
         "html_report": html,
         "csv_index": str(csv_path),
     }
+    standalone = render_standalone_html(root, final, manifest, title=title, notes=notes)
+    manifest["standalone_html"] = standalone
+
+    # 门面也登记进交付清单，让 CSV 清单与磁盘实况逐行对齐。
+    with csv_path.open("w", encoding="utf-8-sig", newline="") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(CSV_COLUMNS)
+        for item in entries:
+            writer.writerow([item["phase"], item["role"], item["label"], item["format"],
+                             item["path"] or "", item["status"]])
+        writer.writerow(["统一入口", "html_report", "完整探索报告（需真实台账CSV/门禁）", ".html",
+                         html.get("path") or "", html["state"]])
+        writer.writerow(["统一入口", "standalone_html", "自包含交付总览门面", ".html",
+                         standalone["path"], standalone["state"]])
+
     manifest_path = final / "delivery-manifest.json"
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     manifest["manifest_path"] = str(manifest_path)
@@ -226,6 +341,15 @@ def verify(manifest_path):
         # 只披露不压档（与 REASON_POLICY 的 disclose 档同口径）。
         notices.append({"code": "html_degraded", "role": "html_report",
                         "message": f"统一 HTML 入口未生成（如实降级）：{html.get('reason')}"})
+    standalone = payload.get("standalone_html") or {}
+    standalone_path = standalone.get("path")
+    if standalone.get("state") == "ok":
+        if not standalone_path or not Path(standalone_path).is_file():
+            gaps.append({"code": "standalone_gone", "role": "standalone_html",
+                         "message": f"自包含交付门面标记已生成但文件不存在：{standalone_path}"})
+    else:
+        gaps.append({"code": "standalone_missing", "role": "standalone_html",
+                     "message": "缺自包含交付门面（这是唯一永不降级的交付入口）"})
     return {"schema": MANIFEST_SCHEMA, "ok": not gaps,
             "manifest": str(Path(manifest_path).resolve()),
             "workspace": str(root), "gaps": gaps, "notices": notices,
@@ -266,6 +390,7 @@ def main(argv=None):
     result = verify(manifest["manifest_path"])
     print(json.dumps({"manifest": manifest["manifest_path"],
                       "csv_index": manifest["csv_index"],
+                      "standalone_html": manifest.get("standalone_html"),
                       "html_report": manifest["html_report"],
                       "missing_required": manifest["missing_required"],
                       "gaps": result.get("gaps") or []}, ensure_ascii=False, indent=2))

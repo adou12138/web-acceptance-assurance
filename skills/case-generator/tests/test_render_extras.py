@@ -30,7 +30,7 @@ class OnlyFilterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "views"
             result = render_csv.render(self.cases, "t1", out, self.columns,
-                                       verify=True, only=only)
+                                       verify=True, only=only, split=True)
             functional = Path(result["功能"]["path"])
             with functional.open(encoding="utf-8-sig", newline="") as stream:
                 rows = list(csv.DictReader(stream))
@@ -39,8 +39,9 @@ class OnlyFilterTests(unittest.TestCase):
 
     def test_only_smaller_than_full(self):
         with tempfile.TemporaryDirectory() as tmp:
-            full = render_csv.render(self.cases, "t2", Path(tmp) / "a", self.columns)
-            picked = render_csv.render(self.cases, "t2", Path(tmp) / "b", self.columns, only={"P0"})
+            full = render_csv.render(self.cases, "t2", Path(tmp) / "a", self.columns, split=True)
+            picked = render_csv.render(self.cases, "t2", Path(tmp) / "b", self.columns,
+                                       only={"P0"}, split=True)
             self.assertLessEqual(picked["功能"]["count"], full["功能"]["count"])
 
     def test_totals_respect_only(self):

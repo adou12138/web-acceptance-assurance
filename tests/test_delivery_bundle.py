@@ -152,6 +152,43 @@ class BundleBuild(unittest.TestCase):
                          f"真实 dataset 应生成 HTML，实际：{build['html_report']}")
         self.assertTrue(Path(build["html_report"]["path"]).is_file())
 
+    def test_standalone_html_always_generated_without_dataset(self):
+        """缺 dataset 时完整报告跳过，但自包含门面必须照常生成。"""
+        root, manifest_path = minimal_workspace(self.tmp.name)
+        manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+        self.assertEqual(manifest["html_report"]["state"], "skipped")
+        self.assertEqual(manifest["standalone_html"]["state"], "ok")
+        path = Path(manifest["standalone_html"]["path"])
+        self.assertTrue(path.is_file())
+        text = path.read_text(encoding="utf-8")
+        self.assertIn("裁决明细", text)
+        self.assertIn("F-1", text)
+        self.assertTrue(db.verify(manifest_path)["ok"])
+
+    def test_standalone_html_embeds_counts_and_escapes(self):
+        """门面内嵌统计与裁决，且对注入内容做 HTML 转义。"""
+        root = Path(self.tmp.name)
+        _, manifest_path = minimal_workspace(root)
+        write_json(root / "ledger-summary.json",
+                   {"verdict_ceiling": "待核实", "headline": {"counts": {"PASS": 2}}})
+        (root / "findings.jsonl").write_text(
+            json.dumps({"id": "F-1", "classification": "not_a_defect", "status": "closed",
+                        "title": "<script>x</script>"}, ensure_ascii=False) + "\n", encoding="utf-8")
+        build = db.build(str(root))
+        text = Path(build["standalone_html"]["path"]).read_text(encoding="utf-8")
+        self.assertIn("待核实", text)
+        self.assertIn("PASS", text)
+        self.assertNotIn("<script>x</script>", text, "门面必须 HTML 转义，不执行注入")
+        self.assertIn("&lt;script&gt;", text)
+
+    def test_standalone_gone_is_detected_by_verify(self):
+        root, manifest_path = minimal_workspace(self.tmp.name)
+        manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+        Path(manifest["standalone_html"]["path"]).unlink()
+        result = db.verify(manifest_path)
+        self.assertFalse(result["ok"])
+        self.assertIn("standalone_gone", [g["code"] for g in result["gaps"]])
+
 
 class PhaseGateWiring(unittest.TestCase):
     def test_complete_records_delivery_and_check_verdict_downgrades(self):
