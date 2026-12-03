@@ -1524,5 +1524,62 @@ class ResultFieldScopeTests(PhaseGateTestBase):
                 self.assertIn("只对 execute 阶段生效", str(ctx.exception))
 
 
+class HandoffMdRendering(PhaseGateTestBase):
+    """交接包 md 渲染：相对路径、压缩步骤、上游指针（v1.61.0）。"""
+
+    def _plan_checkpoint(self, artifacts=None):
+        self.pg.start(self.state, "plan", "SESS-1")
+        self.pg.complete(self.state, "plan", session="SESS-1")
+        self.pg.submit(self.state, "execute", session="SESS-1", artifacts=self.artifacts,
+                       model_class=self.pg.ROUTING["execute"]["model_class"],
+                       model_name=self.pg.ROUTING["execute"]["model_hint"])
+        self.pg.checkpoint(self.state, "plan", self.handoff_dir, session="SESS-1",
+                           artifacts=artifacts)
+        return (self.handoff_dir / "handoff-plan.md").read_text(encoding="utf-8")
+
+    def test_artifacts_shown_relative_to_workspace(self):
+        inner = self.folder / "results" / "ledger.json"
+        inner.parent.mkdir()
+        inner.write_text("{}", encoding="utf-8")
+        text = self._plan_checkpoint(artifacts=[str(inner)])
+        self.assertIn("results", text, "工作区内产物应以相对路径呈现")
+        self.assertNotIn(str(self.folder / "results"), text, "不得再泄露绝对路径")
+        self.assertIn("全量机器清单", text, "登记视图应指到 final/交付清单.csv")
+
+    def test_artifacts_outside_workspace_kept_absolute(self):
+        outer_dir = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: outer_dir.joinpath("shared.json").unlink(missing_ok=True))
+        outer = outer_dir / "shared.json"
+        outer.write_text("{}", encoding="utf-8")
+        text = self._plan_checkpoint(artifacts=[str(outer)])
+        self.assertIn(str(outer), text, "工作区外路径保留原样，不做有损缩写")
+
+    def test_operation_steps_compressed_but_confirm_intact(self):
+        text = self._plan_checkpoint()
+        self.assertIn("1. 结束当前会话", text)
+        self.assertIn("2. 在新会话里", text)
+        self.assertNotIn("4. 新会话据此执行", text, "四步应压成两步")
+        self.assertIn("```text", text)
+        self.assertIn("确认码", text)
+
+    def test_workspace_recorded_in_handoff_json(self):
+        self._plan_checkpoint()
+        data = json.loads((self.handoff_dir / "handoff-plan.json").read_text(encoding="utf-8"))
+        self.assertEqual(data.get("workspace"), str(self.folder),
+                         "交接包应记录工作区根作为相对化基准")
+
+    def test_no_next_phase_renders_readable_text(self):
+        """末阶段交接不得渲染 Python 字面量 None。"""
+        text = self.pg._render_handoff_md({
+            "task": "T", "from_phase": "adjudicate", "from_session": "S",
+            "next_phase": None, "next_phase_label": None, "next_routing": None,
+            "token": "ABCD1234", "confirm_text": None, "created_at": "t",
+            "artifacts": [], "extra_artifacts": [], "pending_inputs": [],
+            "note": None, "runtime_diagnostics": None, "workspace": str(self.folder),
+        })
+        self.assertNotIn("None", text, "None 是 Python 字面量，不是给人看的")
+        self.assertIn("本任务三阶段已结束", text)
+
+
 if __name__ == "__main__":
     unittest.main()

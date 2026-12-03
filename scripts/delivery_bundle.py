@@ -177,6 +177,15 @@ def _image_uri(path, root, budget):
     return f"data:{mime};base64,{base64.b64encode(blob).decode('ascii')}", None
 
 
+def _passed_cases(summary):
+    """从 ledger-summary.outcomes 筛出实测通过的用例编号（无 outcomes 返回 None）。"""
+    outcomes = summary.get("outcomes")
+    if not isinstance(outcomes, dict):
+        return None
+    return sorted(cid for cid, info in outcomes.items()
+                  if isinstance(info, dict) and info.get("status") == "PASS")
+
+
 def _shot_list(finding):
     """截图字段兼容 screenshots（推荐，列表/字符串）与 screenshot（单张）。"""
     raw = finding.get("screenshots")
@@ -274,6 +283,17 @@ def render_standalone_html(workspace, final_dir, manifest, title=None, notes=Non
             for check in checks:
                 parts.append(f"<li>{_esc(check.get('label'))}：{_esc(check.get('detail'))}</li>")
         parts.append("</ul>")
+
+    # 二点五、已验证通过的用例：结论原因全是负面表述，这里补上「验成了什么」，
+    # 否则只看门面的读者会误判这轮什么都没做成。折叠呈现，不打断主视线。
+    passed = _passed_cases(summary)
+    if passed is not None:
+        parts.append("<h2>已验证通过的用例</h2>")
+        if passed:
+            parts.append(f"<details><summary>实测通过 {len(passed)} 条（展开查看编号）</summary>"
+                         f"<p>{_esc('、'.join(passed))}</p></details>")
+        else:
+            parts.append('<p class="note">本轮无实测通过的用例（全部阻塞或未执行）。</p>')
 
     # 三、缺陷与线索：产品缺陷必须带截图；缺失只提示，不压档。
     parts.append("<h2>缺陷与线索</h2>")
@@ -441,7 +461,8 @@ def build(workspace, out_dir=None, title=None, subject=None, notes=None, rendere
     final.mkdir(parents=True, exist_ok=True)
 
     entries = discover(root)
-    if explore_report:
+    # 传了 dataset 就是明确要完整报告：不能因为没有 --explore-report 把参数静默丢掉。
+    if explore_report or dataset:
         html = render_html(root, final, title=title, subject=subject, notes=notes,
                            renderer=renderer, dataset=dataset)
     else:

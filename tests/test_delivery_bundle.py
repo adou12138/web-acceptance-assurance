@@ -220,6 +220,50 @@ class BundleBuild(unittest.TestCase):
         self.assertNotIn("<script>x</script>", text, "门面必须 HTML 转义，不执行注入")
         self.assertIn("&lt;script&gt;", text)
 
+    def test_standalone_html_lists_passed_cases_from_outcomes(self):
+        """通过用例编号来自 outcomes（真实产物形状），折叠呈现；outcomes 缺失则整段不出现。"""
+        root = Path(self.tmp.name)
+        minimal_workspace(root)
+        write_json(root / "ledger-summary.json",
+                   {"counts": {"PASS": 2},
+                    "outcomes": {"TC-B-001": {"status": "PASS"}, "TC-A-002": {"status": "PASS"},
+                                 "TC-B-003": {"status": "BLOCKED"}}})
+        build = db.build(str(root))
+        text = Path(build["standalone_html"]["path"]).read_text(encoding="utf-8")
+        self.assertIn("已验证通过的用例", text)
+        self.assertIn("实测通过 2 条", text)
+        self.assertIn("TC-A-002、TC-B-001", text, "通过编号应排序后展示")
+        self.assertNotIn("TC-B-003", text, "非通过用例不得混入通过清单")
+
+        root2 = Path(self.tmp.name) / "no-outcomes"
+        minimal_workspace(root2)
+        text2 = (root2 / "final" / "最终交付.html").read_text(encoding="utf-8")
+        self.assertNotIn("已验证通过的用例", text2, "无 outcomes 数据时不渲染空段")
+
+        root3 = Path(self.tmp.name) / "zero-pass"
+        minimal_workspace(root3)
+        write_json(root3 / "ledger-summary.json", {"counts": {"PASS": 0},
+                                                   "outcomes": {"TC-1": {"status": "FAIL"}}})
+        build3 = db.build(str(root3))
+        text3 = Path(build3["standalone_html"]["path"]).read_text(encoding="utf-8")
+        self.assertIn("本轮无实测通过的用例", text3)
+
+    def test_dataset_alone_implies_explore_report(self):
+        """只传 dataset 不传 explore_report 时不得静默丢掉 dataset（参数要有落点）。"""
+        root = Path(self.tmp.name)
+        minimal_workspace(root)
+        cols = ["view", "id", "action", "risk", "status"]
+        ledger = root / "执行结果台账.csv"
+        with ledger.open("w", encoding="utf-8-sig", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=cols)
+            w.writeheader()
+            w.writerow({"view": "功能", "id": "TC-1", "action": "登录", "risk": "high",
+                        "status": "PASS"})
+        gate = write_json(root / "exploration-gate.json", {"gate": {"missing_views": []}})
+        build = db.build(str(root), dataset=[f"功能::{ledger}::{gate}"])
+        self.assertEqual(build["html_report"]["state"], "ok",
+                         f"传 dataset 即应产完整报告，实际：{build['html_report']}")
+
     def test_standalone_gone_is_detected_by_verify(self):
         root, manifest_path = minimal_workspace(self.tmp.name)
         manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))

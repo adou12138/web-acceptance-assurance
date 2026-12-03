@@ -1334,6 +1334,8 @@ def checkpoint(state, phase, handoff_dir, note=None, artifacts=None, session=Non
     handoff = {
         "schema": "phase-handoff/1",
         "task": state.get("task"),
+        # 相对路径化基准：handoff 目录的父级即任务工作区根（只增字段，旧 JSON 兼容）。
+        "workspace": str(Path(handoff_dir).resolve().parent),
         "from_phase": phase,
         "from_session": session,
         "next_phase": nxt,
@@ -1379,7 +1381,8 @@ def _render_handoff_md(handoff):
         "",
         f"- 已结束阶段：`{handoff['from_phase']}`（{PHASE_LABELS[handoff['from_phase']]}）",
         f"- 交接会话：`{handoff['from_session']}`",
-        f"- 下一阶段：`{handoff['next_phase']}`（{handoff['next_phase_label'] or '无'}）",
+        (f"- 下一阶段：`{handoff['next_phase']}`（{handoff['next_phase_label'] or '无'}）"
+         if handoff["next_phase"] else "- 下一阶段：无（本任务三阶段已结束）"),
         f"- 生成时间：{handoff['created_at']}",
         "",
     ]
@@ -1391,7 +1394,22 @@ def _render_handoff_md(handoff):
         ]
     lines += ["## 本阶段产物", ""]
     items = (handoff.get("artifacts") or []) + (handoff.get("extra_artifacts") or [])
-    lines += [f"- `{item}`" for item in items] or ["- （未登记产物路径）"]
+    base = handoff.get("workspace")
+    shown = []
+    for item in items:
+        text = str(item)
+        if base:
+            try:  # 工作区内路径改相对显示；工作区外路径（外部共享目录等）保留原样
+                text = str(Path(item).resolve().relative_to(Path(base).resolve()))
+            except ValueError:
+                pass
+        shown.append(f"- `{text}`")
+    if shown:
+        lines += shown
+        lines += ["", "- 以上为登记视图（含上游登记件）；全量机器清单以 "
+                     "`final/交付清单.csv` 为准（若已总装）。"]
+    else:
+        lines.append("- （未登记产物路径）")
     pending_inputs = handoff.get("pending_inputs") or []
     if pending_inputs:
         lines += ["", "## 下一阶段需提交的前置清单", "",
@@ -1410,21 +1428,24 @@ def _render_handoff_md(handoff):
         lines.append("- 以上为只读呈现，不是待补前置；不自动 resume、不自动放行")
     if handoff.get("note"):
         lines += ["", "## 交接说明", "", handoff["note"]]
+    if handoff.get("next_routing"):
+        lines += [
+            "",
+            "## 操作步骤（必须由用户完成）",
+            "",
+            f"1. 结束当前会话，新开一个会话并把执行模型切换为 {handoff['next_routing']['model_hint']}"
+            "（同会话内换模型不视为跨阶段交接）；",
+            "2. 在新会话里把下面这段确认文本原样发出；新会话据此执行 resume 后，才允许 start 下一阶段：",
+            "",
+            "```text",
+            handoff["confirm_text"] or "（无下一阶段，本任务三阶段已结束）",
+            "```",
+            "",
+        ]
+    else:
+        lines += ["", "## 操作步骤（必须由用户完成）", "",
+                  "本任务三阶段已结束，无需交接。", ""]
     lines += [
-        "",
-        "## 操作步骤（必须由用户完成）",
-        "",
-        "1. **结束当前会话**；",
-        f"2. 新开一个会话，把执行模型切换为 {handoff['next_routing']['model_hint'] if handoff['next_routing'] else '任意'}"
-        "（同会话内换模型不视为跨阶段交接）；",
-        "3. 在新会话里把下面这段确认文本原样发出：",
-        "",
-        "```text",
-        handoff["confirm_text"] or "（无下一阶段，本任务三阶段已结束）",
-        "```",
-        "",
-        "4. 新会话据此执行 resume 后，才允许 start 下一阶段。",
-        "",
         "## 确认码",
         "",
         f"`{handoff['token']}`",
