@@ -221,11 +221,52 @@ class SemanticSelfcheck(unittest.TestCase):
                     {"field": "task", "value": "again"}],
             [{"index": 1, "field": "task", "args": {"task": "again"}}], [])
         self.assertTrue(any(i["check"] == "sample_count_preserved" for i in issues))
-        # 次数/时长必须为有限正数。
-        issues = probe_kit._selfcheck_executability(
-            probe, [{"field": "poll_seconds", "value": 0}],
-            [{"index": 0, "field": "poll_seconds", "args": {"poll_seconds": 0}}], [])
-        self.assertTrue(any(i["check"] == "finite_number" for i in issues))
+        # 非数值/非有限值无法交给片段执行：必须点名。
+        for bad in ("10", float("inf"), float("nan"), True):
+            issues = probe_kit._selfcheck_executability(
+                probe, [{"field": "poll_seconds", "value": bad}],
+                [{"index": 0, "field": "poll_seconds", "args": {"poll_seconds": bad}}], [])
+            self.assertTrue(any(i["check"] == "finite_number" for i in issues),
+                            f"{bad!r} 应被判为非有限数值")
+
+    def test_zero_or_negative_numbers_not_flagged_as_generation_defect(self):
+        """0 与负数是合法边界攻击材料：可执行性只查能否交给片段执行，不查值是否合法。"""
+        probe = registry.by_id("P-28")
+        for value in (0, -1, -100):
+            with self.subTest(value=value):
+                issues = probe_kit._selfcheck_executability(
+                    probe, [{"field": "times", "value": value}],
+                    [{"index": 0, "field": "times", "args": {"times": value}}], [])
+                self.assertFalse(any(i["check"] == "finite_number" for i in issues),
+                                 f"{value} 是业务非法/负向输入，不得被自检过滤")
+
+    def test_intent_over_limit_with_numeric_only_materials_does_not_crash(self):
+        """声明上界但材料全是数值（无字符串）：报未构造，不得让自检自身崩溃。"""
+        probe = {"mode": "write", "description": "备注长度上界 100 字符",
+                 "category": "boundary", "inputs": []}
+        issues, mode = probe_kit._selfcheck_intent(probe, [{"field": "n", "value": 5}])
+        self.assertEqual(mode, "material_verified")
+        self.assertTrue(any(i["check"] == "over_limit_materialized" for i in issues))
+
+    def test_intent_over_limit_empty_materials_does_not_crash(self):
+        probe = {"mode": "write", "description": "上界 10 字符",
+                 "category": "boundary", "inputs": []}
+        issues, _ = probe_kit._selfcheck_intent(probe, [])
+        self.assertEqual(issues, [], "无材料时由 material_present 检查兜底，意图检查不崩")
+
+    def test_selfcheck_internal_error_returns_exit_3_not_crash(self):
+        """自检内部异常也必须留痕退回（exit 3），不得让 gen 崩溃丢产物。"""
+        bad = dict(registry.by_id("P-24"))
+        buf = StringIO()
+        with mock.patch.object(registry, "PROBES", [bad]), \
+                mock.patch.object(probe_kit, "semantic_selfcheck",
+                                  side_effect=RuntimeError("boom")):
+            with redirect_stdout(buf):
+                code = probe_kit.main(["gen", "--probe", "P-24", "--json"])
+        self.assertEqual(code, 3)
+        data = json.loads(buf.getvalue())
+        self.assertFalse(data["selfcheck"]["ok"])
+        self.assertEqual(data["selfcheck"]["issues"][0]["kind"], "selfcheck_error")
 
     def test_intent_flags_unrealized_attack(self):
         """声明上界攻击但只生成普通值：意图未实现必须被点名。"""

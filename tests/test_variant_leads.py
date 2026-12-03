@@ -127,6 +127,18 @@ class Generation(unittest.TestCase):
         leads, _ = vl.generate(events, max_leads=1)
         self.assertEqual(leads[0]["source_attempt_id"], "F1")
 
+    def test_fail_without_inputs_disclosed_not_silent(self):
+        """FAIL 源缺 actual_inputs 无法派生变体：必须显式披露，不假装没有探索空间。"""
+        events = [begin("A1", "TC-1", "失败但没记输入"),
+                  finish("A1", "TC-1", "FAIL", 2)]
+        leads, summary = vl.generate(events)
+        self.assertEqual(leads, [])
+        self.assertEqual(summary["fail_without_inputs"], 1)
+
+    def test_fail_with_inputs_not_counted_in_missing(self):
+        _, summary = vl.generate(self.EVENTS)
+        self.assertEqual(summary["fail_without_inputs"], 0)
+
     def test_pass_source_leads_disclosed_separately(self):
         """PASS 源候选单独计数：假设已 held 的面，裁决可据此停止入队其递进变体。"""
         events = [

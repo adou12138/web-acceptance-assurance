@@ -129,7 +129,8 @@ class ShrinkPlan(unittest.TestCase):
                                       self.CONDITIONS)
         self.assertIsNone(reason)
         self.assertEqual(plan["base_reproduction_confirmed"],
-                         {"status": "reproduced", "ref": "EVT-9"})
+                         {"status": "reproduced", "ref": "EVT-9",
+                          "ref_found_in_events": False})
         self.assertEqual(plan["original_samples"], ["EVT-1", "EVT-2"])
         # 单变量：C1/C2 各一个移除候选；C3（precondition）与 C4（required）保留
         self.assertEqual([c["remove"] for c in plan["removal_candidates"]],
@@ -158,6 +159,24 @@ class ShrinkPlan(unittest.TestCase):
         with self.assertRaises(ValueError):
             rw.shrink_plan(self.EVENTS, "FIND-1", "reproduced", "EVT-9",
                            [{"kind": "step"}])
+
+    def test_repro_ref_auditability_flagged(self):
+        """--repro-ref 人工传入：台账里找不到时照常出计划但显式标未核验。"""
+        plan, _ = rw.shrink_plan(self.EVENTS, "FIND-1", "reproduced", "EVT-1",
+                                 self.CONDITIONS)
+        self.assertTrue(plan["base_reproduction_confirmed"]["ref_found_in_events"])
+        plan, _ = rw.shrink_plan(self.EVENTS, "FIND-1", "reproduced", "EVT-999",
+                                 self.CONDITIONS)
+        self.assertFalse(plan["base_reproduction_confirmed"]["ref_found_in_events"])
+
+    def test_no_removable_conditions_disclosed(self):
+        """条件全是必要前置：照常出计划但显式标无缩减候选，不让人误以为有候选。"""
+        plan, _ = rw.shrink_plan(self.EVENTS, "FIND-1", "reproduced", "EVT-1",
+                                 [{"id": "C3", "kind": "precondition", "desc": "登录态"},
+                                  {"id": "C4", "kind": "step", "desc": "并发", "required": True}])
+        self.assertEqual(plan["removal_candidates"], [])
+        self.assertTrue(plan["removal_candidates_empty"])
+        self.assertEqual(plan["required_preconditions_kept"], ["C3", "C4"])
 
     def test_plan_carries_no_judgement_fields(self):
         plan, _ = rw.shrink_plan(self.EVENTS, "FIND-1", "reproduced", "EVT-9",

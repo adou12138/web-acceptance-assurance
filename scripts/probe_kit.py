@@ -162,7 +162,9 @@ def _selfcheck_executability(probe, inputs, groups, skipped):
         if missing:
             issues.append({"kind": "executability", "check": "file_description_complete",
                            "detail": f"file 条目缺 {missing}（field={i.get('field')}）"})
-    # 次数/时长为有限值：inf/nan/负数/零会让片段空转或永不超时。
+    # 次数/时长只查「能否交给片段执行」：非数值、nan/inf 无法作为有限参数使用，
+    # 会让片段空转或永不超时。0 与负数是合法输入（下界/边界攻击材料），**不拦**——
+    # 拦它们等于把业务非法输入当生成缺陷过滤，违背「可执行性不查值是否合法」。
     for group in groups:
         def _walk(node):
             for key, value in node.items():
@@ -171,13 +173,10 @@ def _selfcheck_executability(probe, inputs, groups, skipped):
                 elif key in FINITE_NUMBER_FIELDS:
                     if not isinstance(value, (int, float)) or isinstance(value, bool):
                         issues.append({"kind": "executability", "check": "finite_number",
-                                       "detail": f"{group['field']}.{key}={value!r} 不是有限数值"})
+                                       "detail": f"{group['field']}.{key}={value!r} 不是数值类型"})
                     elif value != value or value in (float("inf"), float("-inf")):
                         issues.append({"kind": "executability", "check": "finite_number",
                                        "detail": f"{group['field']}.{key}={value!r} 非有限值"})
-                    elif value <= 0:
-                        issues.append({"kind": "executability", "check": "finite_number",
-                                       "detail": f"{group['field']}.{key}={value!r} 必须为正数"})
         _walk(group["args"])
     return issues
 
@@ -199,7 +198,8 @@ def _selfcheck_intent(probe, inputs):
         if "file" in item:
             file_material = True
             continue
-        values_by_field.setdefault(item.get("field"), []).append(item.get("value"))
+        field = str(item.get("field") or "").strip()
+        values_by_field.setdefault(field, []).append(item.get("value"))
     issues = []
 
     def _strings():
@@ -231,7 +231,9 @@ def _selfcheck_intent(probe, inputs):
             limits = [int(n) for n in re.findall(r"(\d+)\s*(?:字符|字)", desc)]
             realized = (len(strings) >= 2 and max(len(s) for s in strings)
                         > min(len(s) for s in strings))
-            if not realized and limits:
+            # strings 为空时不得调 max()：写探针的材料可能全是数值/文件（无字符串），
+            # 此时"上界未构造"照常报出，但不能让自检自己崩溃。
+            if not realized and strings and limits:
                 realized = max(len(s) for s in strings) >= max(limits)
             if not realized:
                 issues.append({"kind": "intent", "check": "over_limit_materialized",
@@ -302,8 +304,14 @@ def cmd_gen(args):
         payload["execute_args_groups"] = arg_groups
         payload["execute_args_collapsed_fields"] = collapsed
     # 生成链路语义自检：可执行性 + 攻击意图已实现。失败留痕、披露并以 3 退回，
-    # 不静默跳过；自检不参与门禁与停机判定。
-    selfcheck = semantic_selfcheck(probe, inputs, arg_groups, skipped_fields)
+    # 不静默跳过；自检不参与门禁与停机判定。自检自身异常同样留痕退回（exit 3），
+    # 绝不让 gen 因自检内部错误崩溃——崩溃会让产物与问题清单一起丢失。
+    try:
+        selfcheck = semantic_selfcheck(probe, inputs, arg_groups, skipped_fields)
+    except Exception as exc:  # noqa: BLE001 —— 兜底只为留痕退回，不吞掉退出口径
+        selfcheck = {"ok": False, "intent_mode": "unknown",
+                     "issues": [{"kind": "selfcheck_error", "check": "internal",
+                                 "detail": f"{type(exc).__name__}: {exc}"}]}
     payload["selfcheck"] = selfcheck
     if probe["snippet"]:
         payload["snippet_source"] = str(registry.SNIPPET_DIR / probe["snippet"])

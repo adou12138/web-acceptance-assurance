@@ -116,6 +116,11 @@ def generate(events, plan_surfaces=None, plan_adv_ids=None, max_leads=DEFAULT_MA
     sources = [r for r in records.values()
                if r["status"] in _DELTA.EXECUTED_STATUSES and r["attempt_id"] in raw]
     sources.sort(key=lambda r: (0 if r["status"] == "FAIL" else 1, r["seq"] or 0))
+    # 无 actual_inputs 的 FAIL 无法派生变体，必须显式披露——静默跳过等于假装
+    # 这个失败面没有探索空间。
+    fail_without_inputs = sum(
+        1 for r in records.values()
+        if r["status"] == "FAIL" and r["attempt_id"] not in raw)
 
     leads, generated_digests = [], set()
     per_signature_count = {}
@@ -201,6 +206,8 @@ def generate(events, plan_surfaces=None, plan_adv_ids=None, max_leads=DEFAULT_MA
         "per_signature_capped": per_signature_capped,
         "skipped_duplicates": skipped_duplicates,
         "skipped_fields": skipped_fields,
+        # FAIL 源缺 actual_inputs：无法派生变体，显式披露而非静默。
+        "fail_without_inputs": fail_without_inputs,
         "pass_source_leads": pass_source_leads,
         "unregistered_surface": unregistered_surface,
         "unknown_adv": unknown_adv,

@@ -135,6 +135,12 @@ def shrink_plan(events, finding_id, repro_status, repro_ref,
                       and e.get("event_id")})
     if not samples:
         raise ValueError(f"{finding_id} 在事件台账中无样本，无从缩减")
+    # 复现引用可审计：--repro-ref 由人工传入，若台账里既无同名 event_id 也无同名
+    # attempt_id，照常出计划但显式标记「未在台账中找到」——不假装已核验，
+    # 是否采信由裁决裁定（复跑证据可能尚未归档到本次输入)。
+    known_ids = {str(e.get("event_id") or "") for e in events if isinstance(e, dict)}
+    known_ids |= {str(e.get("attempt_id") or "") for e in events if isinstance(e, dict)}
+    repro_ref_found = bool(repro_ref) and str(repro_ref) in known_ids
     removable = [c for c in conditions
                  if not c.get("required") and c.get("kind") != "precondition"]
     removals = []
@@ -149,9 +155,11 @@ def shrink_plan(events, finding_id, repro_status, repro_ref,
         "id": f"SHRINK-{finding_id}",
         "kind": SHRINK_KIND,
         "finding_id": finding_id,
-        "base_reproduction_confirmed": {"status": repro_status, "ref": repro_ref},
+        "base_reproduction_confirmed": {"status": repro_status, "ref": repro_ref,
+                                         "ref_found_in_events": repro_ref_found},
         "original_samples": samples,
         "removal_candidates": removals,
+        "removal_candidates_empty": not removals,
         "removal_truncated": len(removable) > len(removals),
         "required_preconditions_kept": [str(c["id"]) for c in conditions
                                         if c.get("required") or c.get("kind") == "precondition"],
