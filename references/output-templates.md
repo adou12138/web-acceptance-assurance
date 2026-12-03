@@ -95,7 +95,7 @@
 | 残余风险声明 | `residual-declaration.json` | `items:[{id,status}]`，status∈unbroken/broken/not_verified | `attack_coverage.py --residual-declaration` |
 | 探索清单 | `exploration.json` | `schema_version` / `context` / `items[]` / `attribute_rulings` | `exploration_state.py`、`phase_gate.py complete --exploration` |
 | 探索门禁结论 | 探索清单输出的整份报告（含顶层 `gate`） | `gate.verdict_ceiling` / `missing_views` / `thin_views` / `view_cells` | `phase_gate.py complete --exploration`、`render_report_html.py --dataset` |
-| 裁决条目 | `findings.jsonl` | `classification` / `evidence_grade` / `page_observed` / `observed_*` | `phase_gate.py check-adjudication` |
+| 裁决条目 | `findings.jsonl` | `classification` / `evidence_grade` / `page_observed` / `observed_*` / `screenshots[]`（产品缺陷应附，路径相对工作区，如 `evidence/shots/F-001-1.png`；确实无法截图的在 symptom 写明原因） | `phase_gate.py check-adjudication`、`delivery_bundle.py`（内嵌到交付门面） |
 | 候选复核记录 | `reviews.jsonl` | `finding_id` / `verdict`（accepted/rejected/unresolved），须配 `--events` | `finding_summary.py --reviews` |
 | 运行时能力探测 | `runtime-capabilities.json` | 五通道三态 + `reason`/`recovery`（`runtime-capabilities/1`） | `exploration_runner.py` 队列过滤；探索清单 `blocked_reason` 依据；报告「能力边界」段；交接包 `runtime_diagnostics` |
 | 运行时 manifest | `runtime-manifest.json` | 已存在资源声明 + `read_only_budget`（`runtime-manifest/1`）；环境声明不是放行凭据，不写进 `approval` | `runtime_probe.py`、`exploration_runner.py` |

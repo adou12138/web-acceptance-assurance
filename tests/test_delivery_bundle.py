@@ -9,6 +9,7 @@
 
 所有测试驱动真实脚本入口（CLI / phase_gate 函数），断言对外可见产物。
 """
+import base64
 import csv
 import json
 import subprocess
@@ -51,7 +52,13 @@ def minimal_workspace(folder, *, with_findings=True):
     write_json(root / "adversarial-plan.json", {"surf": []})
     (root / "ledger-r1" / "events.jsonl").write_text('{"kind":"FINISH","case_id":"TC-1"}\n',
                                                      encoding="utf-8")
-    write_json(root / "ledger-summary.json", {"headline": {"counts": {"PASS": 1}}})
+    # 与真实 ledger-summary.json 同形状：counts 在顶层，headline 只放派生视图。
+    # 夹具若写成 headline.counts，门面读错层级也照样绿——这正是要防的假通过。
+    write_json(root / "ledger-summary.json",
+               {"verdict_ceiling": "待核实",
+                "counts": {"PASS": 1, "BLOCKED": 0, "FAIL": 0, "NOT_RUN": 0, "SKIPPED": 0},
+                "headline": {"verdict_ceiling": "待核实",
+                             "completion_scope": {"text": "计划 1 项，已执行 1 项"}}})
     (root / "attack-coverage.csv").write_text("surf_id,status\nSURF-1,covered\n", encoding="utf-8")
     if with_findings:
         (root / "findings.jsonl").write_text('{"id":"F-1","classification":"environment"}\n',
@@ -121,13 +128,34 @@ class BundleBuild(unittest.TestCase):
         self.assertIn("required_missing", [g["code"] for g in result["gaps"]])
 
     def test_html_skipped_when_no_real_dataset(self):
-        root, manifest_path = minimal_workspace(self.tmp.name)
-        manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
-        self.assertEqual(manifest["html_report"]["state"], "skipped")
-        self.assertIn("台账 CSV", manifest["html_report"]["reason"])
-        result = db.verify(manifest_path)
+        """显式要完整报告但缺真实输入时如实跳过，不伪造 dataset。"""
+        root = Path(self.tmp.name)
+        minimal_workspace(root)
+        build = db.build(str(root), explore_report=True)
+        self.assertEqual(build["html_report"]["state"], "skipped")
+        self.assertIn("台账 CSV", build["html_report"]["reason"])
+        result = db.verify(build["manifest_path"])
         self.assertTrue(result["ok"], "HTML 如实降级不应压交付完整性")
         self.assertIn("html_degraded", [n["code"] for n in result.get("notices", [])])
+
+    def test_explore_report_not_generated_by_default(self):
+        """默认只产一个交付入口：不给 --explore-report 就不生成完整报告，也不记降级。"""
+        root = Path(self.tmp.name)
+        _, manifest_path = minimal_workspace(root)
+        manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+        self.assertEqual(manifest["html_report"]["state"], "not_requested")
+        self.assertFalse((root / "final" / "验收报告.html").exists())
+        result = db.verify(manifest_path)
+        self.assertTrue(result["ok"])
+        self.assertNotIn("html_degraded", [n["code"] for n in result.get("notices", [])])
+
+    def test_default_build_keeps_three_deliverables(self):
+        """交付数量是硬约束：final/ 只留 HTML + CSV + manifest 三个文件。"""
+        root = Path(self.tmp.name)
+        _, manifest_path = minimal_workspace(root)
+        names = sorted(p.name for p in (root / "final").iterdir() if p.is_file())
+        self.assertEqual(names, ["delivery-manifest.json", "交付清单.csv", "最终交付.html"])
+        self.assertTrue(Path(manifest_path).is_file())
 
     def test_marked_but_gone_file_is_detected(self):
         root, manifest_path = minimal_workspace(self.tmp.name)
@@ -138,7 +166,7 @@ class BundleBuild(unittest.TestCase):
 
     def test_real_html_rendered_when_dataset_supplied(self):
         root = Path(self.tmp.name)
-        _, manifest_path = minimal_workspace(root)
+        minimal_workspace(root)
         cols = ["view", "id", "action", "risk", "status"]
         ledger = root / "执行结果台账.csv"
         with ledger.open("w", encoding="utf-8-sig", newline="") as fh:
@@ -147,37 +175,48 @@ class BundleBuild(unittest.TestCase):
             w.writerow({"view": "功能", "id": "TC-1", "action": "登录", "risk": "high",
                         "status": "PASS"})
         gate = write_json(root / "exploration-gate.json", {"gate": {"missing_views": []}})
-        build = db.build(str(root), dataset=[f"功能::{ledger}::{gate}"])
+        build = db.build(str(root), dataset=[f"功能::{ledger}::{gate}"], explore_report=True)
         self.assertEqual(build["html_report"]["state"], "ok",
                          f"真实 dataset 应生成 HTML，实际：{build['html_report']}")
         self.assertTrue(Path(build["html_report"]["path"]).is_file())
 
     def test_standalone_html_always_generated_without_dataset(self):
-        """缺 dataset 时完整报告跳过，但自包含门面必须照常生成。"""
+        """缺 dataset 时完整报告不生成，但自包含门面必须照常生成。"""
         root, manifest_path = minimal_workspace(self.tmp.name)
         manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
-        self.assertEqual(manifest["html_report"]["state"], "skipped")
+        self.assertEqual(manifest["html_report"]["state"], "not_requested")
         self.assertEqual(manifest["standalone_html"]["state"], "ok")
         path = Path(manifest["standalone_html"]["path"])
         self.assertTrue(path.is_file())
         text = path.read_text(encoding="utf-8")
-        self.assertIn("裁决明细", text)
+        self.assertIn("缺陷与线索", text)
         self.assertIn("F-1", text)
         self.assertTrue(db.verify(manifest_path)["ok"])
+
+    def test_standalone_html_reads_counts_from_top_level(self):
+        """真实产物把 counts 放顶层；读错层级会让统计数字整块消失。"""
+        root = Path(self.tmp.name)
+        minimal_workspace(root)
+        text = (root / "final" / "最终交付.html").read_text(encoding="utf-8")
+        self.assertIn("1 条用例", text)
+        self.assertIn("通过 1", text)
+        self.assertIn("阻塞 0", text)
 
     def test_standalone_html_embeds_counts_and_escapes(self):
         """门面内嵌统计与裁决，且对注入内容做 HTML 转义。"""
         root = Path(self.tmp.name)
-        _, manifest_path = minimal_workspace(root)
+        minimal_workspace(root)
         write_json(root / "ledger-summary.json",
-                   {"verdict_ceiling": "待核实", "headline": {"counts": {"PASS": 2}}})
+                   {"verdict_ceiling": "待核实", "counts": {"PASS": 2},
+                    "headline": {"counts": {"PASS": 99}}})
         (root / "findings.jsonl").write_text(
             json.dumps({"id": "F-1", "classification": "not_a_defect", "status": "closed",
                         "title": "<script>x</script>"}, ensure_ascii=False) + "\n", encoding="utf-8")
         build = db.build(str(root))
         text = Path(build["standalone_html"]["path"]).read_text(encoding="utf-8")
         self.assertIn("待核实", text)
-        self.assertIn("PASS", text)
+        self.assertIn("通过 2", text)
+        self.assertNotIn("通过 99", text, "两处都有 counts 时以顶层为准")
         self.assertNotIn("<script>x</script>", text, "门面必须 HTML 转义，不执行注入")
         self.assertIn("&lt;script&gt;", text)
 
@@ -188,6 +227,66 @@ class BundleBuild(unittest.TestCase):
         result = db.verify(manifest_path)
         self.assertFalse(result["ok"])
         self.assertIn("standalone_gone", [g["code"] for g in result["gaps"]])
+
+
+PNG_1PX = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+
+
+def defect_workspace(folder, screenshots):
+    """产品缺陷条目夹具：只控 findings，其余走最小工作区。"""
+    root = Path(folder)
+    minimal_workspace(root)
+    (root / "findings.jsonl").write_text(
+        json.dumps({"id": "F-9", "classification": "product_defect", "status": "open",
+                    "title": "保存后样式丢失", "evidence_grade": "E1",
+                    "screenshots": screenshots}, ensure_ascii=False) + "\n", encoding="utf-8")
+    return db.build(str(root))
+
+
+class ScreenshotDelivery(unittest.TestCase):
+    """缺陷截图：能内嵌就内嵌；拿不到只提示，不把交付完整性判死。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_screenshot_is_embedded_as_data_uri(self):
+        root = Path(self.tmp.name)
+        shots = root / "evidence" / "shots"
+        shots.mkdir(parents=True)
+        (shots / "F-9-1.png").write_bytes(PNG_1PX)
+        build = defect_workspace(root, ["evidence/shots/F-9-1.png"])
+        text = Path(build["standalone_html"]["path"]).read_text(encoding="utf-8")
+        self.assertIn("data:image/png;base64,", text)
+        self.assertEqual(build["standalone_html"]["screenshots"]["embedded"], 1)
+        self.assertEqual(build["standalone_html"]["screenshots"]["defects_without_screenshot"], [])
+        self.assertTrue(db.verify(build["manifest_path"])["ok"])
+
+    def test_defect_without_screenshot_is_notice_not_gap(self):
+        root = Path(self.tmp.name)
+        build = defect_workspace(root, [])
+        text = Path(build["standalone_html"]["path"]).read_text(encoding="utf-8")
+        self.assertIn("未附截图", text)
+        result = db.verify(build["manifest_path"])
+        self.assertTrue(result["ok"], "缺截图不压交付完整性，只提示")
+        self.assertIn("defect_screenshot_missing", [n["code"] for n in result["notices"]])
+
+    def test_declared_but_missing_file_is_reported(self):
+        root = Path(self.tmp.name)
+        build = defect_workspace(root, ["evidence/shots/not-there.png"])
+        result = db.verify(build["manifest_path"])
+        self.assertTrue(result["ok"])
+        self.assertIn("screenshot_unavailable", [n["code"] for n in result["notices"]])
+        text = Path(build["standalone_html"]["path"]).read_text(encoding="utf-8")
+        self.assertIn("文件不存在", text)
+
+    def test_path_outside_workspace_is_refused(self):
+        root = Path(self.tmp.name)
+        build = defect_workspace(root, ["../../etc/hosts"])
+        text = Path(build["standalone_html"]["path"]).read_text(encoding="utf-8")
+        self.assertIn("不在工作区内", text)
+        self.assertEqual(build["standalone_html"]["screenshots"]["embedded"], 0)
 
 
 class PhaseGateWiring(unittest.TestCase):

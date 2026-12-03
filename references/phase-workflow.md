@@ -32,7 +32,7 @@
 
 ### 1.1 统一交付入口
 
-三阶段的业务产物各有契约与渲染器，阶段闸门只保证放行顺序，不保证交付形态一致。裁决收尾前运行 `scripts/delivery_bundle.py --workspace <任务目录>`，把真实产物收拢到 `<workspace>/final/`：`交付清单.csv`（utf-8-sig，逐条标阶段/角色/来源/状态）、`delivery-manifest.json`（机器可读，供闸门登记）、以及具备真实台账 CSV 与探索门禁时才生成的 `验收报告.html`。缺必需产物 exit 3 并点名；缺渲染输入只披露不压档，不用伪造的门禁把报告渲染成"看起来完整"。
+三阶段的业务产物各有契约与渲染器，阶段闸门只保证放行顺序，不保证交付形态一致。裁决收尾前运行 `scripts/delivery_bundle.py --workspace <任务目录>`，把真实产物收拢到 `<workspace>/final/`，默认只产三个文件：`最终交付.html`（唯一人读入口，一页含结论、阻塞原因、缺陷卡片与截图、交付状态）、`交付清单.csv`（utf-8-sig，逐条标阶段/角色/来源/状态）、`delivery-manifest.json`（机器可读，供闸门登记）。缺陷截图写在 `findings.jsonl` 的 `screenshots` 字段（相对工作区路径，如 `evidence/shots/F-001-1.png`），总装时内嵌进 HTML 单文件，可直接转发；取不到图只提示不压档。完整探索报告是可选增项，加 `--explore-report` 才生成——交付物每多一份就多一处要读，默认不叠。缺必需产物 exit 3 并点名；缺渲染输入只披露不压档，不用伪造的门禁把报告渲染成"看起来完整"。
 
 裁决收尾 `complete adjudicate --delivery <final/delivery-manifest.json>` 登记该清单：`phase_gate` 调用 `delivery_bundle.verify`（单一来源，不重抄角色表）核对自述与磁盘一致；未提供或有缺口压「待核实」，不拒绝收尾（交付完整性可补正）。旧批次状态文件无该字段时仅披露。
 

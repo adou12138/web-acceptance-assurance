@@ -2372,6 +2372,51 @@ FAIL 执行但未记 `actual_inputs` 时无法派生变体，原实现直接过�
 **回退**：本轮修复可按文件独立回退（probe_kit 自检健壮性、variant_leads 摘要字段、
 rework_plans 审计字段、README 数字），任一回退不影响其余两项与三阶段主干。
 
+### v1.60.0 · 交付门面可读性与缺陷截图（2026-12-03）
+
+背景：v1.59.0 的门面在真实产物上一个统计数字都不显示；缺陷条目无法附图；交付仍是
+四份文件、术语中英混排。本版按「真实产物先跑通、再谈形态」修三类问题。
+
+**修真实契约漂移**：`ledger-summary.json` 的 `counts` 在**顶层**，门面却读
+`headline.counts`，导致「通过/阻塞/失败」整块不渲染。改 `_counts()` 顶层优先、
+`headline.counts` 仅作历史兼容；测试夹具改成与真实产物同形状（原夹具写
+`headline.counts`，正是假通过来源），并补「两处都有时以顶层为准」用例。
+
+**缺陷截图落地**：`findings.jsonl` 新增可选 `screenshots[]`（相对工作区路径，
+如 `evidence/shots/F-001-1.png`）。总装时按 PNG/JPEG/WebP/GIF 魔数识别并 base64
+内嵌进 `最终交付.html`，单文件可直接转发；单张 ≤2.5 MB、总计 ≤10 MB、最多 8 张，
+超限或越界（工作区外）只写路径不内嵌。产品缺陷无截图时门面写明「未附截图」，
+`verify()` 记为 `defect_screenshot_missing` / `screenshot_unavailable` **notice**，
+不进 `gaps`——截图可由人后补，交付完整性不与业务结论耦合。
+
+**交付减到三个文件**：`final/` 默认只产 `最终交付.html`、`交付清单.csv`、
+`delivery-manifest.json`。完整探索报告改为 `--explore-report` 显式触发
+（`html_report.state = not_requested`，不记降级、不压档）。门面正文只列「要看的」
+三类（验收报告/裁决结果/测试用例表），过程留档折叠并汇总为一行。
+
+**表述中文化**：分类、状态、严重度、统计键、交付角色统一映射为中文（未知值原样
+保留，不猜）；结论卡用大字号给「通过/不通过/待核实」，统计写「10 条用例：通过 2 ·
+阻塞 8」，原因直接搬 `headline.limitation_reasons`，不自造解释。
+
+**准出记录**：主测试套件 1361 项全绿（新增 7 条），case-generator 121 项全绿，
+bench 42 项全绿；真实工作区 `web-ai-theme-20261203` 跑通 exit 0、gaps 空；
+临时副本注入真实 PNG 验证内嵌与缺图提示。三条变异逐条确认注入后变红：
+`_counts` 改回嵌套优先 → 2 条红；`_shot_list` 不返回列表 → 3 条红；
+`not_requested` 并入 skipped → 1 条红。
+
+**兼容性**：`build()` 新增可选 `explore_report=False`；`html_report.state` 新增
+`not_requested`（旧值 `ok`/`skipped`/`failed` 语义不变，`verify` 对旧值行为不变）；
+manifest 的 `standalone_html` 新增 `screenshots` 子对象（只增不改）。
+默认不再生成 `验收报告.html`——依赖该文件名的下游须加 `--explore-report`。
+
+**回退**：单文件回退 `scripts/delivery_bundle.py` 并回退
+`tests/test_delivery_bundle.py`；文档两处（`references/phase-workflow.md` §1.1、
+`references/output-templates.md` 裁决条目行）同步回退。
+
+**本版不宣称**：不自动截图（执行期仍由浏览器工具落盘到 `evidence/shots/`，
+见 `references/execution-evidence.md`）；不把「缺陷必须有截图」做成阻断门禁；
+不改任何阶段的判定与压档语义。
+
 ### v1.59.0 · 交付源头减量与自包含门面（2026-12-03）
 
 背景：v1.58.0 收拢了交付入口，但每轮仍产出 5 份视角 CSV，且 `验收报告.html`
