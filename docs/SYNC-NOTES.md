@@ -2324,3 +2324,87 @@ Markdown 与 CSV 仍是交付入口；不宣称交付登记防伪造——manife
 不防有意伪造），写 `revised=true` 且 history 记 auto 事件。新增 2 项测试（漏交补正须带
 note、execute 字段拒绝）；补正后 `tests/` 1343 项 + bench 42 项全绿。回退该增量只需
 回退 `phase_gate.py` 的 revise 分支与新增两项测试，不影响 v1.58.0 其余能力。
+
+### 未发布 · Ephyra 三阶段审核修复（2026-12-03）
+
+对 3092c7f 三阶段的逐行审核结论：**方向与项目目标一致，门禁/停机/裁决/增量键零改动，
+红线零违反**；审核发现 4 个真实缺陷并当场修复，均不改变三阶段的对外契约方向。
+
+**一、生成链路自检的崩溃路径（`probe_kit.py`，必修）**
+
+`_selfcheck_intent` 在「描述含上界 + 有数字限值 + 材料无字符串（全数值/文件）」时执行
+`max()` 于空序列 → 未捕获 `ValueError` → gen 崩溃（产物与问题清单一起丢失，违反
+"自检失败留痕披露退回"契约）。修复：`strings` 为空时不调 `max()`，"上界未构造"
+照常报出；并把 `cmd_gen` 的自检调用包一层保护——自检自身异常转成
+`selfcheck_error` 问题项、照常输出产物并以 3 退回，不再崩溃。已用 4 组输入锁定。
+
+**二、自检把负向/边界材料当缺陷过滤（`probe_kit.py`，违反杆线，必修）**
+
+原 `finite_number` 检查把 `<=0` 判为"必须为正数"并 exit 3——但 `limit=0`、`times=-1`
+是合法的下界/边界攻击材料，红线明确"不得过滤业务非法或负向输入、可执行性只查能否
+交给片段执行"。修复：只拦非数值类型与 nan/inf（真正无法当有限参数使用），0 与负数
+放行。新增测试锁定三组负向值不被误报。
+
+**三、FAIL 源缺实际输入被静默跳过（`variant_leads.py`，应修）**
+
+FAIL 执行但未记 `actual_inputs` 时无法派生变体，原实现直接过滤且摘要无披露——等于
+假装该失败面没有探索空间。修复：摘要新增 `fail_without_inputs` 计数，显式披露。
+
+**四、最小化计划两处可审计性缺口（`rework_plans.py`，应修）**
+
+- 条件全是必要前置时 `removal_candidates` 为空，原实现不披露，调用方可能误以为有
+  缩减候选。修复：新增 `removal_candidates_empty`。
+- `--repro-ref` 由人工传入且原实现不与台账机械核对。修复：`base_reproduction_confirmed`
+  新增 `ref_found_in_events`——台账里找不到同名 event_id/attempt_id 时照常出计划但
+  显式标记"未核验"，不假装已确认（是否采信仍由裁决裁定）。
+
+**五、文档数字校正（`README.md`）**
+
+主测试项数 1265 → 1351（实际 `pytest tests/` 全量；figma 专项 370 项经复核未变）。
+
+**验证**：`tests/` 1351 项 + 451 subtests 全绿；bench `selfcheck.py` 42 项全绿；
+40 个探针 gen 逐个实跑全部 exit 0（修复未误伤既有探针）。
+
+**不变更**：停机条件、门禁语义、增量键、TOOL_VERSION、三阶段产物字段方向——全部未动。
+新增字段只增不改（`fail_without_inputs` / `removal_candidates_empty` /
+`ref_found_in_events` 均为披露字段，消费方可选读取）。
+
+**回退**：本轮修复可按文件独立回退（probe_kit 自检健壮性、variant_leads 摘要字段、
+rework_plans 审计字段、README 数字），任一回退不影响其余两项与三阶段主干。
+
+### v1.59.0 · 交付源头减量与自包含门面（2026-12-03）
+
+背景：v1.58.0 收拢了交付入口，但每轮仍产出 5 份视角 CSV，且 `验收报告.html`
+在有真实台账 CSV 与探索门禁前如实跳过——用户拿不到"一份 HTML 看全"的门面。
+
+**用例视图默认合并**：`render_csv.py` 默认产出单份 `测试用例_<task-id>.csv`，
+首列「视角」列出归属（多视角用「/」连接），跨视角去重复用一行；19 列契约右移
+一位不变。`--verify` 新增 `verify_combined`（视角列非空 + case_id 集合回读）；
+`--split` 切回旧五视角分文件，供需要按视角单独分发的场景。CLI 摘要新增 `mode`
+字段（combined/split），`view_rows`/`unique_cases` 统计口径不变。
+
+**自包含交付门面**：`delivery_bundle.py` 新增 `render_standalone_html`，在
+`<workspace>/final/最终交付.html` 内嵌验收结论、统计、裁决明细、交付清单与缺口
+披露。它只读已存在的真实产物（manifest / ledger-summary / findings），不依赖
+`render_report_html` 的 dataset，也不构造任何门禁输入——因此**永不降级**。
+`verify()` 新增 `standalone_gone`/`standalone_missing` 硬缺口：标记生成的文件必须
+仍在。既有 `验收报告.html`（需真实 dataset）原样保留，数据齐全时额外产出。
+
+**准出记录**：主测试套件 1354 项全绿，case-generator 121 项全绿，bench 42 项全绿。
+两条变异逐条确认注入后测试变红：撤掉合并视图的视角非空校验 → `test_verify_combined_catches_tampering` 红；
+撤掉 verify 的门面存在性校验 → `test_standalone_gone_is_detected_by_verify` 红。
+
+**兼容性**：`render_csv.render()` 新增可选 `split` 参数（默认 False），旧调用方不改
+仍可用，但默认产物形态从五文件变单文件——需要旧形态须显式 `--split`/`split=True`。
+`delivery_bundle` manifest 新增 `standalone_html` 字段（只增不改），旧消费者不受影响；
+`findings.jsonl` 中非对象行（如测试夹具的 `[]`）被跳过，不影响真实对象行。
+`delivery-bundle/1` schema 未变，`phase_gate` 的 delivery 登记与压档语义未变。
+
+**回退**：两个特性可按文件独立回退——`render_csv.py` 回退恢复五视角默认（测试同步回退），
+`delivery_bundle.py` 回退移除自包含门面（verify 相应不再校验门面），互不牵连，
+均不影响三阶段状态机与门禁判定内核。
+
+**不宣称的能力**：不宣称合并视图提升缺陷检出——它只改变呈现形态，用例事实源仍是
+cases JSON；不宣称自包含门面是新的验收结论——它只呈现既有的 ledger-summary 与
+findings，不改变任何判定；不宣称门面防篡改——它和 CSV 清单一样可被手工改写，
+防线只是路径存在性与阶段会话边界。
