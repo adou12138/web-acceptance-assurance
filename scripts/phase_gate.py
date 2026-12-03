@@ -44,6 +44,11 @@ def _sibling(name):
 _AMD = _sibling("amendment_class")
 AMENDMENT_KINDS = tuple(_AMD.AMENDMENT_KINDS)
 
+# 统一交付清单的单一事实源：交付角色表与 verify 口径只在 delivery_bundle 定义，
+# 本模块只调用不重抄——两端各写一份角色名必然漂移（新增角色一侧漏判=交付缺口被盖住）。
+_DELIVERY = _sibling("delivery_bundle")
+DELIVERY_MANIFEST_SCHEMA = _DELIVERY.MANIFEST_SCHEMA
+
 SCHEMA = "phase-state/2"
 MODES = ("gated", "autonomous")
 DEFAULT_MODE = "gated"
@@ -1026,7 +1031,7 @@ def _ui_handoff_check_text(raw_text):
 
 def complete(state, phase, note=None, session=None, attack_coverage=None,
              exploration=None, artifacts=None, assumptions=None, regression=None,
-             collection=None, ui_handoff=None, findings=None):
+             collection=None, ui_handoff=None, findings=None, delivery=None):
     session = _require_session(state, session)
     entry = _entry(state, phase)
     if entry["status"] != "in_progress":
@@ -1114,18 +1119,31 @@ def complete(state, phase, note=None, session=None, attack_coverage=None,
                                                           else "not_run")}
         else:
             entry["findings"] = {"state": "not_provided", "checked_at": _now()}
+        # 统一交付登记：三阶段产物由 delivery_bundle 收拢到 final/，此处只校验 manifest
+        # 自述与磁盘实况一致（verify 单一来源）。缺失/有缺口压待核实但不拒绝收尾——
+        # 交付完整性属可补正缺口，与 findings 的"条目不合规拒绝收尾"分账处理。
+        if delivery is not None:
+            verdict = _DELIVERY.verify(delivery)
+            entry["delivery"] = {"state": "provided" if verdict.get("ok") else "incomplete",
+                                 "path": str(Path(delivery).resolve()),
+                                 "gaps": verdict.get("gaps") or [],
+                                 "verdict_ceiling_suggestion": verdict.get("verdict_ceiling_suggestion"),
+                                 "checked_at": _now()}
+        else:
+            entry["delivery"] = {"state": "not_provided", "checked_at": _now()}
     elif attack_coverage is not None or exploration is not None or collection is not None \
-            or ui_handoff is not None or findings is not None:
+            or ui_handoff is not None or findings is not None or delivery is not None:
         # 这两个结论只对 execute 有意义，check_verdict 也只读 execute。静默丢弃会让
         # 调用方以为"交了、被记录了"，实际没进任何门禁——收尾时最不该有的错觉。
         extra = [n for n, v in (("--attack-coverage", attack_coverage),
                                 ("--exploration", exploration),
                                 ("--collection", collection),
                                 ("--ui-handoff", ui_handoff),
-                                ("--findings", findings)) if v is not None]
+                                ("--findings", findings),
+                                ("--delivery", delivery)) if v is not None]
         raise ValueError(f"{' / '.join(extra)} 对当前 phase={phase} 不生效："
                          "attack-coverage/exploration/collection/ui-handoff 只对 execute 阶段生效，"
-                         "findings 只对 adjudicate 阶段生效")
+                         "findings/delivery 只对 adjudicate 阶段生效")
     # 裁决前置的两份清单：允许在 execute 收尾时提前登记，让「终检会索要什么」在检查点
     # 就可见。此前只有 check_verdict 才索要，执行期结束毫无提示，被迫在下一会话补登
     # ——与「每阶段停会话换模型」直接冲突。登记只做结构校验，不替代终检的独立判断：
@@ -1693,6 +1711,14 @@ REASON_POLICY = {
                            "label": "定性 UI 放弃留痕",
                            "remedy": "执行收尾补交 --ui-handoff <清单.json>，纯接口批次传 "
                                      "not_applicable；漏交可新会话 revise execute --ui-handoff 补正"},
+    "delivery_not_provided": {"mode": "downgrade", "needs_human": False,
+                              "label": "统一交付入口",
+                              "remedy": "运行 delivery_bundle.py --workspace <任务目录> 收拢产物，"
+                                        "裁决收尾补交 --delivery <final/delivery-manifest.json>"},
+    "delivery_incomplete": {"mode": "downgrade", "needs_human": False,
+                            "label": "统一交付完整性",
+                            "remedy": "按 delivery-manifest.json 的 gaps 补齐缺失产物后重跑 "
+                                      "delivery_bundle.py，再补交 --delivery 更新登记"},
     "collection_not_provided": {"mode": "downgrade", "needs_human": False,
                                 "remedy": "新会话执行 revise execute --collection <records.jsonl> 补正"},
     "assumptions_missing": {"mode": "downgrade", "needs_human": False,
@@ -1833,6 +1859,21 @@ def check_verdict(state, assumptions=None, regression=None):
         reasons.append(_hit(hits, "ui_handoff_missing",
                             "execute 阶段收尾未提供定性 UI 放弃清单（--ui-handoff）或清单为空："
                             "间距/图标/字号/对齐等无判据项的放弃未留痕，人工视觉通道无人接手"))
+    # 统一交付（v1.58）：三阶段产物是否收拢为单一入口。旧状态文件没有该字段，
+    # 按旧契约披露不压档；新批次未提供或有缺口则压待核实并给出补正命令。
+    delivery = (state["phases"].get("adjudicate") or {}).get("delivery")
+    if delivery is None:
+        warnings.append({"code": "delivery_unregistered",
+                         "message": "裁决阶段未登记统一交付清单（旧批次状态文件，按原契约披露）"})
+    elif delivery.get("state") == "not_provided":
+        reasons.append(_hit(hits, "delivery_not_provided",
+                            "裁决阶段未提供统一交付清单：三阶段产物散落、缺单一交付入口，"
+                            "交付完整性未经核对，结论上限压待核实"))
+    elif delivery.get("state") != "provided":
+        detail = [str(g.get("message")) for g in (delivery.get("gaps") or [])
+                  if g.get("message")]
+        reasons.extend(_hit_each(hits, "delivery_incomplete",
+                                 detail or ["统一交付清单存在缺口，交付完整性未经核对"]))
     reasons.extend(_assumption_reasons(assumptions, hits=hits))
     reasons.extend(_regression_reasons(regression, hits=hits))
     # 输入盘点（v1.50）：材料是否被消费。不传/旧状态只披露（零扰动）；
@@ -2309,6 +2350,10 @@ def main(argv=None):
                         "同一输入）。adjudicate 阶段收尾提供则先过裁决合规校验，违规拒绝收尾；"
                         "缺失记 not_provided 留痕；建议同一份文件依次 校验→渲染"
                         "（render_report_html.py --adjudication）→收尾")
+    p.add_argument("--delivery",
+                   help="统一交付清单 delivery-manifest.json（delivery_bundle.py 产出）。"
+                        "adjudicate 阶段收尾提供则校验清单与磁盘一致；缺失/缺口压结论上限，"
+                        "不拒绝收尾（交付完整性可补正）")
 
     p = sub.add_parser("revise", help="补正已完成阶段的机械结论（不改状态、留痕）；--collection 补正必须 --note 写明依据（无人工放行，留痕供人核对，不防有意伪造）")
     p.add_argument("state")
@@ -2427,7 +2472,8 @@ def main(argv=None):
                      regression=args.regression,
                      collection=args.collection,
                      ui_handoff=getattr(args, "ui_handoff", None),
-                     findings=getattr(args, "findings", None))
+                     findings=getattr(args, "findings", None),
+                     delivery=getattr(args, "delivery", None))
         elif args.command == "revise":
             revise(state, args.phase,
                    attack_coverage=_read_json_arg(args.attack_coverage),

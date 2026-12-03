@@ -99,10 +99,33 @@ class PhaseGateTestBase(unittest.TestCase):
                                      "copy": "covered"},
             "message": "无未消费候选、必查视角均有记录且含控件遍历条目",
         } if phase == "execute" else None)
+        # 统一交付清单：完整 happy path 的 adjudicate 收尾包含真实 manifest，
+        # 否则「所有门禁都齐了」的夹具会变成「漏交统一交付」而压待核实。
+        delivery = None
+        if phase == "adjudicate":
+            # 统一交付角色表共 12 项；夹具补齐真实文件，避免"完整路径"被交付缺口压档。
+            (self.folder / "ledger-r1").mkdir(exist_ok=True)
+            for name, content in (
+                    ("findings.jsonl", "[]\n"),
+                    ("裁决结果.csv", "id,classification\n"),
+                    ("验收报告.md", "# 验收报告\n"),
+                    ("ledger-summary.json", "{}"),
+                    ("attack-coverage.csv", "surf_id,status\n"),
+                    ("ledger-r1/events.jsonl", "{}\n")):
+                path = self.folder / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content, encoding="utf-8")
+            spec = importlib.util.spec_from_file_location(
+                "delivery_bundle", ROOT / "scripts" / "delivery_bundle.py")
+            delivery_bundle = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(delivery_bundle)
+            bundle = delivery_bundle.build(str(self.folder))
+            delivery = bundle["manifest_path"]
         self.pg.complete(self.state, phase, session=session, attack_coverage=coverage,
                          exploration=exploration,
                          collection=self.clean_collection_file() if phase == "execute" else None,
-                         ui_handoff="not_applicable" if phase == "execute" else None)
+                         ui_handoff="not_applicable" if phase == "execute" else None,
+                         delivery=delivery)
         nxt = self.pg.NEXT_PHASE[phase]
         if nxt:
             self.pg.submit(self.state, nxt, session=session,

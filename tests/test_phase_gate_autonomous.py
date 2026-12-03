@@ -43,6 +43,25 @@ class AutonomousPhaseGateTests(unittest.TestCase):
         path.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
         return str(path)
 
+    def full_delivery_manifest(self):
+        """adjudicate 收尾用的真实统一交付清单（12 项角色齐备）。"""
+        (self.folder / "ledger-r1").mkdir(exist_ok=True)
+        for name, content in (
+                ("findings.jsonl", "[]\n"),
+                ("裁决结果.csv", "id,classification\n"),
+                ("验收报告.md", "# 验收报告\n"),
+                ("ledger-summary.json", "{}"),
+                ("attack-coverage.csv", "surf_id,status\n"),
+                ("ledger-r1/events.jsonl", "{}\n")):
+            path = self.folder / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        spec = importlib.util.spec_from_file_location(
+            "delivery_bundle", ROOT / "scripts" / "delivery_bundle.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module.build(str(self.folder))["manifest_path"]
+
     def check(self):
         return self.pg.check_verdict(
             self.state,
@@ -131,7 +150,8 @@ class AutonomousPhaseGateTests(unittest.TestCase):
         self.pg.submit(self.state, "adjudicate", session="SESS-1",
                        model_class="strong-reasoning")
         self.pg.start(self.state, "adjudicate", "SESS-1")
-        self.pg.complete(self.state, "adjudicate", session="SESS-1")
+        self.pg.complete(self.state, "adjudicate", session="SESS-1",
+                         delivery=self.full_delivery_manifest())
         check = self.check()
         self.assertTrue(check["verdict_allowed"], check["reasons"])
         self.assertIsNone(check["phase_ceiling"])

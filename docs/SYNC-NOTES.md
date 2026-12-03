@@ -2275,3 +2275,45 @@ CLI 产物自检违规 exit 2）；不新增停机条件、不改门禁、不改
 下轮种子，有界设计代价）；意图自检依赖中文措辞（漏报自检≠漏测，探针照常生成）；
 shrink 的 conditions 由人工提供不与事件机械核对（计划层定位，绑定 original_samples
 保证追溯）。
+
+### v1.58.0 · 三阶段统一交付入口（2026-12-03）
+
+背景：一次真实三阶段验收中，每阶段交接包结构一致，但业务产物散在根目录与
+`results/`/`evidence/`/`handoff/` 三层，混用 md/json/jsonl/csv 四种格式，没有单一
+交付入口——用户只能追问"哪份是最终报告"。根因是阶段闸门只保证放行顺序，不保证
+交付形态；`HANDOFF_REQUIRED_ARTIFACTS` 只强制 plan→execute 三件，裁决产物无契约。
+
+**新增 `scripts/delivery_bundle.py`**：按单一来源 `DELIVERY_ROLES`（12 角色）扫描
+真实产物，在 `<workspace>/final/` 产出 `交付清单.csv`（utf-8-sig）、
+`delivery-manifest.json`、以及具备真实台账 CSV 与探索门禁时才生成的 `验收报告.html`。
+缺必需角色 exit 3 且点名，不静默补齐；缺渲染输入如实标 `skipped` 并写进清单，
+不用伪造的门禁把报告渲染成"看起来完整"。清单自述与磁盘一致性由 `verify()` 校验：
+标 ok 的路径必须仍存在，篡改 status 不造文件过不了这层。
+
+**`phase_gate` 接线**：`_sibling("delivery_bundle")` 真正 import verify（不手抄角色表），
+`complete adjudicate --delivery <manifest>` 登记为 provided/incomplete/not_provided；
+`REASON_POLICY` 新增 `delivery_not_provided`/`delivery_incomplete` 两个 downgrade 码，
+`check_verdict` 读取裁决阶段登记：旧状态文件无该字段只披露，新批次缺/不齐压待核实、
+不拒绝收尾（交付完整性可补正）。`README` 脚本清单 37→38，`phase-workflow.md` 增 §1.1。
+
+**准出记录**：`tests/` 1341 项 + 446 subtests 全绿（基线 1330 项；新增 11 项，含单一来源
+接线、真产物收拢、缺口披露、HTML 降级的 disclose 语义、phase_gate 登记与压档端到端）；
+bench `selfcheck.py` 42 项全绿。两条变异逐条注入确认后验证测试会红：①撤掉 HTML 降级
+的 disclose 保护 → `test_html_skipped_when_no_real_dataset` 红；②用 hand-copied 替身换掉
+`_DELIVERY` → 单一来源断言红。全量回归首轮 6 处失败（4 处完整路径夹具未登记新门禁、
+1 处 README 三处计数不同步、1 处 autonomy 夹具），逐条补齐夹具与计数后收敛到 0。
+
+**兼容性**：旧批次 phase-state 无 `adjudicate.delivery` 时 `check_verdict` 只加
+`delivery_unregistered` warning，不改 `verdict_allowed`/`phase_ceiling`；已有阶段字段、
+`SCHEMA`、`REASON_POLICY_VERSION` 均未变。`--delivery` 是 `complete` 新可选参数，
+不传保持原行为（登记 not_provided）。既有三件交接产物校验零改动。
+
+**回退**：`git revert` 本版 feat 提交即可；`delivery_bundle.py` 为独立新增脚本，删文件 +
+回退 `phase_gate.py`/`README.md`/`phase-workflow.md`/两个测试基类的夹具改动即恢复
+v1.57.5 行为；plugin.json 版本号一并回退。单一来源 import 不存在旧缓存污染风险
+（本机 cache 目录为空，守卫自动跳过）。
+
+**本版不宣称的能力**：不宣称统一入口提升检出能力——它只收拢已有产物，不改变任何
+阶段结论或缺陷判定；不宣称 HTML 报告总能生成——缺真实台账 CSV/探索门禁时如实跳过，
+Markdown 与 CSV 仍是交付入口；不宣称交付登记防伪造——manifest 可手工改写，防线是
+路径存在性核对与阶段会话边界，不防有意造假。

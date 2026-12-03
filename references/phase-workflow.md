@@ -30,6 +30,12 @@
 
 阶段与既有工作流程的映射：阶段一 ↔ 工作流程 1–3；阶段二 ↔ 工作流程 3–4；阶段三 ↔ 工作流程 4–6。**步骤是动作清单，阶段是放行边界与会话边界**——动作可以在同一阶段内反复，跨阶段必须结束当前会话、由用户在新会话确认。
 
+### 1.1 统一交付入口
+
+三阶段的业务产物各有契约与渲染器，阶段闸门只保证放行顺序，不保证交付形态一致。裁决收尾前运行 `scripts/delivery_bundle.py --workspace <任务目录>`，把真实产物收拢到 `<workspace>/final/`：`交付清单.csv`（utf-8-sig，逐条标阶段/角色/来源/状态）、`delivery-manifest.json`（机器可读，供闸门登记）、以及具备真实台账 CSV 与探索门禁时才生成的 `验收报告.html`。缺必需产物 exit 3 并点名；缺渲染输入只披露不压档，不用伪造的门禁把报告渲染成"看起来完整"。
+
+裁决收尾 `complete adjudicate --delivery <final/delivery-manifest.json>` 登记该清单：`phase_gate` 调用 `delivery_bundle.verify`（单一来源，不重抄角色表）核对自述与磁盘一致；未提供或有缺口压「待核实」，不拒绝收尾（交付完整性可补正）。旧批次状态文件无该字段时仅披露。
+
 ## 2. 放行协议：停会话 → 新会话确认（机械，不靠口头）
 
 状态机：`pending → awaiting_approval → approved → in_progress → done`，另有 `rejected`。会话维度另有两个字段：`active_session`（状态当前持有者）与 `awaiting_session_for`（交接未消费时指向待续跑阶段）。
