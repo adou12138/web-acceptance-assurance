@@ -44,7 +44,9 @@ loop 模式只推进「有界自迭代」的状态机，不执行探针、不改
 （副作用未决）；N 与 plan_hash 在首轮写入 loop-state.json，之后改值即拒绝；
 --plan 必填（缺省即关闭自扩边界检查）。每轮追加一行 loop-log.jsonl（增量、新增
 case/surf/方法、新增 FAIL、独立 oracle、计划外面、计划外 ADV、队列三态、预算、
-停机判定）。
+停机判定、输入变体重打与变体候选摘要）。第二阶段起每轮自动生成输入变体候选
+（variant_leads，有界三重上限）：候选不入队不执行，裁决确认后经人工进入清单或
+义务才成为下一轮的新签名执行；实际重打同签名仍按重放处理，增量键不变。
 上一轮产物含判定字段时，下一轮必须带 --resume-after-human 才可推进（人工核对
 loop-log 的 product_violations）。record 与 loop 都先校验 events 的
 digest/seq/previous 哈希链，并把消耗写回账本共用的 recorded_through_seq 水位线。
@@ -663,6 +665,8 @@ def loop_main(argv=None):
     parser.add_argument("--n-zero-rounds", dest="n_zero_rounds", type=int, default=2,
                         help="连续多少轮增量归零停机；首轮写进 state，之后改值即拒绝")
     parser.add_argument("--candidates", help="本轮循环候选 JSON（数组；含判定字段则该轮产物作废）")
+    parser.add_argument("--leads-out", dest="leads_out",
+                        help="变体候选 JSONL 输出路径（variant_leads 生成；缺省只记摘要不入文件）")
     parser.add_argument("--resume-after-human", dest="resume_after_human",
                         action="store_true",
                         help="上一轮产物作废（含判定字段）时，人工核对后凭此标志才可推进下一轮")
@@ -758,6 +762,24 @@ def loop_main(argv=None):
 
     round_no = len(state.get("rounds") or []) + 1
     iteration_id = f"ITER-{round_no:03d}"
+    # 第二阶段：执行反馈→输入变体候选（有界、无判定字段、不入队不执行）。
+    # 延迟导入——variant_leads 顶层 import 本模块的 verify_event_chain。
+    import variant_leads as _VL
+    leads, leads_summary = _VL.generate(events, surfaces, advs, iteration_id=iteration_id)
+    if args.leads_out and leads:
+        with Path(args.leads_out).open("a", encoding="utf-8", newline="\n") as stream:
+            for lead in leads:
+                stream.write(json.dumps(lead, ensure_ascii=False) + "\n")
+        leads_summary["out"] = args.leads_out
+    # 产物自检：变体候选与 --candidates 同口径，含判定字段即生成器缺陷——
+    # 生成是确定性的，违规会逐轮复现，直接拒绝本轮（exit 2）让人修生成器，
+    # 不把缺陷降级成可恢复的轮次状态。
+    lead_violations = _DELTA.scan_loop_products(leads)
+    if lead_violations:
+        print(json.dumps({"error": "variant_leads 产物含判定字段（生成器缺陷，须修生成器）",
+                          "violations": lead_violations}, ensure_ascii=False),
+              file=sys.stderr)
+        return 2
     entry = {
         "schema": LOOP_LOG_SCHEMA,
         "round": round_no,
@@ -771,6 +793,11 @@ def loop_main(argv=None):
         # 检出披露：新增 FAIL 即本轮新发现，S5 第二轮观测检出的数据源。
         "new_fail_count": delta["new_fail_count"],
         "fail_attempt_ids": delta["fail_attempt_ids"],
+        # 输入变体重打披露（第二阶段）：不计增量、不进停机，只让探索变体可见。
+        "input_variant_retries": delta["input_variant_retries"],
+        "input_variant_attempt_ids": delta["input_variant_attempt_ids"],
+        # 变体候选生成摘要（有界三重上限，裁决确认后才可入队）。
+        "variant_leads": {**leads_summary, "lead_ids": [lead["id"] for lead in leads]},
         # plan 无 surfaces 字段时自扩边界无法判定，必须显式披露而非静默为空。
         "surfaces_missing": surfaces is None,
         # plan 无 obligations 字段时 ADV 归属检查无法判定，同上不得静默为零。

@@ -12,11 +12,15 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
+import probe_kit  # noqa: E402
 from probes import mutations, registry  # noqa: E402
 
 
@@ -145,6 +149,115 @@ class ActualInputs(unittest.TestCase):
         self.assertEqual(data["execute_args"], {})
         self.assertIn("file", data["execute_args_skipped_fields"])
 
+    def test_gen_execute_args_groups_preserve_every_sample(self):
+        """同字段多样本（P-21 的 21/20 字符对照）不得在合并对象里互相覆盖。"""
+        proc = self._gen("--probe", "P-21", "--json")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        data = json.loads(proc.stdout)
+        groups = data["execute_args_groups"]
+        self.assertEqual(len(groups), 2)
+        lengths = sorted(len(g["args"]["name"]) for g in groups)
+        self.assertEqual(lengths, [20, 21], "每个样本各成一组参数，不丢失")
+        # merged 对象只保留最后一条，必须显式披露被覆盖的同名字段。
+        self.assertEqual(data["execute_args_collapsed_fields"], ["name"])
+        self.assertEqual(len(data["execute_args"]["name"]), 20)
+
+    def test_gen_single_group_probe_keeps_flat_shape(self):
+        """字段互不重复的探针（P-32）不引入 groups 包装，保持旧契约。"""
+        proc = self._gen("--probe", "P-32", "--json")
+        data = json.loads(proc.stdout)
+        self.assertNotIn("execute_args_groups", data)
+        self.assertNotIn("execute_args_collapsed_fields", data)
+
+
+class FieldOverrideOnFixedInputs(unittest.TestCase):
+    def test_override_renames_declared_field_of_fixed_inputs(self):
+        """P-21 未声明 field，全部条目共用 name：--field title 应整体改写。"""
+        inputs = registry.probe_inputs(registry.by_id("P-21"), field_override="title")
+        self.assertEqual([i["field"] for i in inputs], ["title", "title"])
+        self.assertEqual(sorted(len(i["value"]) for i in inputs), [20, 21])
+
+    def test_override_only_touches_declared_field_on_multi_field_probe(self):
+        """P-25 声明 field 为空、条目字段不同（name+note）：不声明 base 字段时不改写。"""
+        inputs = registry.probe_inputs(registry.by_id("P-25"), field_override="username")
+        self.assertEqual({i["field"] for i in inputs}, {"name", "note"},
+                         "多字段且无声明字段时不得盲目改名")
+
+    def test_override_renames_field_matching_declaration(self):
+        """有声明 field 的固定 inputs 探针：同名条目改写，异名条目保留。"""
+        probe = dict(registry.by_id("P-25"))
+        probe["field"] = "note"
+        inputs = registry.probe_inputs(probe, field_override="remark")
+        self.assertEqual([i["field"] for i in inputs], ["name", "remark"])
+
+
+class SemanticSelfcheck(unittest.TestCase):
+    def test_all_registered_probes_pass_selfcheck(self):
+        """登记表全量探针 gen 自检通过：样本不丢、文件描述完整、意图已构造。"""
+        for probe in registry.iter_probes():
+            with self.subTest(probe=probe["id"]):
+                inputs = registry.probe_inputs(probe)
+                _, groups, skipped = probe_kit._execute_args(inputs)
+                result = probe_kit.semantic_selfcheck(probe, inputs, groups, skipped)
+                self.assertTrue(result["ok"], result["issues"])
+
+    def test_intent_mode_disclosed(self):
+        """有载荷材料的写探针标 material_verified；步骤承载的探针标 steps_carried。"""
+        inputs = registry.probe_inputs(registry.by_id("P-21"))
+        _, groups, skipped = probe_kit._execute_args(inputs)
+        result = probe_kit.semantic_selfcheck(registry.by_id("P-21"), inputs, groups, skipped)
+        self.assertEqual(result["intent_mode"], "material_verified")
+        p01 = registry.by_id("P-01")
+        inputs = registry.probe_inputs(p01)
+        _, groups, skipped = probe_kit._execute_args(inputs)
+        result = probe_kit.semantic_selfcheck(p01, inputs, groups, skipped)
+        self.assertEqual(result["intent_mode"], "steps_carried")
+
+    def test_executability_flags_sample_loss_and_bad_numbers(self):
+        probe = registry.by_id("P-28")
+        # 模拟样本丢失：两组输入只生成一组参数。
+        issues = probe_kit._selfcheck_executability(
+            probe, [{"field": "task", "value": "POST /api/tasks"},
+                    {"field": "task", "value": "again"}],
+            [{"index": 1, "field": "task", "args": {"task": "again"}}], [])
+        self.assertTrue(any(i["check"] == "sample_count_preserved" for i in issues))
+        # 次数/时长必须为有限正数。
+        issues = probe_kit._selfcheck_executability(
+            probe, [{"field": "poll_seconds", "value": 0}],
+            [{"index": 0, "field": "poll_seconds", "args": {"poll_seconds": 0}}], [])
+        self.assertTrue(any(i["check"] == "finite_number" for i in issues))
+
+    def test_intent_flags_unrealized_attack(self):
+        """声明上界攻击但只生成普通值：意图未实现必须被点名。"""
+        probe = dict(registry.by_id("P-24"))
+        probe["inputs"] = [{"field": "note", "value": "普通备注"}]
+        issues, mode = probe_kit._selfcheck_intent(probe, probe["inputs"])
+        self.assertEqual(mode, "material_verified")
+        self.assertTrue(any(i["check"] == "over_limit_materialized" for i in issues))
+
+    def test_intent_flags_missing_actor_and_transition(self):
+        perm = dict(registry.by_id("P-36"))
+        perm["inputs"] = [{"field": "flow_id", "value": "F-1"}]
+        issues, _ = probe_kit._selfcheck_intent(perm, perm["inputs"])
+        self.assertTrue(any(i["check"] == "actor_materialized" for i in issues))
+        trans = dict(registry.by_id("P-27"))
+        trans["inputs"] = [{"field": "flow_id", "value": "F-2"}]
+        issues, _ = probe_kit._selfcheck_intent(trans, trans["inputs"])
+        self.assertTrue(any(i["check"] == "transition_materialized" for i in issues))
+
+    def test_gen_selfcheck_failure_exits_3_with_payload_disclosed(self):
+        """自检失败：产物照样输出留痕、stderr 披露、exit 3 退回，不静默。"""
+        bad = dict(registry.by_id("P-24"))
+        bad["inputs"] = [{"field": "note", "value": "普通备注"}]
+        buf = StringIO()
+        with mock.patch.object(registry, "PROBES", [bad]):
+            with redirect_stdout(buf):
+                code = probe_kit.main(["gen", "--probe", "P-24", "--json"])
+        self.assertEqual(code, 3)
+        data = json.loads(buf.getvalue())
+        self.assertFalse(data["selfcheck"]["ok"])
+        self.assertTrue(data["selfcheck"]["issues"], "问题清单必须随产物留痕")
+
 
 class CliListing(unittest.TestCase):
     def test_list_text(self):
@@ -217,6 +330,48 @@ class MutationGenerator(unittest.TestCase):
         result = mutations.mutate(self.SAMPLE)
         dropped = [item for item in result if item["mutation"] == "drop_required"]
         self.assertTrue(any("name" not in item["body"] for item in dropped))
+
+    def test_every_mutation_declares_target_dimension(self):
+        """变体必须带机器可读的目标违规维度，不靠 note 措辞猜。"""
+        result = mutations.mutate(self.SAMPLE)
+        for item in result:
+            with self.subTest(mutation=item["mutation"]):
+                self.assertEqual(item["target"], mutations.MUTATION_TARGETS[item["mutation"]])
+        self.assertEqual(set(mutations.MUTATION_TARGETS.values()),
+                         {"object_level_authorization", "field_presence_validation",
+                          "mass_assignment", "illegal_state_transition",
+                          "type_validation", "length_limit"})
+
+    def test_drop_required_does_not_claim_required(self):
+        """删字段≠删必填：note 不得断言被删字段必填。"""
+        result = mutations.mutate(self.SAMPLE)
+        for item in result:
+            if item["mutation"] == "drop_required":
+                self.assertNotIn("删必填", item["note"])
+                self.assertIn("由服务端判定", item["note"])
+
+    def test_no_change_variant_flagged_not_silently_dropped(self):
+        """把 status 改回它已有的值：变体照常输出但标 no_change，不混充有效变形。"""
+        result = mutations.mutate(self.SAMPLE)
+        noop = [item for item in result if item.get("no_change")]
+        self.assertTrue(noop, "status=draft 改为 draft 应产生无变化变体")
+        self.assertTrue(all(item["no_change"] is True for item in noop))
+        self.assertTrue(all("相同" in item["note"] for item in noop))
+        effective = [item for item in result if item.get("no_change") is False]
+        self.assertTrue(effective)
+
+    def test_cli_reports_no_change_count(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sample.json"
+            path.write_text(json.dumps([self.SAMPLE]), encoding="utf-8")
+            run = subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / "probes" / "mutations.py"),
+                 "--input", str(path)], capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(run.returncode, 0, run.stderr)
+            data = json.loads(run.stdout)
+            self.assertIn("no_change_count", data)
+            self.assertEqual(data["no_change_count"],
+                             sum(1 for m in data["mutations"] if m.get("no_change")))
 
     def _cli(self, payload_path):
         return subprocess.run(

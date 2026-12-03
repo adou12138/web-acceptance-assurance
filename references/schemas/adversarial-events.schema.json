@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "adversarial-events",
-  "description": "对抗事件台账的单条事件对象（JSONL 每行一个事件）。type=probe/fault_injection/timing/permission；probe_ref 指向 ADV- 义务；injected 必填，区分自然故障与人工注入。机器校验随 scripts/adversarial_gate.py 的输入检查执行。",
+  "description": "对抗事件台账的单条事件对象（JSONL 每行一个事件）。type=probe/fault_injection/timing/permission；probe_ref 指向 ADV- 义务；injected 必填，区分自然故障与人工注入。机器校验随 scripts/adversarial_gate.py 的输入检查执行。聚类/复现/最小化扩展字段（version/contract/entry/role/result_code/reproduced/environment/data_initial_state/step_conditions/minimization/minimization_evidence）均为可选：只增不改，旧事件缺省按空串/缺失处理（scripts/finding_summary.py 宽松解析）；verified_minimal 必须绑定 minimization_evidence 样本证据引用。",
   "type": "object",
   "required": ["event_id", "type", "probe_ref", "observation", "evidence_paths", "injected"],
   "additionalProperties": false,
@@ -16,6 +16,20 @@
     },
     "injected": { "type": "boolean" },
     "timestamp": { "type": "string" },
-    "finding_id": { "type": "string", "pattern": "^FIND-" }
+    "finding_id": { "type": "string", "pattern": "^FIND-" },
+    "version": { "type": "string" },
+    "contract": { "type": "string" },
+    "entry": { "type": "string" },
+    "role": { "type": "string" },
+    "result_code": { "type": "string" },
+    "reproduced": { "type": "boolean" },
+    "environment": { "type": "string" },
+    "data_initial_state": { "type": "string" },
+    "step_conditions": { "type": "string" },
+    "minimization": { "enum": ["verified_minimal", "reduce_failed"] },
+    "minimization_evidence": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    }
   }
 }

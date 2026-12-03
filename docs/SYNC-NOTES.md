@@ -2093,3 +2093,185 @@ adjudicate 阶段 complete 只检产物路径，渲染器没有裁决输入—�
   已覆盖 `scripts/` 下每个文件——判据是"顶层文件逐个 + 子目录名登记"，子目录内部不逐文件登记。
 - **回退**：`git revert` 本提交；tag 不随 revert 消失，需 `git tag -d v1.57.1` 与
   `git push origin :refs/tags/v1.57.1`。
+### 未发布 · 生成链路语义自检与候选聚类硬化（借鉴 Ephyra 第一阶段，2026-12-03）
+
+来源：Ephyra（main=978fba4）对照分析后的三阶段方案，本次只落第一阶段（生成链路质量与
+候选汇总口径），不进第二/三阶段（有界探索、受限复跑）。红线不变：判定只发生在
+adjudicate/复核，execute 层只产记录与候选——新自检不是 gate、不是停机条件、不进
+`adversarial_gate`/`attack_coverage`。
+
+**一、execute_args 样本不再丢失（`probe_kit.py`）**
+
+同字段多样本（P-21 的 21 字符上界 + 20 字符对照）此前在合并对象里互相覆盖，只剩最后一条。
+现在：字段互不重复时保持旧形状（P-31/P-32/P-25 契约不变）；出现同字段重复时输出
+`execute_args_groups`（每个样本各成一组参数）+ `execute_args_collapsed_fields`（被覆盖的
+同名字段披露），inject_hint 提示逐样本注入。
+
+**二、生成链路语义自检（`probe_kit.py`，对应 Ephyra verify/check.rs）**
+
+gen 附带 `selfcheck` 字段，两类检查分开：(a) 可执行性——参数映射、样本数量不丢失、文件
+描述完整（filename + size_bytes + content_hex/fill_byte 有其一，mime 可缺省）、次数/时长
+为有限正数；(b) 攻击意图已实现——上界/超限真的有越限样本、下界有负值、越权有非默认主体
+字段、非法迁移有 from/to/status 对、唯一性有重复样本；无载荷材料的探针如实披露为
+`steps_carried`（攻击意图由步骤承载）。失败留痕（issues 随产物输出）+ stderr 披露 +
+exit 3 退回，不静默跳过；不过滤业务非法/负向输入（那是攻击材料）。登记表不是探索白名单：
+库外 ATK 探针照常登记执行，自检不拒绝。
+
+**三、field_override 对固定 inputs 生效（`registry.py`）**
+
+`--field` 此前只作用于 payload_set 型载荷；固定 inputs（如 P-21）被忽略。现在：探针声明了
+field 就改写同名条目；未声明且全部条目共用一个字段名时按该字段改写；多字段探针（P-25 的
+name+note）不动，避免盲目改名。
+
+**四、变体标注目标违规维度 + 无变化变体识别（`mutations.py`）**
+
+六类变形全部带机器可读 `target` 字段（object_level_authorization / field_presence_validation /
+mass_assignment / illegal_state_transition / type_validation / length_limit），判定/归簇引用
+字段而非解析 note 文案；drop_required 措辞改为"删字段……是否必填由服务端判定"——删哪个
+字段不等于它必填。变体与原请求完全相同时（如把 status 改回已有值）照常输出但标
+`no_change=true` 并在 note 注明，CLI 汇总 `no_change_count`——不静默丢弃也不混充有效变形。
+
+**五、候选聚类与复核口径硬化（`finding_summary.py`）**
+
+- 归簇键补环境/数据初态/步骤条件三字段（schema 新扩展列）：同结果码但环境/初态/步骤不同
+  不进同一簇，避免把"换环境就好了"读成稳定复现；
+- 失败聚类与复现条件分组分开：新增 `reproduction_groups`，键为 版本+环境+初态+步骤条件、
+  **不含结果码**——结果码变化（500→400）只改失败聚类形状，不拆散复测分母；
+- 复核多条时判定认**追加顺序末条**（与 finding-triage.md 门禁折叠口径一致，此前为首条生效）；
+- `verified_minimal` 必须绑定 `minimization_evidence` 样本证据，缺证据的标签单独披露
+  （`minimization_evidence_missing`），不冒充已最小化；缩减失败不撤销首败语义不变；
+- CSV 导出补 environment / data_initial_state / step_conditions 三列。
+
+**六、adversarial-events schema 扩展（向后兼容）**
+
+`references/schemas/adversarial-events.schema.json` 新增可选字段：version/contract/entry/
+role/result_code/reproduced/environment/data_initial_state/step_conditions/minimization/
+minimization_evidence——此前 finding_summary 宽松解析的扩展字段进 schema 正式登记；
+只增不改，required 不动，旧事件缺省按空串/缺失处理。
+
+**验证**：`tests/` 1285 项 + 446 subtests 全绿（基线 1263/380，新增：样本组保留、
+field_override 三态、自检全量 40 探针、意图未实现点名、exit 3 退回、维度标注、无变化变体、
+末条复核生效、环境分簇、复现分组不按结果码拆分、最小化证据绑定）；`bench/selfcheck.py`
+42 项全绿；40 个探针 gen 逐个实跑 selfcheck 全过。
+
+**不变更**：门禁判定语义（adversarial_gate/attack_coverage）、attack_coverage、TOOL_VERSION、
+增量键（仍为 case_id×surf_id×adv_id）、签名只用于聚类——全部未动。
+
+**本版不宣称的能力**：不宣称检出能力提升——本阶段只修生成质量与汇总口径，无可比冻结
+A/B 快照；不宣称自检能证明攻击有效——它只核验"材料按声明构造"，攻击是否真触发仍由
+执行与判定层裁定。
+
+### 未发布 · 第二阶段：执行反馈 → 输入变体的有界探索（2026-12-03）
+
+承接第一阶段门槛的解法先行落地：**增量键口径定为不变**——执行签名仍为
+case×surf×adv（iteration_delta.signature），`actual_inputs` 是自由结构、进增量键等于
+措辞刷增量；失败签名只作聚类。探索的"新输入"靠**披露 + 候选**显形，不靠刷增量续命。
+
+**一、输入变体重打披露（`iteration_delta.py`）**
+
+- `attempts()` 提取 FINISH 的 `actual_inputs` 规范哈希（`input_digest`，sha256 前 16 位，
+  只用于披露与去重，**不是增量键也不是失败签名**）；
+- `round_delta()` 新增 `input_variant_retries` / `input_variant_attempt_ids`：同一签名
+  下换新输入重打（输入哈希不同于该签名全部历史取值）照常按重放处理、不计
+  `new_executions`，只披露——loop 的停机判定、门禁、预算口径零改动。
+
+**二、变体候选生成器（新脚本 `variant_leads.py`）**
+
+从台账 FINISH 机械派生输入变体候选（FAIL 源优先、PASS 源递进）：数值 ±1、量纲字段
+（cents/amount/count/…）取负、字符串 ±1 字符与空串；bool/None/容器跳过并披露。
+有界三重上限：`--max-leads`（默认 10）/ `--max-per-signature`（默认 4）/
+`--variants-per-lead`（默认 3），超出截断披露 `truncated`。历史去重：proposed_inputs
+哈希与该签名全部历史取值比对，打过的不再生成（变体链条每轮最多前进一格，不发散）。
+候选无判定字段（过 `scan_loop_products`，CLI 产物自检违规 exit 2）；台账必须验链
+（篡改 exit 2）；计划外 surf/ADV 照常生成但标 `unregistered_surface`/`unknown_adv`
+留痕，不静默、不入队。**候选不执行不入队**：裁决确认后经人工进入 exploration 清单或
+plan 义务，才成为下一轮真正的新签名执行——这是探索回流既有事实源链路的唯一通道。
+
+**三、loop 集成（`exploration_runner.py`）**
+
+每轮自动生成变体候选并写入 loop-log：`input_variant_retries`、
+`input_variant_attempt_ids`、`variant_leads`（生成摘要 + lead_ids）；
+`--leads-out <jsonl>` 可落盘候选。生成器产物违规视为生成器缺陷：直接拒绝本轮（exit 2），
+不降级成可恢复轮次状态。README scripts 清单同步登记（35→36 项）。
+
+**有界性论证（红线逐条）**：不新增停机条件——evaluate_stop 四条停机零改动，纯变体
+重打的轮次新增执行数为 0，连续 N 轮后 increment_zero 照常停机（有测试锁定）；预算
+照常累计（变体执行是 FINISH，probes 求和 + 水位线推进，budget_exhausted 兜底）；
+判定只在裁决——候选无判定字段，循环内不自我裁决；库外照常——变体从台账实际执行
+派生，不查探针登记表。
+
+**验证**：`tests/` 1310 项 + 446 subtests 全绿（新增 25 项：变体披露七态、生成器规则/
+去重/三重上限/计划外留痕/验链拒绝、loop 端到端含 increment_zero 照常停机）；bench
+`selfcheck.py` 42 项全绿。`bench` 未新增靶场缺陷——本阶段是探索机制，不是判据。
+
+**不变更**：执行签名与增量键、evaluate_stop 停机条件、attack_coverage、TOOL_VERSION、
+预算账本键名——全部未动。
+
+**本版不宣称的能力**：不宣称检出能力提升——变体候选的探索价值未经真实 A/B 验证；
+不宣称候选质量——机械规则（±1/取负/空串）只是最保守的邻近变体，是否值得执行由
+裁决决定；不宣称自动入队——候选到执行的通道是人工确认，无自动放行。
+
+**回退**：删除 `variant_leads.py` + 回退 loop 集成与 iteration_delta 披露字段即可，
+增量与停机语义在无本阶段改动时完全一致。
+
+### 未发布 · 第三阶段：受限复跑与最小化计划（2026-12-03）
+
+新脚本 `rework_plans.py`（replay / shrink 两子命令），只产计划、不执行、不判定。
+两个 Ephyra 锚点机械化（remember.rs / shrinking.rs 对应物，作用在计划层）：
+
+**一、受限复跑计划（replay，对应 remember.rs）**
+
+- 只对历史复核裁定为放弃（rejected）或未定（unresolved）的候选生成——复用
+  finding_summary 的聚类与末条裁定（口径一致）；
+- **回放"被丢弃"≠通过**：计划固化三态结果枚举（reproduced / not_reproduced /
+  precondition_unmet）与不翻案声明——被丢弃候选复跑再现也不自动翻案、不刷新
+  首败、不计为新的 PASS，翻案必须重新走裁决；
+- 复现条件取第一阶段落地的复现条件分组（版本+环境+数据初态+步骤条件，不含
+  结果码）；条件全空时显式披露 `reproduction_conditions_missing`，不静默当作
+  "有条件可复现"；
+- 有界：每候选复跑次数上限（--max-reruns，默认 2）+ 计划总数上限（--max-plans，
+  默认 20），超出截断披露；隔离要求在案（只读/隔离声明 + 复跑产出须 E1 才可引用）。
+
+**二、最小化计划（shrink，对应 shrinking.rs）**
+
+- **前置硬门槛：缩小前必须确认原失败可复现**——--repro-status 非 reproduced
+  （not_reproduced / precondition_unmet）直接拒绝生成缩减计划并说明"不撤销首败"；
+- 单变量缩减：每次只删一个非必要条件（步骤/输入）并要求验证复跑；必要前置
+  （required=true 或 kind=precondition）不进缩减集合——删掉必要前置使问题消失
+  等于没有最小化（finding-triage.md 口径）；超限截断披露 removal_truncated；
+- 证据绑定：计划固化"verified_minimal 必须绑定 minimization_evidence（引用验证
+  复跑的样本事件），缺证据不冒充已最小化"与"任一缩减候选验证失败记
+  reduce_failed、不撤销首败"——与第一阶段 finding_summary 的执行校验衔接：
+  计划层约束写法，汇总层机械校验。
+
+**边界（红线逐条）**：产物为计划/候选，无判定字段（过 scan_loop_products 同口径，
+CLI 产物自检违规 exit 2）；不新增停机条件、不改门禁、不改增量键；判定只发生在
+裁决；台账/事件解析复用 finding_summary.load_jsonl（utf-8-sig、坏行抛错）。
+
+**验证**：`tests/` 1328 项 + 448 subtests 全绿（新增 18 项 + 2 子测试：目标裁定
+筛选、三态枚举与不翻案声明、条件缺失披露、有界截断、末条一致、缩减硬门槛两态
+拒绝、单变量与前置保护、证据绑定文案、CLI 四条链路）；bench `selfcheck.py` 42 项
+全绿；README scripts 清单 36→37 项。
+
+**不变更**：停机条件、门禁语义、增量键、TOOL_VERSION——全部未动。
+
+**本版不宣称的能力**：不宣称复跑/缩减能自动翻案或自动销号——计划产物到执行到
+判定全程人工与裁决承担；不宣称三态复现结果已自动采集——复跑执行仍由 Agent 落
+台账，本脚本只在计划层固化口径；不宣称最小化能保证缩出——缩减失败是合法结局
+（reduce_failed，不撤销首败）。
+
+**回退**：删除 `rework_plans.py` 及 README 登记行即可；三个阶段各自独立可回退，
+门禁与停机语义在三阶段改动前后完全一致。
+
+**三阶段审核后修复（2026-12-03，审核结论：不破坏核心目标、红线零违反）**
+
+1. 复跑计划 basis 补"环境类误报"区分提示：rejected 口径含环境类误报——复跑现象
+   再现也可能只是环境/数据初态问题重现而非产品缺陷重现，不得直接作翻案依据，
+   区分由裁决裁定（防"现象再现=缺陷再现"误读）；
+2. `variant_leads` 摘要新增 `pass_source_leads` 单独披露 PASS 源候选数：假设已
+   held 的面，裁决可据此停止入队其递进变体，避免变体链每轮 +1 持续消耗预算。
+
+已确认不改的已知边界：纯变体重打 2 轮后 increment_zero 照常停机（候选留痕可作
+下轮种子，有界设计代价）；意图自检依赖中文措辞（漏报自检≠漏测，探针照常生成）；
+shrink 的 conditions 由人工提供不与事件机械核对（计划层定位，绑定 original_samples
+保证追溯）。

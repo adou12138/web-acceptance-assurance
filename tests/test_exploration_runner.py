@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import design_fingerprint as fp
 import exploration_runner as er
 import exploration_state as _EXP
+import iteration_delta as _DELTA
 
 
 def chain(rows):
@@ -578,6 +579,60 @@ class LoopCliTests(unittest.TestCase):
             row = json.loads(log_path.read_text(encoding="utf-8").splitlines()[0])
             self.assertEqual(row["new_executions"], 1)
             self.assertEqual(row["unregistered_expansion"], ["ATT-1"])
+
+    def test_input_variant_disclosed_and_variant_leads_generated(self):
+        """第二阶段：同签名换新输入重打披露为变体（仍不计增量）；loop 自动生成
+        变体候选摘要，--leads-out 落 JSONL；纯变体重打的轮次 increment_zero 照常停机。"""
+        import tempfile
+        rows = [
+            {"kind": "BEGIN", "attempt_id": "ATT-1", "case_id": "TC-1",
+             "intended_action": "打上界"},
+            {"kind": "FINISH", "attempt_id": "ATT-1", "case_id": "TC-1",
+             "status": "FAIL", "surf_id": "SURF-01", "adv_id": "ADV-01",
+             "actual_inputs": [{"field": "name", "value": "A" * 21}],
+             "evidence": [{"path": "/e/a.png", "sha256": "a" * 64}]},
+            {"kind": "BEGIN", "attempt_id": "ATT-2", "case_id": "TC-1",
+             "intended_action": "换 22 字符再打"},
+            {"kind": "FINISH", "attempt_id": "ATT-2", "case_id": "TC-1",
+             "status": "FAIL", "surf_id": "SURF-01", "adv_id": "ADV-01",
+             "actual_inputs": [{"field": "name", "value": "A" * 22}],
+             "evidence": [{"path": "/e/b.png", "sha256": "b" * 64}]},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            args, state_path, log_path = self._fixture(
+                Path(tmp), rows, obligations=("ADV-01",))
+            leads_out = Path(tmp) / "variant-leads.jsonl"
+            self.assertEqual(er.main(
+                args + ["--n-zero-rounds", "2", "--leads-out", str(leads_out)]), 0)
+            row = json.loads(log_path.read_text(encoding="utf-8").splitlines()[0])
+            # 同签名重打仍按重放处理：增量键不变，只有披露
+            self.assertEqual(row["new_executions"], 1)
+            self.assertEqual(row["input_variant_retries"], 1)
+            self.assertEqual(row["input_variant_attempt_ids"], ["ATT-2"])
+            summary = row["variant_leads"]
+            self.assertTrue(summary["lead_ids"])
+            self.assertEqual(summary["unregistered_surface"], 0)
+            self.assertFalse(summary["truncated"])
+            # 候选落盘且无判定字段
+            leads = [json.loads(line) for line in
+                     leads_out.read_text(encoding="utf-8").splitlines() if line.strip()]
+            self.assertTrue(leads)
+            self.assertEqual(_DELTA.scan_loop_products(leads), [])
+            extended = [v for lead in leads for v in lead["variants"]
+                        if v["transform"] == "extend"]
+            self.assertFalse(any(v["value"] == "A" * 22 for v in extended),
+                            "已执行过的 22 字符不得再生成（history 去重）")
+            self.assertTrue(any(v["value"] == "A" * 23 for v in extended),
+                            "22 字符的 extend 递进（23 字符）是合法新变体")
+            self.assertTrue(all(v["value"] != "A" * 21 for lead in leads
+                                for v in lead["variants"]),
+                            "历史已打过的输入组合不得重复生成")
+            # 纯变体重打的后续轮次：新增执行数为 0，increment_zero 照常停机
+            self.assertEqual(er.main(args + ["--n-zero-rounds", "2"]), 0)
+            self.assertEqual(er.main(args + ["--n-zero-rounds", "2"]), 0)
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertTrue(state["stopped"])
+            self.assertEqual(state["stop"]["code"], "increment_zero")
 
 
 class EventChainTests(unittest.TestCase):

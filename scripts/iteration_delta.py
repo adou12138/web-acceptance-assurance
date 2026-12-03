@@ -18,9 +18,17 @@
 - **计划外 ADV 披露**：`adv_id` 不在 plan 的 obligations 清单时记 `unknown_adv_ids`
   （照常计入增量，只标记不阻断）——堵「现造 ADV 号维持增量」的绕过；
   plan 无 obligations 字段时由 loop 侧记 `obligations_missing`，不得静默为零。
+- **输入变体重打（第二阶段披露）**：同一执行签名（case×surf×adv）下换新输入重打
+  （`actual_inputs` 规范哈希不同于该签名全部历史取值）记 `input_variant_retries`，
+  **照常按重放处理、不计入 new_executions**——增量键保持 case_id×surf_id×adv_id
+  不变（红线：actual_inputs 是自由结构，进增量键等于措辞刷增量；失败签名只作聚类，
+  也不作增量键）。披露只让有界探索的变体产物可见，不改变任何停机判定。
 - **循环产物**：只允许 raw 候选（现象/引用/证据/iteration_id），出现判定字段即视为
   该轮产物无效；禁用键集在采集阶段口径上补 accepted/accepted_by/triage_state。
 """
+import hashlib
+import json
+
 import phase_gate as _PG
 
 # 采集阶段禁判定口径的扩展：loop 候选同样不得携带裁决字段。
@@ -33,6 +41,21 @@ LOOP_NESTED_FORBIDDEN_KEYS = frozenset(_PG.NESTED_JUDGEMENT_KEYS) | {
     "accepted", "accepted_by", "triage_state"}
 
 EXECUTED_STATUSES = {"PASS", "FAIL"}
+
+
+def input_digest(actual_inputs):
+    """actual_inputs 的规范哈希（json sort_keys 后 sha256 前 16 位）。
+
+    只用于「同签名下是否换过输入」的披露与去重——**不是增量键**，也不是失败签名；
+    缺省/非数组返回 None（无法判定输入是否变化时不披露变体）。
+    """
+    if not isinstance(actual_inputs, list) or not actual_inputs:
+        return None
+    try:
+        canonical = json.dumps(actual_inputs, ensure_ascii=False, sort_keys=True)
+    except (TypeError, ValueError):
+        return None
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
 
 
 def _seq(event, fallback):
@@ -71,6 +94,7 @@ def attempts(events):
                 "oracle_source": event.get("oracle_source"),
                 "oracle_channel": event.get("oracle_channel"),
                 "evidence_sha256": hashes,
+                "input_digest": input_digest(event.get("actual_inputs")),
                 "seq": seq,
             }
     return records
@@ -132,6 +156,12 @@ def round_delta(events, plan_surfaces=None, since_seq=0, plan_adv_ids=None):
     new, replays = [], []
     seen_signatures = set(prior_signatures)
     seen_faces = set(prior_faces)
+    # 签名 → 已出现过的输入哈希集（历史 + 本轮）：判定「同签名换新输入重打」用。
+    signature_inputs = {}
+    for record in prior:
+        if record["input_digest"]:
+            signature_inputs.setdefault(signature(record), set()).add(record["input_digest"])
+    variant_retries = []
     for record in sorted(records.values(), key=lambda row: row["seq"]):
         if record["seq"] <= since or record["attempt_id"] in prior_ids:
             continue
@@ -141,9 +171,17 @@ def round_delta(events, plan_surfaces=None, since_seq=0, plan_adv_ids=None):
         face = (record["case_id"], record["surf_id"])
         if token in seen_signatures or (not token[2] and face in seen_faces):
             replays.append(record)
+            # 输入变体重打：签名已见过，但输入组合（规范哈希）是该签名下没打过的。
+            # 照常按重放处理（增量键不变），只披露。
+            digest = record["input_digest"]
+            if digest and digest not in signature_inputs.get(token, set()):
+                signature_inputs.setdefault(token, set()).add(digest)
+                variant_retries.append(record)
             continue
         seen_signatures.add(token)
         seen_faces.add(face)
+        if record["input_digest"]:
+            signature_inputs.setdefault(token, set()).add(record["input_digest"])
         new.append(record)
 
     # 披露项：证据哈希全部在历史出现过的新执行（重跑同一探针），不据此排除。
@@ -191,6 +229,9 @@ def round_delta(events, plan_surfaces=None, since_seq=0, plan_adv_ids=None):
         "new_attempt_ids": [record["attempt_id"] for record in new],
         "new_fail_count": len(fails),
         "fail_attempt_ids": [record["attempt_id"] for record in fails],
+        # 输入变体重打（第二阶段披露）：不计增量、不进停机，只让探索变体可见。
+        "input_variant_retries": len(variant_retries),
+        "input_variant_attempt_ids": [record["attempt_id"] for record in variant_retries],
         "oracle_executions": len(independent),
         "oracle_attempt_ids": [record["attempt_id"] for record in independent],
         "evidence_reused": evidence_reused,

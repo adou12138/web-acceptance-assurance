@@ -311,7 +311,13 @@ def validate():
 
 
 def probe_inputs(probe, field_override=None):
-    """展开探针的实际输入。写探针的返回值就是台账 actual_inputs 的值。"""
+    """展开探针的实际输入。写探针的返回值就是台账 actual_inputs 的值。
+
+    field_override 对两类来源一致生效：payload_set 型直接换字段名；固定 inputs
+    则把与探针声明字段（probe.field）同名的条目改写为覆盖字段——探针未声明
+    field 且全部条目共用一个字段名时，也按该字段改写。多字段探针（如 P-25 的
+    name+note）只改写与声明字段同名的部分，其余字段不动。
+    """
     field = field_override or probe.get("field")
     if probe.get("payload_set"):
         item = get_payload_set(probe["payload_set"])
@@ -324,7 +330,18 @@ def probe_inputs(probe, field_override=None):
                 "mime": item.get("mime"),
             }}]
         return [{"field": field, "value": value} for value in values]
-    return [dict(item) for item in probe.get("inputs", [])]
+    items = [dict(item) for item in probe.get("inputs", [])]
+    if field_override and items:
+        base_field = probe.get("field")
+        if base_field is None:
+            names = {str(item.get("field") or "") for item in items}
+            if len(names) == 1:
+                base_field = names.pop()
+        if base_field:
+            for item in items:
+                if item.get("field") == base_field:
+                    item["field"] = field_override
+    return items
 
 
 def snippet_text(name):

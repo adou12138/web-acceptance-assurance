@@ -58,9 +58,18 @@ class Clustering(unittest.TestCase):
 
 class Minimization(unittest.TestCase):
     def test_verified_minimal_marked(self):
-        events = [event("EVT-1", "FIND-1", reproduced=True, minimization="verified_minimal")]
+        events = [event("EVT-1", "FIND-1", reproduced=True, minimization="verified_minimal",
+                        minimization_evidence=["EVT-1"])]
         summary = fs.summarize(events, [])
         self.assertEqual(summary["candidates"][0]["minimization"], "verified_minimal")
+
+    def test_verified_minimal_without_evidence_not_marked(self):
+        """只打标签不带证据：不冒充已最小化，单独披露。"""
+        events = [event("EVT-1", "FIND-1", reproduced=True, minimization="verified_minimal")]
+        summary = fs.summarize(events, [])
+        cand = summary["candidates"][0]
+        self.assertNotEqual(cand["minimization"], "verified_minimal")
+        self.assertEqual(cand["minimization_evidence_missing"], ["EVT-1"])
 
     def test_reduce_failed_keeps_first_failure(self):
         events = [event("EVT-1", "FIND-1", reproduced=True),   # 首败（复现成功样本保留）
@@ -70,6 +79,51 @@ class Minimization(unittest.TestCase):
         self.assertEqual(cand["minimization"], "reduce_failed")
         self.assertNotEqual(cand["minimization"], "verified_minimal")
         self.assertIn("EVT-1", cand["clusters"][0]["samples"])  # 首败不撤销
+
+
+class ReviewOrdering(unittest.TestCase):
+    def test_last_review_wins(self):
+        """同一候选多条复核：判定认追加顺序末条（与门禁折叠口径一致）。"""
+        reviews = [{"finding_id": "FIND-1", "verdict": "accepted", "reviewer": "r1", "rationale": "a"},
+                   {"finding_id": "FIND-1", "verdict": "rejected", "reviewer": "r2", "rationale": "b"}]
+        summary = fs.summarize([event("EVT-1", "FIND-1")], reviews)
+        self.assertEqual(summary["candidates"][0]["verdict"], "rejected")
+        reviews.reverse()
+        summary = fs.summarize([event("EVT-1", "FIND-1")], reviews)
+        self.assertEqual(summary["candidates"][0]["verdict"], "accepted")
+
+
+class ClusterContext(unittest.TestCase):
+    def test_environment_split_keeps_clusters_apart(self):
+        """同结果码但环境不同：不进同一簇（避免把'换环境就好了'读成稳定复现）。"""
+        events = [event("EVT-1", "FIND-1", version="v1", entry="/a", role="admin",
+                        result_code="500", environment="staging"),
+                  event("EVT-2", "FIND-1", version="v1", entry="/a", role="admin",
+                        result_code="500", environment="prod")]
+        summary = fs.summarize(events, [])
+        self.assertEqual(summary["cluster_count"], 2)
+
+    def test_reproduction_group_not_split_by_result_code(self):
+        """失败聚类与复现条件分组分开：结果码变化不拆散复测分母。"""
+        events = [event("EVT-1", "FIND-1", version="v1", result_code="500", reproduced=True),
+                  event("EVT-2", "FIND-1", version="v1", result_code="400", reproduced=False),
+                  event("EVT-3", "FIND-1", version="v1", result_code="500", reproduced=False)]
+        summary = fs.summarize(events, [])
+        cand = summary["candidates"][0]
+        self.assertEqual(len(cand["clusters"]), 2, "失败聚类按结果码分簇")
+        groups = cand["reproduction_groups"]
+        self.assertEqual(len(groups), 1, "复现条件分组不含结果码")
+        self.assertEqual(groups[0]["reproduction"],
+                         {"successes": 1, "attempts": 3, "rate": 0.3333})
+
+    def test_initial_state_and_conditions_enter_repro_group_key(self):
+        """数据初态/步骤条件不同则复现条件分组分开。"""
+        events = [event("EVT-1", "FIND-1", version="v1", data_initial_state="空表",
+                        step_conditions="step1", reproduced=True),
+                  event("EVT-2", "FIND-1", version="v1", data_initial_state="已有数据",
+                        step_conditions="step1", reproduced=False)]
+        summary = fs.summarize(events, [])
+        self.assertEqual(len(summary["candidates"][0]["reproduction_groups"]), 2)
 
 
 class Verdicts(unittest.TestCase):

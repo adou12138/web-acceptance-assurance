@@ -26,7 +26,7 @@ def begin(attempt_id, case_id, action, seq):
 
 def finish(attempt_id, case_id, status, seq, surf_id="SURF-01",
            evidence=("a" * 64,), oracle_source="deterministic", channel=None,
-           method=None, adv_id=None):
+           method=None, adv_id=None, actual_inputs=None):
     event = {"kind": "FINISH", "attempt_id": attempt_id, "case_id": case_id,
              "status": status, "seq": seq, "surf_id": surf_id,
              "oracle_source": oracle_source,
@@ -38,6 +38,8 @@ def finish(attempt_id, case_id, status, seq, surf_id="SURF-01",
         event["method"] = method
     if adv_id:
         event["adv_id"] = adv_id
+    if actual_inputs is not None:
+        event["actual_inputs"] = actual_inputs
     return event
 
 
@@ -193,6 +195,98 @@ class RoundDeltaTests(unittest.TestCase):
         self.assertIsNone(delta.plan_surface_ids({}))
         with self.assertRaises(ValueError):
             delta.plan_surface_ids({"surfaces": "SURF-01"})
+
+
+class InputVariantTests(unittest.TestCase):
+    """第二阶段：输入变体重打披露——不计增量、不进停机，只让探索变体可见。"""
+
+    INPUTS_A = [{"field": "name", "value": "A" * 21}]
+    INPUTS_B = [{"field": "name", "value": "A" * 22}]
+
+    def test_same_signature_new_inputs_is_disclosed_variant_not_increment(self):
+        """同签名换新输入重打：仍按重放处理（增量键不变），但必须披露变体。"""
+        events = [
+            begin("A1", "TC-1", "打上界", 1),
+            finish("A1", "TC-1", "FAIL", 2, adv_id="ADV-01",
+                   actual_inputs=self.INPUTS_A),
+            begin("A2", "TC-1", "换 22 字符再打", 3),
+            finish("A2", "TC-1", "FAIL", 4, adv_id="ADV-01",
+                   evidence=("b" * 64,), actual_inputs=self.INPUTS_B),
+        ]
+        result = delta.round_delta(events)
+        self.assertEqual(result["new_executions"], 1)
+        self.assertEqual(result["replay_not_counted"], 1)
+        self.assertEqual(result["input_variant_retries"], 1)
+        self.assertEqual(result["input_variant_attempt_ids"], ["A2"])
+
+    def test_same_signature_same_inputs_rerun_not_variant(self):
+        events = [
+            begin("A1", "TC-1", "打上界", 1),
+            finish("A1", "TC-1", "FAIL", 2, adv_id="ADV-01",
+                   actual_inputs=self.INPUTS_A),
+            begin("A2", "TC-1", "原样重跑", 3),
+            finish("A2", "TC-1", "FAIL", 4, adv_id="ADV-01",
+                   evidence=("b" * 64,), actual_inputs=self.INPUTS_A),
+        ]
+        result = delta.round_delta(events)
+        self.assertEqual(result["replay_not_counted"], 1)
+        self.assertEqual(result["input_variant_retries"], 0)
+
+    def test_first_execution_with_inputs_not_variant(self):
+        events = [begin("A1", "TC-1", "打上界", 1),
+                  finish("A1", "TC-1", "PASS", 2, adv_id="ADV-01",
+                         actual_inputs=self.INPUTS_A)]
+        result = delta.round_delta(events)
+        self.assertEqual(result["new_executions"], 1)
+        self.assertEqual(result["input_variant_retries"], 0)
+
+    def test_replay_without_inputs_not_variant(self):
+        """无 actual_inputs 的重放无法判定输入是否变化：不披露变体。"""
+        events = [
+            begin("A1", "TC-1", "打上界", 1),
+            finish("A1", "TC-1", "PASS", 2, adv_id="ADV-01"),
+            begin("A2", "TC-1", "再跑", 3),
+            finish("A2", "TC-1", "PASS", 4, adv_id="ADV-01",
+                   evidence=("b" * 64,)),
+        ]
+        result = delta.round_delta(events)
+        self.assertEqual(result["replay_not_counted"], 1)
+        self.assertEqual(result["input_variant_retries"], 0)
+
+    def test_prior_variant_attempt_not_recounted_after_watermark(self):
+        """水位线之前的变体重打属于历史：下一轮不再重复披露。"""
+        events = [
+            begin("A1", "TC-1", "打上界", 1),
+            finish("A1", "TC-1", "FAIL", 2, adv_id="ADV-01",
+                   actual_inputs=self.INPUTS_A),
+            begin("A2", "TC-1", "换 22 字符再打", 3),
+            finish("A2", "TC-1", "FAIL", 4, adv_id="ADV-01",
+                   evidence=("b" * 64,), actual_inputs=self.INPUTS_B),
+        ]
+        result = delta.round_delta(events, since_seq=4)
+        self.assertEqual(result["new_executions"], 0)
+        self.assertEqual(result["input_variant_retries"], 0)
+
+    def test_variant_retries_do_not_feed_increment(self):
+        """纯变体重打的轮次新增执行数为 0：increment_zero 语义不变（不新增停机）。"""
+        events = [
+            begin("A1", "TC-1", "打上界", 1),
+            finish("A1", "TC-1", "FAIL", 2, adv_id="ADV-01",
+                   actual_inputs=self.INPUTS_A),
+            begin("A2", "TC-1", "换 22 字符再打", 3),
+            finish("A2", "TC-1", "FAIL", 4, adv_id="ADV-01",
+                   evidence=("b" * 64,), actual_inputs=self.INPUTS_B),
+        ]
+        result = delta.round_delta(events, since_seq=2)
+        self.assertEqual(result["new_executions"], 0)
+        self.assertEqual(result["input_variant_retries"], 1)
+
+    def test_input_digest_stable_and_none_for_empty(self):
+        self.assertEqual(delta.input_digest(self.INPUTS_A),
+                         delta.input_digest([{"value": "A" * 21, "field": "name"}]))
+        self.assertIsNone(delta.input_digest(None))
+        self.assertIsNone(delta.input_digest([]))
+        self.assertIsNone(delta.input_digest("name=A21"))
 
 
 class LoopProductScanTests(unittest.TestCase):

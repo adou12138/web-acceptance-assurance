@@ -8,11 +8,17 @@ JSONL），产出候选归簇、复现率 k/n、最小化状态与预算字段�
 entry/role/result_code/reproduced/minimization）在此宽松解析——缺省按空串/缺失处理。
 
 规则（对应 references/finding-triage.md 聚类与最小化一节）：
-- 归簇键 = 版本 + 契约/不变量 + 入口 + 角色 + 结果码；组内保留全部样本（含失败尝试）；
+- 归簇键 = 版本 + 契约/不变量 + 入口 + 角色 + 结果码 + 环境 + 数据初态 + 步骤条件；
+  同结果码但环境/初态/步骤条件不同的样本不进同一簇（避免把"换了环境就好了"
+  误读成稳定复现）；
+- 失败聚类与复现条件分组分开：复现率 k/n 按 版本+环境+数据初态+步骤条件 分组，
+  不含结果码——结果码变化（500→400）只改失败聚类的形状，不拆散复测分母；
 - 同结果码但不同入口不自动合并，只标 suspected_duplicate（疑似重复），合并须人工裁定；
-- 复现率 k/n：k=复现成功次数，n=同版本/环境/步骤下全部实际尝试（失败尝试保留在 n 中）；
-- 最小化状态：只有 verified_minimal 可标"已最小化"；缩减失败（reduce_failed）不撤销首败，
-  状态不得标 verified_minimal；
+- 复核记录多条时判定认追加顺序末条（与门禁折叠口径一致，finding-triage.md）；
+- 最小化状态：只有 verified_minimal 可标"已最小化"，且必须绑定具体样本证据
+  （minimization_evidence 非空，引用被保留的样本事件）；只打标签不带证据的
+  标签单独披露（minimization_evidence_missing），不冒充已最小化；
+  缩减失败（reduce_failed）不撤销首败，状态不得标 verified_minimal；
 - 预算字段：probes_used（该候选的事件/探针数）、evidence_count（证据路径总数）。
 
 CLI：
@@ -27,7 +33,10 @@ import json
 from pathlib import Path
 import sys
 
-CLUSTER_KEY_FIELDS = ("version", "contract", "entry", "role", "result_code")
+CLUSTER_KEY_FIELDS = ("version", "contract", "entry", "role", "result_code",
+                      "environment", "data_initial_state", "step_conditions")
+# 复现条件分组：结果码不参与——失败聚类形状与复测分母分离。
+REPRODUCTION_KEY_FIELDS = ("version", "environment", "data_initial_state", "step_conditions")
 VERDICTS = ("accepted", "rejected", "unresolved")
 
 
@@ -51,12 +60,16 @@ def _field(record, name):
 
 
 def cluster_events(events):
-    """纯函数：把带 finding_id 的事件按候选归簇，返回 {finding_id: [cluster, ...]}。
+    """纯函数：把带 finding_id 的事件按候选归簇，返回 (clusters, repro_groups)。
 
-    cluster 含键字段、全部样本（事件 ID 保留原顺序）、逐簇复现 k/n。
+    clusters: {finding_id: [cluster, ...]}，cluster 含归簇键（含结果码）、
+    全部样本（事件 ID 保留原顺序）、逐簇复现 k/n。
+    repro_groups: {finding_id: [group, ...]}，复现条件分组键不含结果码
+    （版本+环境+数据初态+步骤条件），结果码变化不拆散复测分母。
     不修改输入。
     """
     clusters = {}
+    repro_groups = {}
     for event in events:
         if not isinstance(event, dict):
             continue
@@ -71,9 +84,19 @@ def cluster_events(events):
             bucket.append(existing)
         existing["samples"].append(_field(event, "event_id") or f"row{len(existing['samples'])}")
         existing["attempts"] += 1
-        if event.get("reproduced") is True:
+        reproduced = event.get("reproduced") is True
+        if reproduced:
             existing["reproduced_true"] += 1
-    return clusters
+        rkey = {name: _field(event, name) for name in REPRODUCTION_KEY_FIELDS}
+        rbucket = repro_groups.setdefault(finding_id, [])
+        rexisting = next((g for g in rbucket if g["key"] == rkey), None)
+        if rexisting is None:
+            rexisting = {"key": rkey, "successes": 0, "attempts": 0}
+            rbucket.append(rexisting)
+        rexisting["attempts"] += 1
+        if reproduced:
+            rexisting["successes"] += 1
+    return clusters, repro_groups
 
 
 def _rate(k, n):
@@ -105,19 +128,21 @@ def summarize(events, reviews):
     """纯函数内核：events/reviews 为已解析记录列表，返回汇总 dict。不修改输入。"""
     events = [e for e in events or [] if isinstance(e, dict)]
     reviews = [r for r in reviews or [] if isinstance(r, dict)]
-    clusters = cluster_events(events)
+    clusters, repro_groups = cluster_events(events)
 
+    # 复核多条时末条生效（追加顺序为准，与门禁折叠口径一致）。
     verdict_by_finding = {}
     for review in reviews:
         finding_id = _field(review, "finding_id")
         if finding_id and review.get("verdict") in VERDICTS:
-            verdict_by_finding.setdefault(finding_id, review.get("verdict"))
+            verdict_by_finding[finding_id] = review.get("verdict")
 
     candidates = []
     for finding_id in sorted(clusters):
         rows = [e for e in events if _field(e, "finding_id") == finding_id]
         minimized = ""
         reduce_failed = False
+        evidence_missing = []
         probes_used = len(rows)
         evidence_count = sum(len(e.get("evidence_paths") or []) for e in rows)
         attempts = len(rows)
@@ -125,7 +150,12 @@ def summarize(events, reviews):
         for event in rows:
             status = _field(event, "minimization")
             if status == "verified_minimal":
-                minimized = "verified_minimal"
+                evidence = event.get("minimization_evidence")
+                if isinstance(evidence, list) and evidence:
+                    # 已最小化必须绑定具体样本证据，只打标签不算数。
+                    minimized = "verified_minimal"
+                else:
+                    evidence_missing.append(_field(event, "event_id") or "(无事件ID)")
             elif status == "reduce_failed":
                 reduce_failed = True
         if reduce_failed:
@@ -146,8 +176,22 @@ def summarize(events, reviews):
                 }
                 for c in sorted(clusters[finding_id], key=lambda c: tuple(c["key"].values()))
             ],
+            # 复现条件分组：与失败聚类分开，结果码变化不拆散复测分母。
+            "reproduction_groups": [
+                {
+                    "key": g["key"],
+                    "reproduction": {
+                        "successes": g["successes"],
+                        "attempts": g["attempts"],
+                        "rate": _rate(g["successes"], g["attempts"]),
+                    },
+                }
+                for g in sorted(repro_groups.get(finding_id, []),
+                                key=lambda g: tuple(g["key"].values()))
+            ],
             "reproduction": {"successes": successes, "attempts": attempts, "rate": _rate(successes, attempts)},
             "minimization": minimized or None,
+            "minimization_evidence_missing": evidence_missing or None,
             "budget": {"probes_used": probes_used, "evidence_count": evidence_count},
         }
         candidates.append(candidate)
@@ -171,12 +215,15 @@ def summarize(events, reviews):
         "notes": [
             "unresolved 候选单列：不计有效缺陷也不计误报（finding-triage.md 口径）",
             "疑似重复仅并列提示，不自动合并销号",
-            "复现率分母含失败尝试；缩减失败不撤销首败",
+            "复现率分母含失败尝试；失败聚类与复现条件分组分开，结果码变化不拆散复测分母",
+            "复核多条时判定认追加顺序末条（与门禁折叠口径一致）",
+            "verified_minimal 必须绑定 minimization_evidence 样本证据，缺证据的标签单独披露",
         ],
     }
 
 
 CSV_COLUMNS = ("finding_id", "verdict", "version", "contract", "entry", "role", "result_code",
+               "environment", "data_initial_state", "step_conditions",
                "samples", "successes", "attempts", "reproduction_rate", "minimization",
                "probes_used", "evidence_count", "suspected_duplicate_of")
 
@@ -195,6 +242,9 @@ def to_csv_rows(summary):
                 "entry": key["entry"],
                 "role": key["role"],
                 "result_code": key["result_code"],
+                "environment": key["environment"],
+                "data_initial_state": key["data_initial_state"],
+                "step_conditions": key["step_conditions"],
                 "samples": ";".join(cluster["samples"]),
                 "successes": cluster["reproduction"]["successes"],
                 "attempts": cluster["reproduction"]["attempts"],

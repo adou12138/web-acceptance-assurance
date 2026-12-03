@@ -4,13 +4,18 @@
 变形后的请求描述，供拿到写授权后逐个手工执行。所有结果都带
 `executed: false`，脚本永远不会替调用方发出去。
 
-六类变形与要打的契约：
-- swap_resource_id：换资源 ID → 越权/对象级权限；
-- drop_required：删必填字段 → 服务端校验是否只靠前端；
-- add_extra：加多余字段 → 服务端是否按 payload 放行（mass assignment）；
-- change_status：改状态字段 → 非法状态迁移；
-- type_pollution：类型污染 → 500 或静默丢包；
-- oversize：超长值 → 截断/入库失败/DoS 面。
+六类变形与目标违规维度（target 字段；变体标什么维度，不靠 note 措辞猜）：
+- swap_resource_id：换资源 ID → target=object_level_authorization（对象级权限）；
+- drop_required：删字段 → target=field_presence_validation（字段缺失校验）。
+  删哪个字段不等于它就是必填——是否触发"必填"拒绝由服务端校验判定，
+  变体只承诺"该字段从请求中消失"；
+- add_extra：加多余字段 → target=mass_assignment（越权字段放行）；
+- change_status：改状态字段 → target=illegal_state_transition（非法状态迁移）；
+- type_pollution：类型污染 → target=type_validation（类型校验）；
+- oversize：超长值 → target=length_limit（长度上限/截断）。
+
+无变化变体（no_change=true）：变体与原请求完全相同时照常输出但显式标注，
+不静默丢弃也不混入有效变形计数——例如把 status 改回它已有的值。
 """
 
 from __future__ import annotations
@@ -24,6 +29,16 @@ STATUS_VALUES = ("draft", "pending", "approved", "rejected", "cancelled",
                  "paid", "refunded", "closed", "deleted")
 EXTRA_FIELDS = ("role", "is_admin", "tenant_id", "owner_id", "version",
                 "created_at", "deleted", "price_cents", "amount_cents")
+
+# 变形类别 → 目标违规维度（机器可读，判定/归簇引用这个字段而不是解析 note 文案）
+MUTATION_TARGETS = {
+    "swap_resource_id": "object_level_authorization",
+    "drop_required": "field_presence_validation",
+    "add_extra": "mass_assignment",
+    "change_status": "illegal_state_transition",
+    "type_pollution": "type_validation",
+    "oversize": "length_limit",
+}
 
 
 def _parse_body(body):
@@ -87,11 +102,26 @@ def mutate(record):
     base = {"url": url, "method": method, "headers": headers, "executed": False}
     results = []
 
+    def _same_as_original(item):
+        """变体与原请求完全相同（url 与 body 逐值一致）则为无变化变体。"""
+        if item.get("url") != url:
+            return False
+        return json.dumps(item.get("body"), ensure_ascii=False, sort_keys=True) == \
+            json.dumps(body, ensure_ascii=False, sort_keys=True)
+
     def add(kind, note, **changes):
         item = dict(base)
         item.update(changes)
         item["mutation"] = kind
+        item["target"] = MUTATION_TARGETS[kind]
         item["note"] = note
+        if _same_as_original(item):
+            # 无变化变体：照常输出并显式标注，不静默丢弃——执行层可据此跳过，
+            # 但生成层不替它做决定。
+            item["no_change"] = True
+            item["note"] = f"{note}（变体与原请求相同，无差异，仅留痕）"
+        else:
+            item["no_change"] = False
         results.append(item)
 
     swapped = _swap_id(url)
@@ -104,7 +134,9 @@ def mutate(record):
             continue
         reduced = copy.deepcopy(body)
         reduced.pop(key, None)
-        add("drop_required", f"删必填字段 {key}，核对服务端校验", body=reduced)
+        # 删字段≠删必填：该字段是否必填由服务端校验判定，变体只承诺字段消失。
+        add("drop_required", f"删字段 {key}，核对服务端字段缺失校验（是否必填由服务端判定）",
+            body=reduced)
 
     extra = copy.deepcopy(body)
     for field in EXTRA_FIELDS:
@@ -169,7 +201,9 @@ def main(argv=None):
         print("--input 须为请求记录数组或 {\"requests\": [...]} 包装", file=sys.stderr)
         return 2
     result = mutate_many(records)
+    no_change_count = sum(1 for item in result if item.get("no_change"))
     text = json.dumps({"generated": len(result), "executed": False,
+                       "no_change_count": no_change_count,
                        "mutations": result}, ensure_ascii=False, indent=2)
     if args.output:
         open(args.output, "w", encoding="utf-8").write(text)
