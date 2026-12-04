@@ -106,6 +106,17 @@
 
 **反馈对账**：拿到外部反馈/缺陷列表时，先按“类别 → 落在哪个测试维度（positive/boundary/exception/permission/combo/ui_content/usability/accessibility/data_consistency/regression）”做对账表：每条反馈标注“本轮已覆盖（对应 TC/PATH）或未覆盖（归因：路径豁免/控件未盘点/模式未列）”；对账结果并入本批次设计决策——未覆盖高发区按 `methodology.md` 的「异常路径构造四问」「bug 高发模式补集」「支撑设施控件盘点」补设计，或按 `case-data-contract.md` 的 not_applicable 对象形态补举证。报告中呈现时按 `output-templates.md` 的「报告歧义对账」节输出。
 
+**漏网归因（对账扩展，不另建口径）**：后续发现的缺陷（外部反馈/线上问题/复测新发现）在对账表多记一列 `missed_by`，取值必须是下列四种可机械反查的形态之一：
+
+| `missed_by` 形态 | 含义 | 回填去向 |
+|---|---|---|
+| `gap:<gap_id>` | 统一缺口视图里某个应覆盖未覆盖项放过了它 | `gap_view.py` 的缺口分类（反查 id 必须存在，否则校验披露） |
+| `attack_surface:<surf_id>` | 该风险面没有登记攻击假设 / 没打 | ATK 候选（按 `adversarial-testing.md` 登记） |
+| `weak_assertion:<AS-id>` | 某条断言太弱，注入了故障也不报警 | `assertion_mutation.py` 的抽样与杀伤率复盘 |
+| `unreachable:<授权\|环境\|数据>` | 当时不可达，不是漏测 | 附当时的授权/环境/数据记录，不冒充产品问题 |
+
+归因必须带**版本溯源**（哪版需求 `design_hash`/需求条目、哪版判据 `tool_version` 下漏的），且不得覆盖未闭环的首败记录——归因是补充说明，不是翻案。归因结果回填对应知识库（ATK / business-pitfalls 的知识输入定位不变 / 统一缺口视图的分类修正），`business-pitfalls.md` 仍是"攻击假设的知识输入，不是逐项检查表"。`gap_view.py --attribution` 对 `gap:`/`weak_assertion:` 两类做机械反查校验：反查不到、编号形态不符或缺原因的条目进 `attribution_gaps` 如实披露，不判缺陷。
+
 ## 6. 六步动作清单（规则原文，供执行时逐条核对）
 
 ## 工作流程

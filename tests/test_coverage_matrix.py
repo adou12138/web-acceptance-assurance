@@ -38,6 +38,14 @@ class CoverageMatrixTests(unittest.TestCase):
         self.assertFalse(matrix["layer_matrix"]["L4"]["counts_as_covered"])
         self.assertEqual(matrix["counts"]["features"], 3)
 
+    def test_design_basis_recorded(self):
+        """矩阵记录基于哪版需求：dirty/缺口视图据此追溯需求版本。"""
+        cases = copy.deepcopy(self.cases)
+        cases.setdefault("meta", {})["id"] = "DSN-X"
+        cases["meta"]["version"] = "v2"
+        matrix = self.matrix(cases)
+        self.assertEqual(matrix["design_basis"], {"id": "DSN-X", "version": "v2"})
+
     def test_l1_gap_when_feature_has_no_l1_case(self):
         cases = copy.deepcopy(self.cases)
         for tc in cases["testcases"]:

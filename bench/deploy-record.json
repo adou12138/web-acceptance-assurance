@@ -1,0 +1,10 @@
+{
+  "generated_at": "2026-12-04T14:09:32+08:00",
+  "task": "0-1 bench 部署与可达性记录",
+  "server": "bench/app/server.py",
+  "endpoint": "http://127.0.0.1:8765",
+  "state_reset_endpoint": "/__reset",
+  "get_root": 200,
+  "post_reset": 200,
+  "deployed": true
+}

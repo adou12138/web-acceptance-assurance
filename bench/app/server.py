@@ -437,10 +437,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urllib.parse.urlparse(self.path).path
         payload = self._payload()
+        # reset() 自带 LOCK，而 threading.Lock 不可重入——必须放在外层锁之外，
+        # 否则 /__reset 会自死锁并超时（2026-12-04 部署验证发现）。
+        if path == "/__reset":
+            reset()
+            return self._send(200, {"ok": True})
         with LOCK:
-            if path == "/__reset":
-                reset()
-                return self._send(200, {"ok": True})
             if path == "/api/names":
                 return self._send(*create_name(payload))
             if path == "/api/tasks":

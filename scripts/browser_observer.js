@@ -69,6 +69,7 @@
       list_params: [],
       status_words: [],
       links: { edges: [], shared_apis: [] },
+      storage: { local: [], session: [] },
       note: note || '未采集攻击面：需要在浏览器内运行 collect()，或向 evaluateFacts 传入 attackSurface'
     };
   }
@@ -119,6 +120,15 @@
         : [],
       selector: cleanText(item.selector, 200) || null
     })).filter(item => item.name);
+    // 存储签名（v1.62 增量5）：只采集 key 名与值长度，不存原值、不点击、不写。
+    // 页面状态指纹需要这部分区分"两个 URL 相同的状态"；不可读（跨域/隐私模式）时留空。
+    const storage = isRecord(raw.storage) ? raw.storage : {};
+    const normalizeStorage = (list) => recordList(list, ATTACK_SURFACE_LIMITS.controls)
+      .map(item => ({key: cleanText(item.key, 120),
+                     length: Number.isInteger(item.length) ? item.length : 0}))
+      .filter(item => item.key);
+    result.storage = {local: normalizeStorage(storage.local),
+                      session: normalizeStorage(storage.session)};
     const seenWords = new Set();
     result.status_words = recordList(raw.status_words, ATTACK_SURFACE_LIMITS.status_words).map(item => ({
       word: cleanText(item.word, 60),
@@ -636,7 +646,22 @@
     function collectAttackSurface() {
       const surface = { status: facts.scan && facts.scan.truncated ? 'incomplete' : 'collected',
         constraints: [], ids: [], controls: [], list_params: [], status_words: [],
-        links: { edges: [], shared_apis: [] } };
+        links: { edges: [], shared_apis: [] }, storage: { local: [], session: [] } };
+      // 只读存储签名：key 名 + 值长度；读不到时留空，绝不写入或用点击触发。
+      for (const [areaName, bucket] of [['localStorage', 'local'], ['sessionStorage', 'session']]) {
+        try {
+          const store = window[areaName];
+          if (!store) continue;
+          for (let index = 0; index < store.length; index += 1) {
+            const key = store.key(index);
+            if (key === null) continue;
+            surface.storage[bucket].push({
+              key: cleanText(key, 120),
+              length: (store.getItem(key) || '').length
+            });
+          }
+        } catch (_) { /* 跨域/隐私模式不可读：留空，不猜 */ }
+      }
       let pageUrl;
       try { pageUrl = new URL(facts.url); } catch (_) { pageUrl = null; }
       const baseOrigin = pageUrl ? pageUrl.origin : '';

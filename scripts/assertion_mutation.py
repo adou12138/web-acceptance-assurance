@@ -33,17 +33,62 @@ from pathlib import Path
 DEFAULT_SAMPLE_RATE = 0.5
 DEFAULT_MIN_KILL_RATE = 0.8
 
+# v1.62 增量6：关键断言加权。权重**只从已登记事实机械派生**（这三个字段由执行
+# 台账/对抗 plan 产生），不接受任何智能体自标语义标签（importance/criticality 之类
+# 一律忽略）——否则"给容易的断言标关键"就能稀释样本。
+CRITICAL_PATH_TYPES = {"permission", "data_consistency"}
+WEIGHT_FACT_FIELDS = ("path_type", "surface_risk", "oracle_source")
+
 
 def _sample_key(ident, seed=""):
     return hashlib.sha256(f"{seed}|{ident}".encode("utf-8")).hexdigest()
 
 
-def select_sample(assertions, rate=DEFAULT_SAMPLE_RATE, seed=""):
-    """按哈希排序取前 rate 比例：同一批输入永远得到同一批抽样，但不由人挑。"""
+def derive_weight(item):
+    """从单条断言的已登记事实派生权重（>=1）。无事实字段时恒为 1。"""
+    weight = 1
+    if str(item.get("path_type") or "") in CRITICAL_PATH_TYPES:
+        weight += 2
+    if str(item.get("surface_risk") or "").lower() == "high":
+        weight += 2
+    if str(item.get("oracle_source") or "") == "independent":
+        weight += 1
+    return weight
+
+
+def derive_weights(assertions):
+    """返回 (weights, sources)：sources 逐步记录每条断言的派生依据，随产物披露。"""
+    weights, sources = {}, {}
+    for item in assertions:
+        ident = str(item.get("id") or "").strip()
+        weight = derive_weight(item)
+        weights[ident] = weight
+        if weight > 1:
+            reasons = []
+            if str(item.get("path_type") or "") in CRITICAL_PATH_TYPES:
+                reasons.append(f"path_type={item['path_type']}")
+            if str(item.get("surface_risk") or "").lower() == "high":
+                reasons.append("surface_risk=high")
+            if str(item.get("oracle_source") or "") == "independent":
+                reasons.append("oracle_source=independent")
+            sources[ident] = {"weight": weight, "basis": reasons}
+    return weights, sources
+
+
+def select_sample(assertions, rate=DEFAULT_SAMPLE_RATE, seed="", weights=None):
+    """按哈希排序取前 rate 比例：同一批输入永远得到同一批抽样，但不由人挑。
+
+    v1.62 加权：有关键事实的断言排在前面（权重降序），同等权重仍按哈希排序。
+    权重全为 1（无关键事实字段）时排序退化为纯哈希升序——**与旧版完全一致**，
+    所以"权重置 1 即回退均匀抽样"是机械成立的。
+    """
     if not 0 < rate <= 1:
         raise ValueError("sample_rate 必须在 (0, 1] 内")
     required = [item for item in assertions if item.get("required", True)]
-    ordered = sorted(required, key=lambda item: _sample_key(item["id"], seed))
+    if weights is None:
+        weights = derive_weights(required)[0]
+    ordered = sorted(required, key=lambda item: (
+        -int(weights.get(item["id"], 1)), _sample_key(item["id"], seed)))
     count = max(1, round(len(ordered) * rate)) if ordered else 0
     return ordered[:count]
 
@@ -63,15 +108,20 @@ def analyse(assertions, records, rate=DEFAULT_SAMPLE_RATE, min_kill_rate=DEFAULT
         if ident in seen:
             raise ValueError(f"assertions[{index}].id 重复：{ident}")
         seen.add(ident)
-        cleaned.append({"id": ident, "case_id": str(item.get("case_id") or ""),
-                        "check": str(item.get("check") or ""),
-                        "required": bool(item.get("required", True))})
+        row = {"id": ident, "case_id": str(item.get("case_id") or ""),
+               "check": str(item.get("check") or ""),
+               "required": bool(item.get("required", True))}
+        for key in WEIGHT_FACT_FIELDS:
+            if item.get(key) is not None:
+                row[key] = item[key]
+        cleaned.append(row)
     if records is None:
         records = {}
     if not isinstance(records, dict):
         raise ValueError("records 必须为 {断言ID: 验证记录} 对象")
 
-    sample = select_sample(cleaned, rate, seed)
+    weights, weight_sources = derive_weights(cleaned)
+    sample = select_sample(cleaned, rate, seed, weights)
     results, killed, survived, missing = [], 0, [], []
     for item in sample:
         record = records.get(item["id"])
@@ -127,6 +177,9 @@ def analyse(assertions, records, rate=DEFAULT_SAMPLE_RATE, min_kill_rate=DEFAULT
         "kill_rate": kill_rate,
         "min_kill_rate": min_kill_rate,
         "unsampled_required": unsampled,
+        "weighted": any(value > 1 for value in weights.values()),
+        "weights": dict(sorted(weights.items())),
+        "weight_sources": weight_sources,
         "results": results,
         "gaps": gaps,
         "verdict_ceiling": "待核实" if gaps else "通过",

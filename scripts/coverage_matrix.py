@@ -415,9 +415,12 @@ def build_matrix(cases, policy=None, source=None):
                      "target": gap["target"], "reason": gap["reason"],
                      "gap_id": gap["gap_id"], "state": gap["state"],
                      "source": "coverage_gaps"})
+    meta = cases.get("meta") if isinstance(cases.get("meta"), dict) else {}
     return {
         "generated_at": _dt.datetime.now().astimezone().isoformat(timespec="seconds"),
         "source": str(source) if source else "",
+        "design_basis": {"id": str(meta.get("id") or ""),
+                         "version": str(meta.get("version") or "")},
         "applicability_declared": bool(cases.get("applicability")),
         "counts": {
             "testcases": len([c for c in (cases.get("testcases") or []) if isinstance(c, dict)]),

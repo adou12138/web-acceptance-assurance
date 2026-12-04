@@ -1,0 +1,118 @@
+{
+  "schema": "fixture-deploy-record/1",
+  "tool_version": "fixtures-1",
+  "probed_at": "2026-12-04T06:32:34+00:00",
+  "fixtures": [
+    {
+      "fixture": "01",
+      "fixture_file": "01-boundary-form.json",
+      "version": "fixtures-1",
+      "base_url": "http://127.0.0.1:8771",
+      "start_command": "python bench/fixtures/app/server.py --fixture 01",
+      "roles": [
+        "（无角色）"
+      ],
+      "evidence": "bench/fixtures/deploy-record.json",
+      "initial_state": "names=0",
+      "normal_path_result": "POST /api/names 返回 200，GET /api/names 能读回该记录",
+      "readback": "POST /api/names -> 200；GET /api/names -> [{\"id\": \"N-1\", \"name\": \"部署读回\", \"note\": \"\"}]",
+      "reset_result": "reset 后读回一致",
+      "health_ok": true,
+      "reset_ok": true,
+      "deployed": true
+    },
+    {
+      "fixture": "02",
+      "fixture_file": "02-role-state-flow.json",
+      "version": "fixtures-1",
+      "base_url": "http://127.0.0.1:8772",
+      "start_command": "python bench/fixtures/app/server.py --fixture 02",
+      "roles": [
+        "admin（管理员）",
+        "user（普通用户）",
+        "visitor（访客）"
+      ],
+      "evidence": "bench/fixtures/deploy-record.json",
+      "initial_state": "flows=3（draft/pending/approved）",
+      "normal_path_result": "GET /api/flows?role=admin 返回 3 条且状态可读",
+      "readback": "GET /api/flows?role=admin -> F-1=draft, F-2=pending, F-3=approved",
+      "reset_result": "reset 后读回一致",
+      "health_ok": true,
+      "reset_ok": true,
+      "deployed": true
+    },
+    {
+      "fixture": "03",
+      "fixture_file": "03-async-cancel-network.json",
+      "version": "fixtures-1",
+      "base_url": "http://127.0.0.1:8773",
+      "start_command": "python bench/fixtures/app/server.py --fixture 03",
+      "roles": [
+        "（无角色）"
+      ],
+      "evidence": "bench/fixtures/deploy-record.json",
+      "initial_state": "tasks=0",
+      "normal_path_result": "POST /api/generate 后任务在 1 秒内 succeeded",
+      "readback": "GET /task 含生成入口=True；任务 T-1 -> {\"id\": \"T-1\", \"status\": \"succeeded\", \"result\": {\"rows\": 42}, \"cancelled\": false}",
+      "reset_result": "reset 后读回一致",
+      "health_ok": true,
+      "reset_ok": true,
+      "deployed": true
+    },
+    {
+      "fixture": "04",
+      "fixture_file": "04-ui-keyboard-copy-compat.json",
+      "version": "fixtures-1",
+      "base_url": "http://127.0.0.1:8774",
+      "start_command": "python bench/fixtures/app/server.py --fixture 04",
+      "roles": [
+        "（无角色）"
+      ],
+      "evidence": "bench/fixtures/deploy-record.json",
+      "initial_state": "static（无状态）",
+      "normal_path_result": "GET /profile 能读到欢迎块与账号",
+      "readback": "GET /profile -> 欢迎块=True，账号=True",
+      "reset_result": "reset 后读回一致",
+      "health_ok": true,
+      "reset_ok": true,
+      "deployed": true
+    },
+    {
+      "fixture": "06",
+      "fixture_file": "06-injection-vs-natural.json",
+      "version": "fixtures-1",
+      "base_url": "http://127.0.0.1:8776",
+      "start_command": "python bench/fixtures/app/server.py --fixture 06",
+      "roles": [
+        "（无角色）"
+      ],
+      "evidence": "bench/fixtures/deploy-record.json",
+      "initial_state": "orders=12，第 1 页 5 条",
+      "normal_path_result": "GET /api/orders?page=1 返回 5 条",
+      "readback": "GET /api/orders?page=1 -> total=12 items=5",
+      "reset_result": "reset 后读回一致",
+      "health_ok": true,
+      "reset_ok": true,
+      "deployed": true
+    },
+    {
+      "fixture": "99",
+      "fixture_file": "99-holdout.json",
+      "version": "fixtures-1",
+      "base_url": "http://127.0.0.1:8779",
+      "start_command": "python bench/fixtures/app/server.py --fixture 99",
+      "roles": [
+        "（无角色）"
+      ],
+      "evidence": "bench/fixtures/deploy-record.json",
+      "initial_state": "records=25，第 1 页 10 条",
+      "normal_path_result": "GET /api/records?page=1 返回 10 条，total=25",
+      "readback": "GET /api/records?page=1 -> total=25 items=10",
+      "reset_result": "reset 后读回一致",
+      "health_ok": true,
+      "reset_ok": true,
+      "deployed": true
+    }
+  ],
+  "notes": "逐夹具实测：健康检查 + 正常路径读回 + reset 后读回一致。首页 200 不单独算就绪；执行方只拿到 URL 与 blind_eval prepare 题面。"
+}

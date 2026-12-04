@@ -71,6 +71,7 @@ DELIVERY_ROLES = (
     {"role": "ledger_summary", "phase": "execute", "label": "执行统计", "glob": "ledger-summary.json", "required": True},
     {"role": "attack_coverage", "phase": "execute", "label": "攻击覆盖", "glob": "attack-coverage.csv", "required": True},
     {"role": "collection", "phase": "execute", "label": "动作级采集记录", "glob": "collection-records.jsonl", "required": False},
+    {"role": "gap_view", "phase": "execute", "label": "发现缺口视图", "glob": "gap-view.json", "required": False},
     {"role": "findings", "phase": "adjudicate", "label": "裁决明细", "glob": "findings.jsonl", "required": True},
     {"role": "verdict", "phase": "adjudicate", "label": "裁决结果", "glob": "裁决结果.csv", "required": True},
     {"role": "report_md", "phase": "adjudicate", "label": "验收报告", "glob": "验收报告.md", "required": True},

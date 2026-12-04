@@ -452,20 +452,31 @@ def _gate(rows, executed_views, executed_cells=None, rulings=None, view_scope=No
 # 下一步——收尾仍有 3 项可执行（含 1 项高风险）照样结束。这里把「还剩什么可做」变成
 # 带重排依据的确定性清单：排除前置不满足/副作用待核对/被阻塞项，按风险→复现候选→
 # 稳定 ID 排序；阻塞项单独列出复查条件，异常候选单列追踪动作。
-def _next_actions(rows, gate, failed):
+def _next_actions(rows, gate, failed, seen_fingerprints=None):
     """按风险与异常线索排序的可执行清单；判定业务仍由专家负责。
 
     FAIL 条目本身不可执行，不进 ordered；与 FAIL 用例同 case_id 的待执行项
     视为异常跟进，同级风险下排前——把「发现 0 分档异常 → 补测 5」这类判别
     动作提到普通待执行之前。
+
+    v1.62 增量5：同风险同级下按**状态指纹新颖度**（未见过的排前）作次级键。
+    指纹只是排序键——**不剔除任何行**，`gate.signal_probe.sampled` 单元与必选
+    遍历单元即使指纹已见也照常保留在 ordered 里，避免给门禁复测开绕过通道。
+    行上无 `fingerprint` 字段时新颖度同值，顺序与旧版完全一致。
     """
+    seen = set(seen_fingerprints or ())
+
+    def _novelty(row):
+        fp = str(row.get("fingerprint") or "").strip()
+        return 0 if (fp and fp not in seen) else 1
     fail_cases = {row.get("case_id") for row in rows
                   if row["status"] == "FAIL" and row.get("case_id")}
     ready_rows = [row for row in rows
                   if row["status"] == "NOT_RUN" and not row["side_effect_pending"]
                   and not row["blocked_reason"].strip() and not _acknowledged(row)]
     ready_rows.sort(key=lambda row: (RISKS[row["risk"]],
-                                     row.get("case_id") not in fail_cases, row["id"]))
+                                     row.get("case_id") not in fail_cases,
+                                     _novelty(row), row["id"]))
     actionable = [{"id": row["id"],
                    "risk": row["risk"],
                    "linked_fail": row.get("case_id") in fail_cases and bool(fail_cases),
@@ -480,10 +491,23 @@ def _next_actions(rows, gate, failed):
                 "side_effect_pending": row["side_effect_pending"]}
                for row in rows if row["status"] == "BLOCKED"]
     top = actionable[0] if actionable else None
+    fingerprint_index = {}
+    for row in rows:
+        fp = str(row.get("fingerprint") or "").strip()
+        if fp:
+            fingerprint_index.setdefault(fp, []).append(row["id"])
+    frontier = {
+        "seen_fingerprints": sorted(fp for fp in fingerprint_index if fp in seen),
+        "novel_fingerprints": sorted(fp for fp in fingerprint_index if fp not in seen),
+        "units_by_fingerprint": {fp: ids for fp, ids in sorted(fingerprint_index.items())},
+        "note": ("指纹只用于新颖度排序与前沿呈现，不进增量键、不新增停机条件；"
+                 "sampled 与必选遍历单元不作为去重对象"),
+    }
     return {
         "ordered": actionable,
         "recheck": blocked,
         "next_focus": top,
+        "frontier": frontier,
         "fail_candidates": [row["id"] for row in rows if row["status"] == "FAIL"],
         "note": ("发现异常时优先安排能区分解释的验证；阻塞项等复查条件出现后重试"
                  if actionable or blocked else "无待执行项"),

@@ -92,9 +92,11 @@
 | 对抗计划 | `adversarial-plan.json` | `SURF-` 风险面与 `hypothesis` | `attack_coverage.py --plan` |
 | 对抗场景 | `adversarial-scenarios.json` | `SCN-ADV-` 三类（cross_module/operation_sequence/state_bypass）、`sequence≥2`、cross_module≥2 SURF；id/note 带设计场景 ID 前缀作回链（约定见 case-data-contract.md「对抗场景回链」） | `adversarial_data.py --scenarios`、`adversarial_gate.py --scenarios` |
 | 攻击覆盖结论 | `attack-coverage.json` | `verdict_ceiling` / `gaps` / `notices` | `phase_gate.py complete --attack-coverage` |
+| 判据形式交叉表 | `oracle-cross.json` | `method`×`oracle_source`×`ORC.source` 分布 + `observations`；只披露不压档，不新增 oracle_kind 字段 | `gap_view.py --oracle-cross`、报告 |
 | 残余风险声明 | `residual-declaration.json` | `items:[{id,status}]`，status∈unbroken/broken/not_verified | `attack_coverage.py --residual-declaration` |
 | 探索清单 | `exploration.json` | `schema_version` / `context` / `items[]` / `attribute_rulings` | `exploration_state.py`、`phase_gate.py complete --exploration` |
 | 探索门禁结论 | 探索清单输出的整份报告（含顶层 `gate`） | `gate.verdict_ceiling` / `missing_views` / `thin_views` / `view_cells` | `phase_gate.py complete --exploration`、`render_report_html.py --dataset` |
+| 统一缺口视图 | `gap-view.json` | 三类分账（`uncovered`/`unconfirmed`/`not_applicable`）+ `req_issue_candidates` + 归因反查（`attributions`/`attribution_gaps`）+ `frontier`；`gap_id` 由来源门禁+种类+目标稳定派生 | `delivery_bundle.py`（可选角色 `gap_view`）、报告「发现缺口」 |
 | 裁决条目 | `findings.jsonl` | `classification` / `evidence_grade` / `page_observed` / `observed_*` / `screenshots[]`（产品缺陷应附，路径相对工作区，如 `evidence/shots/F-001-1.png`；确实无法截图的在 symptom 写明原因） | `phase_gate.py check-adjudication`、`delivery_bundle.py`（内嵌到交付门面） |
 | 候选复核记录 | `reviews.jsonl` | `finding_id` / `verdict`（accepted/rejected/unresolved），须配 `--events` | `finding_summary.py --reviews` |
 | 运行时能力探测 | `runtime-capabilities.json` | 五通道三态 + `reason`/`recovery`（`runtime-capabilities/1`） | `exploration_runner.py` 队列过滤；探索清单 `blocked_reason` 依据；报告「能力边界」段；交接包 `runtime_diagnostics` |
@@ -389,6 +391,10 @@ EXP ID；目标风险；范围/排除项；环境/角色/数据；时间盒与�
 `found`（本轮已发现并交付）/ `declared_blocked`（已声明阻断，附原因与所需条件）/ `missed`
 （未发现），missed 逐条写归因——对应本轮哪条改进缺口（self-check/口径/维度）或是新根因；
 新根因须回写登记。**禁止把 missed 混进 declared_blocked**（"测不了"与"没测出来"结论不同）。
+`missed` 行的归因列按 `runbook-gates.md` §5「漏网归因」的四种 `missed_by` 形态登记
+（`gap:<gap_id>` / `attack_surface:<surf_id>` / `weak_assertion:<AS-id>` /
+`unreachable:<授权|环境|数据>`）；其中 `unreachable` 是"当时不可达"，应移入
+`declared_blocked` 并附当时记录，**不得留在 missed 里冒充漏测**。
 
 外部反馈/缺陷列表与测试结论一起交付时，附「歧义对账」节：每条有争议或双方理解不一致的反馈列“我方判读 / 对方表述 / 差异点 / 需要澄清的问题 / 暂按哪一方执行”；没有歧义项时写“本轮对账无歧义项”，不省略该节。对账入口与维度归属按 agents 主文件的「批次结论门禁与反馈对账」，本节只定报告呈现形态，不另建口径。
 

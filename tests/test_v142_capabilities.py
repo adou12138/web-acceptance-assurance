@@ -191,6 +191,43 @@ class AssertionMutation(unittest.TestCase):
         other = self.m.select_sample(self.assertions, 0.5, seed="round-2")
         self.assertNotEqual([a["id"] for a in first], [a["id"] for a in other])
 
+    def test_weight_one_matches_legacy_uniform_sampling(self):
+        """没有关键事实字段时，加权抽样必须与旧均匀哈希抽样逐条一致。"""
+        weights, sources = self.m.derive_weights(self.assertions)
+        self.assertTrue(all(w == 1 for w in weights.values()))
+        self.assertEqual(sources, {})
+        legacy = self.m.select_sample(self.assertions, 0.5)
+        weighted = self.m.select_sample(self.assertions, 0.5, weights=weights)
+        self.assertEqual([a["id"] for a in legacy], [a["id"] for a in weighted])
+
+    def test_critical_assertion_sampled_first(self):
+        """关键事实（permission/data_consistency/high/independent）优先入样。"""
+        assertions = [dict(item) for item in self.assertions]
+        assertions[7]["path_type"] = "permission"   # AS-08
+        sample = self.m.select_sample(assertions, 0.1)
+        self.assertEqual([a["id"] for a in sample], ["AS-08"])
+
+    def test_self_labeled_fields_do_not_influence_weight(self):
+        """自由文本自标（importance/criticality）不参与加权，防稀释样本。"""
+        assertions = [dict(item) for item in self.assertions]
+        assertions[0]["importance"] = "critical"
+        assertions[0]["criticality"] = "high"
+        weights, sources = self.m.derive_weights(assertions)
+        self.assertEqual(weights["AS-01"], 1)
+        self.assertEqual(sources, {})
+
+    def test_analyse_discloses_weight_table(self):
+        assertions = [dict(item) for item in self.assertions]
+        assertions[0].update(path_type="permission", surface_risk="high")
+        sample = self.m.select_sample(assertions, 1.0,
+                                      weights=self.m.derive_weights(assertions)[0])
+        records = {a["id"]: {"mutation": "注入", "caught": True} for a in sample}
+        result = self.m.analyse(assertions, records, 1.0)
+        self.assertTrue(result["weighted"])
+        self.assertEqual(result["weights"]["AS-01"], 5)  # 1+2+2
+        self.assertIn("AS-01", result["weight_sources"])
+        self.assertIn("path_type=permission", result["weight_sources"]["AS-01"]["basis"])
+
     def test_survived_mutation_means_false_green(self):
         sample = self.m.select_sample(self.assertions, 1.0)
         records = {a["id"]: {"mutation": "注入故障", "caught": True} for a in sample}

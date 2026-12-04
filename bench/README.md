@@ -9,11 +9,19 @@ python bench/app/server.py            # 起服务，127.0.0.1:8765
 python bench/selfcheck.py             # 自检靶场与答案是否一致，约 3 秒
 ```
 
+检测夹具版（对应 `docs/evals-baseline/detection-fixtures/` 的 6 个场景）：
+
+```
+python bench/fixtures/app/server.py --fixture 01   # 8771；02/03/04/06/99 依次 8772/8773/8774/8776/8779
+python bench/fixtures/selfcheck.py --deploy-record bench/fixtures/deploy-record.json
+```
+
 ## 目录
 
 | 路径 | 内容 |
 |---|---|
 | `app/server.py` | 被测系统，Python 标准库，状态存内存，`POST /__reset` 复位 |
+| `fixtures/` | `detection-fixtures` 6 个场景的被测实现：`app/server.py --fixture <ID>`、逐条埋点自检、`deploy-record.json` 部署留痕 |
 | `requirement.md` | 给执行方的题面，缺陷有一部分就藏在里面 |
 | `answers/bench.json` | 答案键，格式与 `docs/evals-baseline/detection-fixtures` 相同，`blind_eval.py` 的 `prepare` / `score` 可以直接用 |
 | `selfcheck.py` | 逐个触发 36 个缺陷并断言现象，再断言 6 个合法行为不被误报（42 项） |

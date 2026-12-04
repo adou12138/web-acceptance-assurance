@@ -1,0 +1,36 @@
+{
+  "schema": "runtime-capabilities/1",
+  "probed_at": "2026-12-04T06:08:54+00:00",
+  "manifest_present": false,
+  "channels": {
+    "http_contract": {
+      "state": "unprobed",
+      "reason": "运行时依赖恒具备，但未登记目标地址/契约文件——无法声明接口通道可用",
+      "recovery": "在 runtime-manifest 登记 target_origin 与契约路径；结果只进「可达性旁证」，不进页面证据"
+    },
+    "browser_selfhost": {
+      "state": "missing",
+      "reason": "playwright-core 不可 require（Cannot find module 'playwright-core'，本机模块查找栈已省略）",
+      "recovery": "宿主提供 playwright-core 运行时，或声明 PLAYWRIGHT_CORE_PATH / manifest.playwright_core_path；不自动安装（exploration-runtime.md 164 行）"
+    },
+    "browser_mcp": {
+      "state": "unprobed",
+      "reason": "MCP 工具存在于 Agent 会话内，脚本层不可探测——按 browser-connection.md §一的工具名前缀在会话内判定（默认 Chrome DevTools MCP）",
+      "recovery": "会话内确认 MCP 工具可用性；切换通道须留痕并重取快照"
+    },
+    "auth_state": {
+      "state": "unprobed",
+      "reason": "未声明固定 profile 目录——登录态检查无从谈起（本通道不做任何登录态读回）",
+      "recovery": "manifest 声明 profile_dir；或由用户在有头窗口手动登录（不自动填密码、不读 Cookie）"
+    },
+    "design_data": {
+      "state": "missing",
+      "reason": "Figma 三来源均未命中（FIGMA_TOKEN 环境变量缺失、manifest 无导出物路径、MCP 会话内未判定）",
+      "recovery": "提供 Figma MCP 会话、声明 FIGMA_TOKEN，或 manifest 登记 figma_export_path；取数失败一律记 dataMissing，不得写「还原度」（design-data.md）"
+    }
+  },
+  "degradation_chain": {
+    "api_or_contract": "http_contract",
+    "page_interaction": "browser_selfhost -> browser_mcp -> BLOCKED(带 recovery)"
+  }
+}

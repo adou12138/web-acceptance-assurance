@@ -65,7 +65,9 @@ def analyze(design, changes):
         related.update(acceptance_requirements[ac] for ac in case["acceptance_ids"])
         triggers = sorted(related & set(paths))
         if triggers:
-            candidates.append({"id": case["id"], "title": case["title"], "priority": case["priority"], "trigger_requirements": triggers, "rerun_candidate": True})
+            candidates.append({"id": case["id"], "title": case["title"], "priority": case["priority"],
+                               "trigger_requirements": triggers, "rerun_candidate": True,
+                               "dirty": True})
             for ident in triggers:
                 impacted_map[ident]["case_ids"].append(case["id"])
     return {
@@ -73,12 +75,33 @@ def analyze(design, changes):
         "changed_requirements": sorted(changes["changed_requirements"]),
         "impacted_requirements": impacted,
         "selected_cases": candidates,
+        "dirty_case_ids": [case["id"] for case in candidates],
         "uncovered_impacted_requirements": [row["id"] for row in impacted if not row["case_ids"]],
         "dependencies": changes["dependencies"],
         "design_warnings": warnings,
         "gaps": (["No dependency edges supplied; indirect effects require investigation."] if not changes["dependencies"] else []),
         "limits": "Candidates from the supplied dependency graph only; graph completeness is unverified. No software execution, status change, acceptance decision or evidence retrieval. A shortest path per change source is shown, not every possible path."
     }
+
+
+def changed_requirements_between(prev_design, curr_design):
+    """对比两版 design，机械列出被修订/新增的需求 id（新增也视为变更）。
+
+    只比 requirements 段内容哈希：同一 id 内容有任何差异即计入，避免"改了措辞
+    但没改 id"被漏掉。输出可直接作为 changes.changed_requirements。
+    """
+    def index(design):
+        _need(isinstance(design, dict) and isinstance(design.get("requirements"), list),
+              "design.requirements: list required")
+        out = {}
+        for row in design["requirements"]:
+            _need(isinstance(row, dict) and isinstance(row.get("id"), str),
+                  "requirements entries need string id")
+            out[row["id"]] = json.dumps(row, sort_keys=True, ensure_ascii=False)
+        return out
+
+    before, after = index(prev_design), index(curr_design)
+    return sorted(rid for rid, blob in after.items() if before.get(rid) != blob)
 
 
 def candidates_from_attack_surface(surface):
@@ -139,6 +162,8 @@ def main():
     parser.add_argument("changes", type=Path, nargs="?")
     parser.add_argument("--attack-surface", type=Path,
                         help="可选：browser_observer 产出的 attack-surface.json，从 links 生成回归候选")
+    parser.add_argument("--prev-design", type=Path,
+                        help="可选：上一版 design；与 design 对比自动算 changed_requirements（需求修订即标脏）")
     parser.add_argument("--output", type=Path, help="New UTF-8-BOM CSV candidate file; existing paths are never overwritten")
     args = parser.parse_args()
     try:
@@ -146,12 +171,19 @@ def main():
         if args.attack_surface:
             surface_result = candidates_from_attack_surface(
                 json.loads(args.attack_surface.read_text(encoding="utf-8-sig")))
-        if not args.design or not args.changes:
+        if not args.design or (not args.changes and not args.prev_design):
             if surface_result is not None:
                 print(json.dumps(surface_result, ensure_ascii=False, indent=2))
                 return 0
-            raise ValueError("design and changes are required unless --attack-surface is supplied")
-        result = analyze(json.loads(args.design.read_text(encoding="utf-8-sig")), json.loads(args.changes.read_text(encoding="utf-8-sig")))
+            raise ValueError("design and changes (or --prev-design) are required unless --attack-surface is supplied")
+        design = json.loads(args.design.read_text(encoding="utf-8-sig"))
+        changes = json.loads(args.changes.read_text(encoding="utf-8-sig")) if args.changes else None
+        if args.prev_design:
+            prev = json.loads(args.prev_design.read_text(encoding="utf-8-sig"))
+            changes = {"schema_version": "1.0",
+                       "changed_requirements": changed_requirements_between(prev, design),
+                       "dependencies": (changes or {}).get("dependencies") or []}
+        result = analyze(design, changes)
         if surface_result is not None:
             result["attack_surface_regression"] = surface_result
         if args.output:

@@ -49,6 +49,23 @@ class ChangeImpactTests(unittest.TestCase):
             {"requirement": "REQ-03", "depends_on": ["REQ-02"], "source": "confirmed business flow"}
         ]}
 
+    def test_dirty_markers_on_selected_cases(self):
+        result = self.module.analyze(self.design, self.changes)
+        self.assertIn("dirty_case_ids", result)
+        self.assertEqual(sorted(result["dirty_case_ids"]),
+                         sorted(c["id"] for c in result["selected_cases"]))
+        self.assertTrue(all(c["dirty"] is True for c in result["selected_cases"]))
+
+    def test_changed_requirements_between_detects_revision_and_addition(self):
+        revised = copy.deepcopy(self.design)
+        revised["requirements"][0]["name"] = "Renamed requirement"
+        added = copy.deepcopy(self.design)
+        added["requirements"].append({**added["requirements"][0], "id": "REQ-99", "name": "New"})
+        self.assertEqual(self.module.changed_requirements_between(self.design, revised), ["REQ-01"])
+        self.assertEqual(self.module.changed_requirements_between(self.design, added), ["REQ-99"])
+        self.assertEqual(
+            self.module.changed_requirements_between(self.design, copy.deepcopy(self.design)), [])
+
     def test_transitive_direction_priority_and_no_mutation(self):
         before = copy.deepcopy(self.design)
         result = self.module.analyze(self.design, self.changes)
