@@ -36,7 +36,7 @@
 | P24 | 断言杀伤 | 对支撑结论的断言抽样注入已知故障，验证断言会失败；抽样由哈希决定不由人挑（`assertion_mutation.py`） | 断言应捕获的故障类型 | 假绿——断言不会响，跑再多都是绿的 | 无探针 |
 | P25 | 校验双方向 | 对输入校验/上界/阈值类规则，构造增加与减少（回收/回退/撤销）两方向各至少一条探针；对每条「按设计拒绝」的观察，把方向反过来再打一次，验证拒绝规则没有误伤反向操作。SURF 声明 `direction ∈ {increase, decrease, both, n/a}`，单方向全部 held 触发「补反向探针或给理由」义务。`direction=n/a` 必须附非空 `direction_reason`（S1：写 n/a 免打反向=逃逸口，无理由即拒绝）（attack_coverage `direction_single_held`） | 拒绝规则的语义与方向性 | 校验规则误拦反向操作（实例：额度分配「目标值≤主账户余额」误拦回收方向） | 数值边界 |
 
-模板是骨架不是终点：套用后必须补齐该需求场景下的具体判据（ORC），无来源判据只能出观察，不得出 PASS/FAIL。
+模板是骨架不是终点：套用后必须补齐该需求场景下的具体判据（ORC），无来源判据只能出观察，不得出 PASS/FAIL。模板产物的落账类型（能否计 PASS）由 driver 纪律决定，见下方「探针输出类型与落账处理」。
 
 ### A2 节：模板库扩展（P26–P41，每条含具体输入与独立验证通道）
 
@@ -139,6 +139,25 @@ A 节模板与 B 节方法都是**横切维度**：回答"单点打什么、用�
 - A/B 节管**单点**（模板 + 方法），C 节管**组合与序列**（对抗场景）；两类都要过，只做单点会漏掉组合型缺陷；
 - 模板与 `references/business-pitfalls.md` 的"先看什么"列联动：坑点库判风险，本库给探针骨架，`skills/case-generator/references/methodology/defect_patterns.md` 给失效归类；
 - 新坑点/新模式沉淀时同步回填本清单（两处改一处的，在 SYNC-NOTES 登记原因）。
+
+## 探针输出类型与落账处理（driver 纪律）
+
+探针产物能否计 PASS 由台账 `driver` 字段**机械校验**（`attack_coverage.py` 的绕径检查），不是自觉。三类驱动、两条处理路径：
+
+| driver | 含义 | 产物处理 |
+|---|---|---|
+| `ui_user_path`（默认） | 用户路径真实操作 | 可按判据判 PASS/FAIL（PASS 须 `evidence_paths` 非空） |
+| `page_internal_fn` | 页面内函数批打/注入取值（如 P20 页面内取值、`scripts/probes/snippets/` 页面内批打片段） | 产物默认记 `OBS-ACT-` 线索，走 `finding-triage.md` 候选复核；**不直接写 PASS** |
+| `replay_or_stub` | 重放/桩补全页面行为 | **永不计 PASS**——无论 `driver_justified` 写什么都不解除，产物一律 OBS/lead |
+
+批打探针产物统一走 `OBS-ACT-` 线索路径（采集→复核→裁决，见上方旅程级检查清单的数据流映射）；确需计 PASS 的**唯一出口**是：`driver_justified` 引用**同风险面**（同 `surf_id`）已完成的用户路径 PASS 的 `case_id` / `id` / `attempt_id` 任一标识（机械词边界匹配，自由文本不算）。注意：OBS-ACT- 落账与如实填 driver 是**纪律要求**（裁决诚实性规则兜底），机械层兜底的是"绕径 PASS 不计通过证据"——谎报 driver 无机械拦截，由 E1 证据、截图与人工复核约束。
+
+两个码不要混淆（均为 notice，**都不阻断 execute 收尾**）：
+
+- `driver_bypass_disclosed`：**纯披露**——观察/失败/跳过的绕径记录，或理由已合规引用；不影响结论上限。
+- `driver_forbidden_observed`：**压档级**——绕径 PASS 未合规解除时触发（`WEAKENING_NOTICE_CODES` 成员），把 `verdict_ceiling` 压为「待核实」，该 PASS 不计入通过证据。
+
+验收口径：不得出现 `driver_forbidden_observed`；`driver_bypass_disclosed` 只作线索披露，不纳入压档验收。禁止用脚本、桩或重放补全缺失页面行为后计为通过（主提示词第 5 条），本节即其机械执行面。机械层比纪律更硬：`execution_ledger.finish` 对 `page_internal_fn` / `replay_or_stub` 且 `status=PASS` 的记录，无 `driver_justified` 时**直接拒收**（`ValueError`，想记也记不进），有也可能在门禁侧被披露或压档。
 
 ## D 节：business-pitfalls → 模板映射
 

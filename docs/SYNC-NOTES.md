@@ -2372,6 +2372,28 @@ FAIL 执行但未记 `actual_inputs` 时无法派生变体，原实现直接过�
 **回退**：本轮修复可按文件独立回退（probe_kit 自检健壮性、variant_leads 摘要字段、
 rework_plans 审计字段、README 数字），任一回退不影响其余两项与三阶段主干。
 
+### 未发布 · probe-playbook 补 driver 纪律（改进方案 v1.5 落地，2026-12-04）
+
+按《砺衡项目改进方案 v1.5》§2.4 / §3#4（该方案唯一涉及仓库文件的改动，0 行代码）：
+`references/probe-playbook.md` 新增「探针输出类型与落账处理（driver 纪律）」节——
+三类 driver（`ui_user_path` / `page_internal_fn` / `replay_or_stub`）的产物处理路径、
+批打探针只出 `OBS-ACT-` 线索不直接写 PASS、PASS 唯一解除出口（`driver_justified`
+引用同风险面用户路径 PASS 的 `case_id`/`id`/`attempt_id`，机械词边界匹配）、
+`driver_bypass_disclosed`（纯披露 notice）与 `driver_forbidden_observed`
+（WEAKENING 压 `verdict_ceiling` 为「待核实」，不阻断收尾）两码区分。
+措辞经 `attack_coverage.py:122-125,1249-1300,1758-1760` 实读核对；A 节模板说明
+补一句指针。审核后修两处：①举例删去 P24（`assertion_mutation.py` 是脚本侧断言
+注入，关联探针类别"无探针"，不产生台账 FINISH 记录，不该列为 page_internal_fn
+例子），改为 P20 + `scripts/probes/snippets/` 页面内批打片段；②补明 OBS-ACT-
+落账与如实填 driver 是纪律要求，机械层兜底的是"绕径 PASS 不计通过证据"，
+落在账与如实填 driver 是纪律要求，机械层兜底的是"绕径 PASS 不计通过证据"，
+谎报 driver 由 E1 证据与人工复核约束。②审核后补两处精度：README 对抗发现条
+补 driver 一句指针；driver 节末补明机械层更硬——`execution_ledger.finish` 对
+`page_internal_fn`/`replay_or_stub` 的 PASS 无 `driver_justified` 时直接
+`ValueError` 拒收（想记也记不进）。方案其余五条动作（深度预算 / attack 字段 /
+oracle 独立通道 / 回流两层 / 四列台账）均为运行工作区执行纪律，不涉仓库文件，
+随下一轮真实测试执行落实。
+
 ### v1.61.1 · 缺陷卡片现象/实际合并为一段（2026-12-03）
 
 用户指出缺陷卡片「现象」「实际」两段高度重叠（真实裁决数据 4 条里 3 条近同义）。
