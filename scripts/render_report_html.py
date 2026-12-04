@@ -194,6 +194,59 @@ CHECK_STATUS_CLASS = {
 }
 
 
+def _normalize_uncovered_items(headline):
+    """把未覆盖项的非标准结构归一为可渲染条目，不补造条目明细。
+
+    台账摘要的不同版本可能把 `headline.uncovered.items` 写成整数计数（而非条目
+    列表），也可能在条目内部把 `items` 写成计数。渲染器遇到这些情况不能中断，
+    也不能把计数误当成明细；归一后保留原计数，明细明确写 unknown。
+    """
+    uncovered = headline.get("uncovered")
+    if not isinstance(uncovered, dict):
+        return headline, ""
+    raw = uncovered.get("items")
+    notes = []
+    if isinstance(raw, bool):
+        return headline, ""
+    if isinstance(raw, int):
+        items = [{"source": "汇总计数（条目明细 unknown）", "count": raw, "items": []}]
+        notes.append(f"未覆盖项仅提供整数计数 {raw}，已归一为一条汇总项；条目明细 unknown")
+    elif isinstance(raw, list):
+        items, changed = [], False
+        for item in raw:
+            if not isinstance(item, dict):
+                items.append({"source": str(item), "count": 1, "items": []})
+                changed = True
+                continue
+            details = item.get("items")
+            if isinstance(details, list) or "items" not in item:
+                items.append(item)
+                continue
+            fixed = dict(item)
+            count = fixed.get("count")
+            if isinstance(details, int) and not isinstance(details, bool):
+                if count is None:
+                    count = details
+            elif count is None:
+                count = 1
+            fixed["count"] = count
+            fixed["items"] = []
+            source = str(fixed.get("source") or "未覆盖项")
+            if "条目明细 unknown" not in source:
+                fixed["source"] = f"{source}（条目明细 unknown）"
+            items.append(fixed)
+            changed = True
+        if not changed:
+            return headline, ""
+        notes.append("未覆盖项中的计数型明细已归一，条目明细 unknown")
+    else:
+        return headline, ""
+    result = dict(headline)
+    result["uncovered"] = dict(uncovered)
+    result["uncovered"]["items"] = items
+    return result, "；".join(notes)
+
+
 def load_headline(path):
     """读取台账摘要里的首屏事实。返回 (headline 或 None, 回退原因说明)。
 
@@ -228,7 +281,7 @@ def load_headline(path):
         return None, (f"台账摘要的首屏事实版本不符（摘要 {shown}，本渲染器要求 {HEADLINE_SCHEMA}）："
                       "字段语义可能已变，首屏限制因素改由报告渲染器按台账记录推断，"
                       "请用同一版本重新生成 summary 后再渲染首屏")
-    return headline, ""
+    return _normalize_uncovered_items(headline)
 
 
 def render_adjudication_section(findings):

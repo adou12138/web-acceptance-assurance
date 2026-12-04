@@ -407,14 +407,20 @@ class R7HeadlineColumns(unittest.TestCase):
         headline = el._build_headline(
             baseline=baseline,
             counts={"NOT_RUN": 2, "BLOCKED": 0, "FAIL": 0, "SKIPPED": 0, "PASS": 0},
-            executed=0, cases=[], final_precondition={},
+            executed=0, cases=["TC-1", "TC-2"], final_precondition={},
             ceiling="待核实", evidence_issues=[], flaky_cases=[],
-            context={}, missing_inputs=["通讯录管理员样本"], delegated_inputs=[])
+            context={}, missing_inputs=["通讯录管理员样本"], delegated_inputs=[],
+            outcomes={"TC-1": {"status": "NOT_RUN"}, "TC-2": {"status": "NOT_RUN"}})
         self.assertEqual(headline["blocked"]["count"], 1)
         self.assertEqual(headline["blocked"]["faces"][0]["name"], "录音转录")
         sources = [u["source"] for u in headline["uncovered"]["items"]]
         self.assertIn("baseline.missing_inputs", sources)
         self.assertIn("execution.NOT_RUN", sources)
+        not_run = next(u for u in headline["uncovered"]["items"]
+                       if u["source"] == "execution.NOT_RUN")
+        self.assertEqual(not_run["items"], ["TC-1", "TC-2"],
+                         "items 必须是未执行用例明细列表，不能写计数整数")
+        self.assertEqual(not_run["count"], 2)
 
 
 class R9GateAbsent(unittest.TestCase):

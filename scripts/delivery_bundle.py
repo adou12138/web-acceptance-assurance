@@ -67,16 +67,30 @@ DELIVERY_ROLES = (
     {"role": "cases", "phase": "plan", "label": "测试用例唯一事实源", "glob": "cases-*.json", "required": True},
     {"role": "case_views", "phase": "plan", "label": "用例视图", "glob": "测试用例_*.csv", "required": False},
     {"role": "adversarial", "phase": "plan", "label": "对抗计划", "glob": "adversarial-plan.json", "required": True},
-    {"role": "ledger", "phase": "execute", "label": "执行台账", "glob": "ledger-*/events.jsonl", "required": True},
+    {"role": "ledger", "phase": "execute", "label": "执行台账", "glob": "runs/*/events.jsonl", "required": True},
     {"role": "ledger_summary", "phase": "execute", "label": "执行统计", "glob": "ledger-summary.json", "required": True},
     {"role": "attack_coverage", "phase": "execute", "label": "攻击覆盖", "glob": "attack-coverage.csv", "required": True},
-    {"role": "collection", "phase": "execute", "label": "动作级采集记录", "glob": "collection-records.jsonl", "required": False},
+    {"role": "collection", "phase": "execute", "label": "动作级采集记录", "glob": "collection.jsonl", "required": False},
     {"role": "gap_view", "phase": "execute", "label": "发现缺口视图", "glob": "gap-view.json", "required": False},
     {"role": "findings", "phase": "adjudicate", "label": "裁决明细", "glob": "findings.jsonl", "required": True},
     {"role": "verdict", "phase": "adjudicate", "label": "裁决结果", "glob": "裁决结果.csv", "required": True},
     {"role": "report_md", "phase": "adjudicate", "label": "验收报告", "glob": "验收报告.md", "required": True},
     {"role": "verdict_check", "phase": "adjudicate", "label": "结论门禁", "glob": "verdict-check.json", "required": False},
 )
+
+# 同一角色的历史文件名/位置差异。主 glob 找不到时按此补找，不改写业务结论。
+# 采集记录以文档与实跑产物为准用 collection.jsonl；旧工作区可能仍是
+# collection-records.jsonl，仅在主名缺失时回退。
+ALT_GLOBS = {
+    "collection": ("collection-records.jsonl",),
+    "ledger": ("ledger-*/events.jsonl",),
+}
+# 轮次产物允许落在工作区根、runs/<轮次>/ 或 ledger-<轮次>/；
+# 不递归到隐藏目录，避免把浏览器证据或版本库副本误当交付物。
+SEARCH_PREFIXES = ("", "runs/*", "ledger-*")
+# 只有这些角色属于单轮次产物；计划类与裁决类只认工作区根，避免把旧轮次副本
+# 登记成当前交付。
+RUN_SCOPED_ROLES = {"ledger", "attack_coverage", "collection", "gap_view"}
 
 CSV_COLUMNS = ("阶段", "角色", "说明", "格式", "来源路径", "状态")
 
@@ -86,11 +100,28 @@ def _now():
 
 
 def discover(workspace):
-    """按单一来源扫描真实产物；返回角色条目列表，不改写任何业务结论。"""
+    """按单一来源扫描真实产物；返回角色条目列表，不改写任何业务结论。
+
+    主 glob 先命中工作区根，再按 SEARCH_PREFIXES 找轮次目录；ALT_GLOBS 只在
+    主 glob 无命中时补找，避免同一产物重复登记。多轮次命中全部登记，由清单
+    保留完整路径供人工追溯。
+    """
     root = Path(workspace)
     entries = []
     for spec in DELIVERY_ROLES:
-        matches = sorted(root.glob(spec["glob"]))
+        matches, seen = [], set()
+        prefixes = SEARCH_PREFIXES if spec["role"] in RUN_SCOPED_ROLES else ("",)
+        for glob_name in (spec["glob"], *ALT_GLOBS.get(spec["role"], ())):
+            for prefix in prefixes:
+                pattern = f"{prefix}/{glob_name}" if prefix else glob_name
+                for path in sorted(root.glob(pattern)):
+                    key = str(path.resolve())
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    matches.append(path)
+            if matches:
+                break
         if not matches:
             entries.append({"role": spec["role"], "phase": spec["phase"],
                             "label": spec["label"], "format": Path(spec["glob"]).suffix or "jsonl",

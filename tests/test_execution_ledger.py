@@ -1,10 +1,12 @@
 import copy
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -132,14 +134,31 @@ class ExecutionLedgerTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.tool.begin(self.workspace, design, context, "ATT-new", "TC-NAME-001", "do not auto rerun")
 
-    def test_changed_evidence_invalidates_result(self):
+    def test_changed_evidence_invalidates_result_with_actionable_reason(self):
         self.begin()
         self.finish()
-        self.evidence.write_text("modified", encoding="utf-8")
+        self.evidence.write_text("收尾追加的清理记录\n", encoding="utf-8")
+        future = time.time() + 3600
+        os.utime(self.evidence, (future, future))
         report = self.report()
         self.assertEqual(report["counts"]["BLOCKED"], 1)
         self.assertTrue(report["evidence_issues"])
+        issue = report["evidence_issues"][0]
+        self.assertEqual(issue["reason"], "modified_after_record")
+        self.assertIn("另存为新证据文件", issue["hint"])
+        self.assertTrue(issue["expected_sha256"])
+        self.assertTrue(issue["actual_sha256"])
         self.assertEqual(report["executed"], 0)
+
+    def test_missing_evidence_reports_missing_not_append(self):
+        self.begin()
+        self.finish()
+        self.evidence.unlink()
+        report = self.report()
+        issue = report["evidence_issues"][0]
+        self.assertEqual(issue["reason"], "missing_or_unreadable")
+        self.assertIn("不存在", issue["hint"])
+        self.assertIsNone(issue["actual_sha256"])
 
     def test_bug_counts_come_from_explicit_bug_state(self):
         bugs = [{"id": "BUG-1", "severity": "blocker", "status": "closed"}, {"id": "BUG-2", "severity": "major", "status": "open"}]

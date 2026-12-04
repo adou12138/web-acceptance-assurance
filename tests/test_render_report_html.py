@@ -175,6 +175,50 @@ class RenderReportHtmlTests(unittest.TestCase):
         self.assertIn("61 ms", page)
         self.assertIn("真实用户分位数", page)
 
+    def test_integer_uncovered_count_is_rendered_with_unknown_detail(self):
+        """summary 只给未覆盖计数时不得渲染中断，也不得把计数伪装成条目明细。"""
+        ledger = self.write_csv("ledger.csv", [row("界面样式", "OBS-a", "动作A")])
+        gate = self.write_json("gate.json", gate_payload(1, 1, []))
+        summary = self.write_json("summary.json", {"headline": {
+            "schema": "ledger-headline/2",
+            "verdict_ceiling": "待核实",
+            "completion_scope": {"text": "计划 2 项，已执行 1 项"},
+            "required_checks": [],
+            "limitation_reasons": [],
+            "uncovered": {"items": 12, "count": 12},
+        }})
+        output = self.folder / "report.html"
+        result = self.run_cli(*self.standard(
+            output, "--dataset", f"桌面::{ledger}::{gate}", "--summary", summary))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        page = output.read_text(encoding="utf-8")
+        self.assertIn("汇总计数（条目明细 unknown）", page)
+        self.assertIn("12 项", page)
+        self.assertIn("条目明细 unknown", page)
+
+    def test_nested_integer_uncovered_detail_keeps_count(self):
+        """条目内部只给计数时保留原计数，不得用归一后列表长度 1 冒充 1 项。"""
+        ledger = self.write_csv("ledger.csv", [row("界面样式", "OBS-a", "动作A")])
+        gate = self.write_json("gate.json", gate_payload(1, 1, []))
+        summary = self.write_json("summary.json", {"headline": {
+            "schema": "ledger-headline/2",
+            "verdict_ceiling": "待核实",
+            "completion_scope": {"text": "计划 2 项，已执行 1 项"},
+            "required_checks": [],
+            "limitation_reasons": [],
+            "uncovered": {"items": [
+                {"source": "baseline.delegated_inputs", "items": ["batches", "gate_report"]},
+                {"source": "execution.NOT_RUN", "items": 12},
+            ]},
+        }})
+        output = self.folder / "report.html"
+        result = self.run_cli(*self.standard(
+            output, "--dataset", f"桌面::{ledger}::{gate}", "--summary", summary))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        page = output.read_text(encoding="utf-8")
+        self.assertIn("execution.NOT_RUN（条目明细 unknown）（12 项）", page)
+        self.assertIn("baseline.delegated_inputs（2 项）", page)
+
 
 if __name__ == "__main__":
     unittest.main()

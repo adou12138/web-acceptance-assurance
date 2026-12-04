@@ -43,15 +43,16 @@ def phase_artifacts(folder):
     return [review, cases, plan]
 
 
-def minimal_workspace(folder, *, with_findings=True):
+def minimal_workspace(folder, *, with_findings=True, attack_in_run=False, ledger_in_run=False):
     """搭一个覆盖必需交付角色的最小工作区；返回 (root, manifest_path)。"""
     root = Path(folder)
-    (root / "ledger-r1").mkdir(parents=True, exist_ok=True)
+    ledger_dir = root / "runs" / "ROUND-1" if ledger_in_run else root / "ledger-r1"
+    ledger_dir.mkdir(parents=True, exist_ok=True)
     write_json(root / "review-result.json", {"task": "T"})
     (root / "cases-ai-theme.json").write_text("{}", encoding="utf-8")
     write_json(root / "adversarial-plan.json", {"surf": []})
-    (root / "ledger-r1" / "events.jsonl").write_text('{"kind":"FINISH","case_id":"TC-1"}\n',
-                                                     encoding="utf-8")
+    (ledger_dir / "events.jsonl").write_text('{"kind":"FINISH","case_id":"TC-1"}\n',
+                                             encoding="utf-8")
     # 与真实 ledger-summary.json 同形状：counts 在顶层，headline 只放派生视图。
     # 夹具若写成 headline.counts，门面读错层级也照样绿——这正是要防的假通过。
     write_json(root / "ledger-summary.json",
@@ -59,7 +60,13 @@ def minimal_workspace(folder, *, with_findings=True):
                 "counts": {"PASS": 1, "BLOCKED": 0, "FAIL": 0, "NOT_RUN": 0, "SKIPPED": 0},
                 "headline": {"verdict_ceiling": "待核实",
                              "completion_scope": {"text": "计划 1 项，已执行 1 项"}}})
-    (root / "attack-coverage.csv").write_text("surf_id,status\nSURF-1,covered\n", encoding="utf-8")
+    coverage = (root / "runs" / "ROUND-1" / "attack-coverage.csv" if attack_in_run
+                else root / "attack-coverage.csv")
+    coverage.parent.mkdir(parents=True, exist_ok=True)
+    coverage.write_text("surf_id,status\nSURF-1,covered\n", encoding="utf-8")
+    if attack_in_run:
+        (coverage.parent / "collection.jsonl").write_text(
+            '{"id":"OBS-1","tc_ref":"TC-1","collection_state":"collected"}\n', encoding="utf-8")
     if with_findings:
         (root / "findings.jsonl").write_text('{"id":"F-1","classification":"environment"}\n',
                                              encoding="utf-8")
@@ -112,6 +119,66 @@ class BundleBuild(unittest.TestCase):
         self.assertIn("cases", roles)
         self.assertIn("findings", roles)
         self.assertTrue(db.verify(manifest_path)["ok"])
+
+    def test_run_directory_artifacts_are_discovered_without_root_copy(self):
+        """轮次目录里的攻击覆盖与采集记录应被直接发现，不靠手抄到根目录。"""
+        root, manifest_path = minimal_workspace(self.tmp.name, attack_in_run=True)
+        manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+        self.assertEqual(manifest["missing_required"], [])
+        paths = {item["role"]: Path(item.get("path") or "").as_posix()
+                 for item in manifest["roles"]}
+        self.assertTrue(paths["attack_coverage"].endswith("runs/ROUND-1/attack-coverage.csv"))
+        self.assertTrue(paths["collection"].endswith("runs/ROUND-1/collection.jsonl"))
+        self.assertTrue(db.verify(manifest_path)["ok"])
+
+    def test_clean_run_layout_needs_no_root_copies(self):
+        """干净布局：台账、攻击覆盖、采集记录都在轮次目录，根目录无副本也能总装。"""
+        root, manifest_path = minimal_workspace(
+            self.tmp.name, attack_in_run=True, ledger_in_run=True)
+        manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+        self.assertEqual(manifest["missing_required"], [])
+        paths = {item["role"]: Path(item["path"]).as_posix()
+                 for item in manifest["roles"] if item["role"] in
+                 {"ledger", "attack_coverage", "collection"}}
+        for role in ("ledger", "attack_coverage", "collection"):
+            self.assertIn("runs/ROUND-1/", paths[role])
+        self.assertTrue(db.verify(manifest_path)["ok"])
+
+    def test_run_directory_ledger_is_discovered_without_legacy_copy(self):
+        """干净轮次只有 runs/<轮次>/events.jsonl，不能依赖根目录的 ledger-* 副本。"""
+        root, manifest_path = minimal_workspace(self.tmp.name, ledger_in_run=True)
+        manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+        self.assertEqual(manifest["missing_required"], [])
+        ledger = [item for item in manifest["roles"] if item["role"] == "ledger"]
+        self.assertEqual(len(ledger), 1)
+        self.assertTrue(Path(ledger[0]["path"]).as_posix()
+                        .endswith("runs/ROUND-1/events.jsonl"))
+        self.assertTrue(db.verify(manifest_path)["ok"])
+
+    def test_root_only_roles_do_not_pick_stale_run_copies(self):
+        """裁决/计划类产物只认工作区根，轮次目录里的旧副本不得混入交付清单。"""
+        root, _ = minimal_workspace(self.tmp.name)
+        run_dir = root / "runs" / "ROUND-0"
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / "findings.jsonl").write_text(
+            '{"id":"STALE","classification":"product_defect"}\n', encoding="utf-8")
+        entries = [e for e in db.discover(str(root)) if e["role"] == "findings"]
+        self.assertEqual(len(entries), 1)
+        self.assertTrue(Path(entries[0]["path"]).as_posix().endswith("findings.jsonl"))
+        self.assertNotIn("runs/ROUND-0", Path(entries[0]["path"]).as_posix())
+
+    def test_legacy_collection_name_is_fallback_only(self):
+        """旧工作区只有 collection-records.jsonl 时仍可发现，不能因改名丢件。"""
+        root, _ = minimal_workspace(self.tmp.name)
+        run_dir = root / "runs" / "ROUND-1"
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / "collection-records.jsonl").write_text(
+            '{"id":"OBS-legacy","tc_ref":"TC-1","collection_state":"collected"}\n',
+            encoding="utf-8")
+        entries = [e for e in db.discover(str(root)) if e["role"] == "collection"]
+        self.assertTrue(entries)
+        self.assertTrue(Path(entries[0]["path"]).as_posix()
+                        .endswith("runs/ROUND-1/collection-records.jsonl"))
 
     def test_missing_required_role_disclosed_not_silently_filled(self):
         root = Path(self.tmp.name)

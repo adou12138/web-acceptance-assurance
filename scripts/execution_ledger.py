@@ -637,6 +637,30 @@ def _baseline(workspace):
     return baseline
 
 
+def _evidence_issue(event, evidence, path, actual):
+    """把哈希失配转成可操作诊断；不放松完整性校验，不把改动后的证据判回 PASS。"""
+    issue = {
+        "case_id": event.get("case_id"),
+        "attempt_id": event.get("attempt_id"),
+        "path": str(path),
+        "expected_sha256": evidence.get("sha256"),
+        "actual_sha256": actual,
+        "reason": "missing_or_unreadable" if actual is None else "hash_mismatch",
+        "hint": ("证据文件不存在或不可读；请恢复原文件，或重新采集并另存登记"
+                 if actual is None else
+                 "追加内容请另存为新证据文件并登记；不要改写已登记哈希的观察文件"),
+    }
+    if actual is not None:
+        try:
+            recorded = datetime.fromisoformat(str(event.get("timestamp", "")).replace("Z", "+00:00"))
+            modified = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
+            if modified > recorded:
+                issue["reason"] = "modified_after_record"
+        except (OSError, TypeError, ValueError):
+            pass
+    return issue
+
+
 def read_events(workspace):
     path = Path(workspace) / "events.jsonl"
     events, seen = [], set()
@@ -1383,7 +1407,7 @@ def _validate_data_shapes(data_shapes):
 
 def _build_headline(baseline, counts, executed, cases, final_precondition, ceiling,
                     evidence_issues, flaky_cases, context, missing_inputs,
-                    delegated_inputs=()):
+                    delegated_inputs=(), outcomes=None):
     """首屏事实（单一来源）：完成范围、必查项状态、限档原因。
 
     为什么要有这一份：报告渲染器（render_report_html.py）与交付模板
@@ -1456,9 +1480,20 @@ def _build_headline(baseline, counts, executed, cases, final_precondition, ceili
         uncovered_items.append({"source": "baseline.delegated_inputs",
                                 "items": [d if isinstance(d, str) else json.dumps(d, ensure_ascii=False)
                                           for d in delegated_inputs]})
-    not_run_cases = not_run
-    if not_run_cases:
-        uncovered_items.append({"source": "execution.NOT_RUN", "items": not_run_cases})
+    not_run_cases = []
+    if outcomes is not None:
+        not_run_cases = [cid for cid, info in outcomes.items()
+                         if isinstance(info, dict) and info.get("status") == "NOT_RUN"]
+    if not not_run_cases and not_run and cases and len(cases) == not_run:
+        not_run_cases = list(cases)
+    if not_run:
+        # items 必须是明细列表，不能写计数整数：渲染器与交付模板都按列表消费。
+        # 拿不到 ID 时给一条明示"明细未提供"的文本，并在条目上保留真实计数。
+        uncovered_items.append({
+            "source": "execution.NOT_RUN",
+            "count": len(not_run_cases) if not_run_cases else not_run,
+            "items": not_run_cases or [f"{not_run} 项未执行用例（条目明细未提供）"],
+        })
     impossible_shapes = [d.get("shape") for d in (baseline.get("data_shapes") or [])
                          if isinstance(d, dict) and d.get("constructible") == "impossible"]
     if impossible_shapes:
@@ -1547,8 +1582,14 @@ def summarize(workspace, design, context, bugs=None, phase_state=None,
                 intact = True
                 for evidence in event["evidence"]:
                     path = Path(evidence["path"])
-                    if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != evidence["sha256"]:
-                        evidence_issues.append({"case_id": case_id, "attempt_id": event["attempt_id"], "path": str(path)})
+                    actual = None
+                    if path.is_file():
+                        try:
+                            actual = hashlib.sha256(path.read_bytes()).hexdigest()
+                        except OSError:
+                            pass
+                    if actual != evidence["sha256"]:
+                        evidence_issues.append(_evidence_issue(event, evidence, path, actual))
                         intact = False
                 if intact:
                     valid.append(event)
@@ -1622,7 +1663,7 @@ def summarize(workspace, design, context, bugs=None, phase_state=None,
     verdict_ceiling = _verdict_ceiling(baseline, counts, executed, final_precondition)
     headline = _build_headline(baseline, counts, executed, cases, final_precondition,
                                 verdict_ceiling, evidence_issues, flaky_cases,
-                                context, missing_inputs, delegated_inputs)
+                                context, missing_inputs, delegated_inputs, outcomes=outcomes)
     return {"round_id": baseline["round_id"], "compatible": same, "baseline": baseline, "current_context": context, "context_changed": not same, "planned": len(cases), "executed": executed, "counts": counts, "execution_rate": executed / len(cases) if cases else None, "pass_rate": counts["PASS"] / executed if executed else None, "outcomes": outcomes, "ready": ready, "needs_reconcile": reconcile, "stale_cases": [] if same else list(cases), "retest_candidates": [c for c, o in outcomes.items() if o["status"] in {"FAIL", "BLOCKED", "SKIPPED"}], "flaky_cases": flaky_cases, "evidence_issues": evidence_issues, "evidence_unverified": evidence_unverified, "open_bugs": open_bugs, "bug_delta": bug_delta, "missing_bug_ids": missing_bugs, "design_warnings": warnings, "missing_inputs": missing_inputs, "missing_input_reasons": missing_reasons, "delegated_inputs": delegated_inputs, "delegated_input_reasons": delegated_reasons, "final_precondition": final_precondition, "headline": headline, "verdict_ceiling": verdict_ceiling, "scope": "progress only; no acceptance or release verdict; evidence content requires human/tool review"}
 
 
