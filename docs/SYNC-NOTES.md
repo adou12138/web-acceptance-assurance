@@ -2394,6 +2394,35 @@ rework_plans 审计字段、README 数字），任一回退不影响其余两项
 oracle 独立通道 / 回流两层 / 四列台账）均为运行工作区执行纪律，不涉仓库文件，
 随下一轮真实测试执行落实。
 
+### v1.62.0 · 最终改进方案六项增量（2026-12-04）
+
+基线与验收：全量 `1410 passed + 1 skipped + 452 subtests`（较 v1.61.1 基线的 1370/452 新增 40 项）；`bench/selfcheck.py` 42/42。全部增量 effects=披露，不动任何结论上限/阈值/压档规则，回退路径逐项写明。
+
+- **增量1 统一缺口视图**：新增 `scripts/gap_view.py`（只读派生）。聚合 coverage（missing_layers/dimension_gaps/gaps）、state（uncovered_cells/value_gaps/excluded_cells）、exploration（ready/missing_views/acknowledged_unexplored）、attack（gaps；notices 不进缺口）与 change_impact，按**应覆盖未覆盖 / 未确认 / 不适用**三类分账；`gap_id` 由来源门禁+种类+目标稳定派生可复算。四态汇入 req_issue：applicability 的 `deferred`/`insufficient_evidence` 且原因命中"需求未定义"类关键词时产出需求问题候选（只进需求评审，不判产品缺陷）；环境/授权原因不产候选并披露。`delivery_bundle.DELIVERY_ROLES` 注册可选角色 `gap_view`（`gap-view.json`）。**未做项**：方案增量1 第 3 点"每功能点五维声明"——五维（input_domain/state_transition/role_permission/timing/concurrency）与 `state_matrix` 既有自由维度重叠，逐功能点声明需改 cases schema 且会形成第二事实源（撞设计原则 3），故按方案"与 state_matrix 自由维度兼容"的口径落到既有无状态词方案，不新增字段。回退：删除脚本与 DELIVERY_ROLES 一行，既有门禁输出不变。
+- **增量2 dirty 触发接线**：`change_impact.analyze` 为受影响用例增加披露标记 `dirty`，顶层新增 `dirty_case_ids`；新增 `changed_requirements_between()` 与 `--prev-design`，两版 design 的 requirements 内容差异（含新增）机械算作变更需求，自动重算受影响用例。两条口径写入：dirty 重跑 PASS 不覆盖未闭环首败、同签名重跑按 `iteration_delta` 计重放不计新增（均为既有规则，代码零改动）。dirty 与"影响需求无用例"经 `gap_view --change-impact` 进未确认/未覆盖分账。回退：删字段与 `--prev-design`，手动 `analyze` 路径不变。
+- **增量3 漏网归因**：`runbook-gates.md` §5 新增「漏网归因（对账扩展，不另建口径）」——`missed_by` 四形态 `gap:<gap_id>` / `attack_surface:<surf_id>` / `weak_assertion:<AS-id>` / `unreachable:<授权|环境|数据>`，须带版本溯源、不覆盖首败；`output-templates.md` 三态对账补 `unreachable` 应移入 `declared_blocked`（"测不了"≠"没测出来"）。`gap_view --attribution` 机械反查：`gap:` 必须命中视图内 gap_id、`weak_assertion:` 必须以 AS- 开头，无效项进 `attribution_gaps` 披露，不判缺陷。回退：去掉对账列与 `--attribution`。
+- **增量4 判据形式交叉表**：新增 `scripts/oracle_cross.py`（只读派生）。从台账 `FINISH` 事件的 `method`/`oracle_source`/`adv_id` 与 plan 的 `obligations→oracle_ref→oracles.source` 派生 method × oracle_source × ORC.source 分布；**不新增 oracle_kind 字段**。未映射 ADV、全 self_attested 判据形式、空台账/缺 plan 均如实披露。回退：删除脚本，零残留。
+- **增量5 机械状态指纹**：`browser_observer.js` 增加只读存储签名（`localStorage`/`sessionStorage` 的 key 名与值长度；try/catch，绝不 setItem/removeItem/click），`normalizeAttackSurface` 归一化 `storage` 字段（只增不改，schemaVersion 保持 1.0 向后兼容）。新增 `scripts/state_fingerprint.py`：指纹 = hash(语义元素集合 + 路由[只留参数名] + 存储签名)，确定性；`order_candidates` 风险主序→新颖度次序→ID，**只排序不剔除**。`exploration_state._next_actions` 增加可选 `seen_fingerprints` 参数与 `frontier`（已见/未见指纹集合）；无指纹行顺序与旧版完全一致。三条红线：不进增量键、不新增停机条件、sampled 与必选遍历单元不去重（测试锁定）。回退：删指纹模块与 storage 字段，排序回退"风险→ID"。
+- **增量6 关键断言加权哈希抽样**：`assertion_mutation.py` 权重只从**已登记事实**派生（`path_type∈{permission,data_consistency}` +2 / `surface_risk=high` +2 / `oracle_source=independent` +1），自由文本自标（importance/criticality）不参与；权重降序、同权重按原哈希序——权重全为 1 时与旧均匀抽样逐条一致（回退=权重置 1）。required 全池、0.8 阈值、unverified 处置均不变；产物披露 `weighted`/`weights`/`weight_sources`；杀伤率口径维持"捕获注入故障数/注入故障总数"。回退：权重恒 1。
+
+**收尾补记**：增量2 的"基于哪版需求"同时写入 `coverage_matrix` 输出的 `design_basis`（id/version）；增量3 归因命中缺口时给该缺口挂 `linked_defects`（只加标注、不改分账类别——分类修正归裁决）；增量4/5 产物登记进 `output-templates.md` 产物表；增量5 的 `frontier`（已见/未见状态指纹）由 `gap_view` 从探索门禁 `next_actions` 汇入并披露。
+
+**核验后补充（2026-12-04）**：
+- B2 契约更正：`insufficient_evidence` 的 reason 并非强制（`case_data.py` 只强制 `not_applicable`/`deferred`）。实施补一条：无原因的 `deferred`/`insufficient_evidence` 不再静默——`gap_view` 显式列作「未确认（无原因，未汇入 req_issue）」（`kind=attribute_<state>_no_reason`、`no_reason=true`、`disposition`），并在 `disclosure` 点名，保住"空格可枚举"。是否收紧 reason 校验属契约口径改动，登记为后续候选（须升版本），本轮不改。
+- 0-1 部署留痕：实起 `bench/app/server.py`（127.0.0.1:8765），`GET /`=200、`POST /__reset`=200，记录落 `bench/deploy-record.json`。**部署验证发现并修复真实缺陷**：`do_POST` 在持有 `threading.Lock` 时调用同样加锁的 `reset()`，`Lock` 不可重入导致 `/__reset` 自死锁超时；已把 reset 分支移出外层锁。bench selfcheck 仍 42/42。
+- 0-3 预检归档：执行 `scripts/runtime_probe.py` 产出 `bench/runtime-capabilities.json`（本机、无 runtime-manifest）：`browser_selfhost=missing`（playwright-core 不可 require）、`design_data=missing`、`http_contract`/`browser_mcp`/`auth_state=unprobed` 各带 reason/recovery，未把缺失通道记成可用。
+- **第 0 批仍未关闭**：0-2（按 5 夹具 + 99-holdout 的 spec 实现被测页面/接口并部署）与 0-4（strict 基线 ≥3 run）仍是真实缺口——夹具 JSON 仅有题面数据，被测入口尚未实现；本轮未声称基线完成。
+
+**第 0 批未落项（如实披露）**：0-1（bench 自检 42 项）与 0-3（`runtime_probe.py` 五通道三态）为既有能力，实测已过，属重复；0-2（按 detection-fixtures 实现受控页面并部署）与 0-4（隔离工作树 strict 基线 ≥3 run）、0-5（基线记录）需要真实浏览器执行体、登录态与隔离环境，本次会话不具备，未实施、不得声称已完成基线。
+
+**0-2 完成（2026-12-04，追加；取代上一条中「0-2 未实施」的描述）**：
+- 新增 `bench/fixtures/app/server.py`：标准库单服务，`--fixture 01/02/03/04/06/99` 只启用一个夹具，默认端口 8771/8772/8773/8774/8776/8779；`POST /__reset` 复位（RLock，避开 0-1 发现的不可重入自死锁），`GET /__health` 报夹具号与版本。
+- 每个夹具按 `spec.json` 的 scenario/inputs/required_branches 实现页面与接口，埋点对齐 `hidden_answers`：01 上界+1 未拒绝/重复提交两条/失败清空；02 普通用户越权通过/驳回后状态残留；03 空数据集自然 500 后前端仍显示成功/取消后仍写结果；04 残留 `{{name}}`/保存按钮 `tabindex=-1`/第二内核降级规则；06 页码 0 自然 500、注入由执行方 CDP 拦截；99 彻底删除后可恢复/跨页清空选择。
+- 新增 `bench/fixtures/selfcheck.py`：28 项逐条触发 hidden_answers 与 legit_near_misses（含必选分支的就绪检查），6 个夹具全绿。
+- 新增 `bench/fixtures/deploy-record.json`：逐夹具登记 URL、角色、初始态、正常路径、真实读回、reset 后读回一致，`deployed=true`；按 M1 §5.2 不拿首页 200 冒充就绪。
+- 真实渲染校验：本机 Chrome headless 对 01/02/03/06/99 截图确认——01 列表渲染出读回记录、02 服务端按角色渲染、06 拉到 5 条订单、99 拉取 25 条记录（分页 10 条）。
+- **0-4/0-5 仍开放**：strict 基线需要隔离工作树（无 `bench/answers` 访问）、浏览器执行体与登录态、≥3 run；本轮未跑，不得声称基线完成。
+
 ### v1.61.1 · 缺陷卡片现象/实际合并为一段（2026-12-03）
 
 用户指出缺陷卡片「现象」「实际」两段高度重叠（真实裁决数据 4 条里 3 条近同义）。
