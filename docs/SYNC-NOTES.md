@@ -2394,6 +2394,33 @@ rework_plans 审计字段、README 数字），任一回退不影响其余两项
 oracle 独立通道 / 回流两层 / 四列台账）均为运行工作区执行纪律，不涉仓库文件，
 随下一轮真实测试执行落实。
 
+### v1.62.1 · 实跑缺口回补：台账明细与交付发现（2026-12-04）
+
+来源：独立访谈模块真实项目 execute/adjudicate 收尾时暴露的三类缺口——台账把
+`execution.NOT_RUN.items` 写成计数整数、交付总装只认根目录副本、证据被追加后
+诊断无法区分“缺失”与“改写”。
+
+**修正**：
+- `execution_ledger._build_headline` 改为从 `outcomes` 取 NOT_RUN 用例 ID 列表；
+  拿不到 ID 时保留真实 `count` 并明示「条目明细未提供」，不再把整数写进 `items`。
+- `delivery_bundle` 的 `ledger` 主路径改为 `runs/*/events.jsonl`，`collection` 主名
+  改为 `collection.jsonl`；`ledger-*/events.jsonl` 与 `collection-records.jsonl`
+  仅作旧布局回退。新增 `RUN_SCOPED_ROLES`，计划类/裁决类只认工作区根。
+- `render_report_html` 对旧 summary 的整数/非列表 `uncovered.items` 做兼容归一，
+  保留原 `count`、明细写 `unknown`，不补造条目。
+- `_evidence_issue` 区分 `missing_or_unreadable` 与 `modified_after_record`；哈希只读
+  一次，单个证据不可读不中断整轮汇总，改动后的证据仍不计 PASS。
+
+**准出记录**：全量 `1424 passed + 1 skipped + 452 subtests`；新增干净轮次布局、
+旧采集名回退、根目录优先级、NOT_RUN 明细、缺失证据诊断等回归。真实 summary
+重算后 `execution.NOT_RUN.items` 为 12 个 `TC-*` ID；真实工作区总装
+`missing_required=[]`、`verify_ok=True`。
+
+**兼容性**：`ledger-headline/2` 与 `delivery-bundle/1` schema 未变；旧 summary 仍可
+渲染（明细显示 unknown），旧 `ledger-*` / `collection-records.jsonl` 布局仍可发现。
+**回退**：回退本版 3 个脚本与对应测试即可；旧布局与旧 summary 兼容路径不受影响。
+**不宣称**：不改任何门禁阈值、结论上限或压档语义；不宣称检出率/替代率提升。
+
 ### v1.62.0 · 最终改进方案六项增量（2026-12-04）
 
 基线与验收：全量 `1410 passed + 1 skipped + 452 subtests`（较 v1.61.1 基线的 1370/452 新增 40 项）；`bench/selfcheck.py` 42/42。全部增量 effects=披露，不动任何结论上限/阈值/压档规则，回退路径逐项写明。
