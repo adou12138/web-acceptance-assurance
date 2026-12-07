@@ -71,7 +71,7 @@
 
 **references/（30 项）**：
 
-- `references/methodology.md`：需求主线、测试维度、优先级和套件职责。
+- `references/methodology.md`：需求主线、测试维度（含消息通知维度检查）、优先级和套件职责。
 - `references/specification-contract.md`：REQ/AC/SCN/TC 追溯、BDD 和 UAT 契约。
 - `references/case-data-contract.md`：两级功能点、场景路径四类数组、单源数据、校验。
 - `references/execution-evidence.md`：工具与进程、运行证据、证据等级、闭环。

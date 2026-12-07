@@ -34,3 +34,6 @@ backup/
 skills/api-test/adapters/sojump.py
 skills/api-test/scripts/business_flow_executor.py
 .security/
+
+# 宿主会话标记（register 时生成，与交付无关）
+.pending-preview-session
