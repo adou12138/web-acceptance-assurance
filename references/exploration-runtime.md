@@ -74,7 +74,7 @@ python scripts/exploration_state.py <本轮exploration.json> --output <新的检
 | blocked_reason | 字符串；BLOCKED/SKIPPED必须非空，NOT_RUN有阻塞原因也不进入ready |
 | side_effect_pending | 严格布尔，待核对副作用时为true，不推荐直接执行 |
 | attributes | 非空无重复属性：functional/visual/usability/accessibility/performance/security/reliability/compatibility/content（data/recovery 归并 reliability；usability 与 content 为探索域特有） |
-| case_id | 可选稳定TC引用；外部存在性由专家按设计源核对 |
+| case_id | 可选声明式 TC 引用；脚本只校验形状，存在性与必选性由专家按设计源/执行计划核对 |
 
 文件权限和路径受平台规则约束；不能用链接、空文件名或随便一个有哈希的文件代替内容证据。API输出原始清单记录和证据当前指纹；没有冻结旧摘要就不能宣称检测历史篡改。
 
@@ -312,14 +312,14 @@ HTML是阅读视图，不是数据源：台账CSV与采集JSON仍是唯一事实
 
 承认项分两档：
 
-- **未映射探索项**：没有 `case_id`，`next_action + owner` 齐备即可作为“主动未探明”披露，不算已闭合义务。
-- **已映射义务**：条目带 `case_id`，表示它已关联到执行计划/台账中的 TC 义务。这类条目只填两字段不得从待执行队列移出，还必须同时提供：
+- **未声明映射的探索项**：没有 `case_id`，`next_action + owner` 齐备即可作为“主动未探明”披露，不算已闭合义务。
+- **声明映射的条目**：条目带 `case_id`，但 `case_id` 只是**声明式 TC 引用**——脚本只校验 ID 形状，不加载执行计划/台账验证其存在性，也不判断该 TC 是否必选。当前实现对任意 `case_id` 统一要求下列四项（保守超集）：
   - `accepted_by`：谁明确接受延期；
   - `accepted_at`：接受时间；
   - `consequence`：不做的后果；
   - `next_review`：复审时间或复审条件。
 
-四项任一缺失，仍按待执行计，不得冒充“主动未探明”或“已接受延期”。承认项不改变正式台账的总体结论上限；必选义务仍按执行与证据判定。
+四项任一缺失，仍按待执行计，不得冒充“主动未探明”或“已接受延期”。承认项不改变正式台账的总体结论上限；必选义务仍按执行与证据判定。后续若要精确化，应从执行计划读取该 TC 的必选性，而不是在 EXP 层自填布尔值。
 
 跨批次纪律：承认项必须在后续批次出现进展；长期 open 且 `next_action` 无变化时升级为风险条目并重新压上限——**罚的是停滞，不是诚实**。
 

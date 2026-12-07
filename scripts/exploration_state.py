@@ -73,10 +73,12 @@ ITEM_FIELDS = {"id", "requirement_ids", "page_url", "role", "viewport", "state",
                "attributes"}
 # 可选字段：acknowledged_unexplored 是诚实记录的出口（带 next_action + owner 才生效），
 # falsify_action 是"这条观察构造了什么让它坏的条件"，用于替代凑页面的覆盖口径。
+# case_id 只是声明式 TC 引用：脚本只校验 ID 形状，不加载计划/台账验证存在性，
+# 也不判断该 TC 是否必选。
 ITEM_OPTIONAL = {"case_id", "acknowledged_unexplored", "falsify_action", "fingerprint"}
-# 承认项接受门槛（v2.1.0）：未映射探索项仍按 next_action+owner 出口；
-# 已通过 case_id 映射到执行义务的承认项，必须另有明确接受人与复审条件，
-# 不得只用两个字段把已映射义务从待执行队列里"承认掉"。
+# 承认项接受门槛（v2.1.0）：未声明映射的探索项仍按 next_action+owner 出口；
+# 声明了 case_id 的承认项统一要求明确接受人与复审条件。当前实现对任意 case_id
+# 生效，属于保守超集，不代表已证明该 TC 必选。
 ACK_ACCEPTANCE_KEYS = ("accepted_by", "accepted_at", "consequence", "next_review")
 SCOPE = "仅清单进度与人工下一步候选；不判定业务或总体门禁；证据内容和外部引用需复核；不自动执行或重放"
 
@@ -210,11 +212,11 @@ def _is_measurement_artifact(path):
 
 
 def _acknowledged(row):
-    """承认项出口：未映射项按 next_action + owner；已映射义务另有接受门槛。
+    """承认项出口：未声明映射项按 next_action + owner；声明映射项另有接受门槛。
 
-    case_id 存在表示该条已挂到执行计划/台账的 TC 义务；这时仅凭 next_action+owner
-    不构成闭合，还需 accepted_by/accepted_at/consequence/next_review 齐备。
-    缺任一字段一律仍按待执行计，避免把已映射义务静默移出 ready 队列。
+    case_id 只是声明式 TC 引用，存在性与是否必选均未在本层验证。当前实现对任意
+    case_id 都要求 accepted_by/accepted_at/consequence/next_review，属保守超集；
+    缺任一字段仍按待执行计，避免把声明了映射的条目静默移出 ready 队列。
     """
     value = row.get("acknowledged_unexplored")
     if not isinstance(value, dict):

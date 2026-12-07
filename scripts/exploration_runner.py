@@ -167,8 +167,9 @@ def budget_status(manifest, consumed):
 def _ack_state(row):
     """承认项三态：complete（出口成立）/ incomplete（有对象但未达门槛）/ None。
 
-    复用 exploration_state._acknowledged：未映射项按 next_action+owner；
-    已 case_id 映射的义务还须 accepted_by/accepted_at/consequence/next_review。
+    复用 exploration_state._acknowledged：未声明映射项按 next_action+owner；
+    声明了 case_id 的条目还须 accepted_by/accepted_at/consequence/next_review。
+    该要求对所有 case_id 生效，属保守超集，不表示已证明 TC 必选。
     """
     ack = row.get("acknowledged_unexplored")
     if not isinstance(ack, dict):
@@ -376,8 +377,9 @@ def _writeback_commands(ready_ids):
 
 def _honest_exits(items):
     """X-13：只登记已填齐/未填清单的条目 ID；字段由 Agent 填，脚本不代写。
-    出口成立口径复用 exploration_state._acknowledged：未映射项需 next_action+owner；
-    已 case_id 映射的义务还需 accepted_by/accepted_at/consequence/next_review。"""
+    出口成立口径复用 exploration_state._acknowledged：未声明映射项需 next_action+owner；
+    声明了 case_id 的条目还需 accepted_by/accepted_at/consequence/next_review。
+    该要求对所有 case_id 生效，属保守超集，不表示已证明 TC 必选。"""
     filled, unfilled = [], []
     for row in items or []:
         if row.get("status") != "NOT_RUN":

@@ -2603,9 +2603,9 @@ findings，不改变任何判定；不宣称门面防篡改——它和 CSV 清�
 
 来源：外部方法论审核后按“部分借鉴、不改判定内核”落地的两项增量。
 
-- **承认项分档**：`acknowledged_unexplored` 保持 `{next_action, owner}` 基线；带 `case_id` 的已映射义务必须另附 `accepted_by / accepted_at / consequence / next_review` 才能移出待执行队列，否则仍计入 `ready_pending` 与 `acknowledged_incomplete`。未映射探索项口径不变。`exploration_state` 与 `exploration_runner` 的 `_ack_state` / `_honest_exits` 共用同一判定，不再各自实现。`gate.acknowledged_unexplored` 新增 `case_id` 与 `mapped` 字段，便于展示映射状态。
+- **承认项分档**：`acknowledged_unexplored` 保持 `{next_action, owner}` 基线；带 `case_id` 的条目必须另附 `accepted_by / accepted_at / consequence / next_review` 才能移出待执行队列，否则仍计入 `ready_pending` 与 `acknowledged_incomplete`。`case_id` 只是声明式 TC 引用，脚本不验证存在性与必选性；当前实现对任意 `case_id` 生效，属**保守超集**，不宣称已精确命中必选义务。未声明映射的探索项口径不变。`exploration_state` 与 `exploration_runner` 的 `_ack_state` / `_honest_exits` 共用同一判定，不再各自实现。`gate.acknowledged_unexplored` 新增 `case_id` 与 `mapped` 字段，便于展示映射状态。
 - **无验证进展恢复协议**：在 `exploration-runtime.md` 固化恢复顺序——先核副作用，再只读/可逆换层，再换路径，仍无进展记 `BLOCKED` 并按待核实归因；预算不重置，不自动化业务判定。`increment_zero` 的停机契约文案同步改为“无验证进展”，稳定口径仍来自 `iteration_delta` 的新执行签名/新增 FAIL/新 case-surf 面；重放与输入变体不计，模型自述不算。
-- **有意不做**：不给探索条目新增 `required` 布尔值，必选性仍从既有规格与执行计划读取；不把证据哈希变化当进展，避免截图哈希每轮变化制造假进展；不引入外部六类 BLOCKED 状态机或报告三态替换。
+- **有意不做**：不给探索条目新增 `required` 布尔值，必选性仍从既有规格与执行计划读取；不把证据哈希变化当进展，避免截图哈希每轮变化制造假进展；不引入外部六类 BLOCKED 状态机或报告三态替换；不采用外部 L1 任务书预授权模型——与砺衡写操作逐次必问及授权天花板冲突，恢复协议只允许只读/可逆换层。
 
 **验证**：全量 `pytest tests -q` → **1632 passed + 458 subtests**；其中承认项映射与队列一致性新增回归通过。
 
@@ -2629,6 +2629,16 @@ findings，不改变任何判定；不宣称门面防篡改——它和 CSV 清�
 - 发布治理：同步当前版本运行缓存并禁用旧缓存启用态 SKILL.md。
 
 **验证**：全量 `pytest tests -q` → **1666 passed + 458 subtests**（新增 34 项回归：`tests/test_v220_borrow_inputs.py`，覆盖五项的合法/非法/差分上限压制/下游派生/桥接贯通）。同批复核修复另跑 `case-generator`：**131 passed**；发布治理后旧缓存守卫与专家结构校验均通过。
+
+### v2.3.1 · 跳过项记录与映射语义修正（2026-12-07）
+
+本版只修文档与注释，不改任何判定逻辑、状态机或门禁阈值：
+
+- **`case_id` 语义校正**：统一表述为“声明式 TC 引用”。脚本只校验 ID 形状，不加载计划/台账验证存在性，也不判断 TC 是否必选。v2.1.0 的接受门槛对任意 `case_id` 生效，属**保守超集**，不再写成“已映射必选义务”。
+- **跳过项补档**：v2.1.0 “有意不做”补入外部 L1 任务书预授权模型，理由是与砺衡写操作逐次必问、授权天花板冲突。
+- **边界保留**：`case_id` 精确必选性仍应从执行计划读取；本轮不在 EXP 层新增 `required` 布尔值，避免双事实源。
+
+**验证**：相关承认项映射回归 4 项通过；专家包结构校验通过。
 
 本轮以“完全自主测试、深度探索且不遗漏需求问题”为目标，修复审核发现的 9 项问题；**未改变缺陷判定上限、required 断言池、默认抽样率、0.8 杀伤阈值、证据哈希或停机条件**。
 
