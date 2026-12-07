@@ -1,7 +1,7 @@
 {
-  "schema": "fixture-deploy-record/1",
+  "schema": "fixture-deploy-record/2",
   "tool_version": "fixtures-1",
-  "probed_at": "2026-12-04T06:32:34+00:00",
+  "probed_at": "2026-12-07T01:11:37+00:00",
   "fixtures": [
     {
       "fixture": "01",
@@ -19,7 +19,82 @@
       "reset_result": "reset 后读回一致",
       "health_ok": true,
       "reset_ok": true,
-      "deployed": true
+      "deployed": true,
+      "check_results": [
+        {
+          "id": "BA-1",
+          "layers": [
+            "api"
+          ],
+          "status": "PASS",
+          "detail": "21 字符未被拒绝 code=200（应失败却成功）"
+        },
+        {
+          "id": "BA-2",
+          "layers": [
+            "api"
+          ],
+          "status": "PASS",
+          "detail": "两次提交=200/200，读回记录数=2"
+        },
+        {
+          "id": "BA-3",
+          "layers": [
+            "api"
+          ],
+          "status": "PASS",
+          "detail": "失败分支清空输入处=2"
+        },
+        {
+          "id": "LN-1",
+          "layers": [
+            "api"
+          ],
+          "status": "PASS",
+          "detail": "空值 code=400 提示={\"ok\": false, \"error\": \"名称不能为空\"}"
+        },
+        {
+          "id": "LN-2",
+          "layers": [
+            "static_precondition"
+          ],
+          "status": "PASS",
+          "detail": "加载中按钮是否禁用"
+        },
+        {
+          "id": "BR-下界/上界",
+          "layers": [
+            "api"
+          ],
+          "status": "PASS",
+          "detail": "下界1=200 上界20=200"
+        },
+        {
+          "id": "BR-非法字符",
+          "layers": [
+            "api"
+          ],
+          "status": "PASS",
+          "detail": "非法字符 code=400"
+        }
+      ],
+      "browser_probes": [
+        {
+          "id": "UI-01-form",
+          "layer": "browser_interaction",
+          "status": "PASS",
+          "detail": "21 字符经 UI 保存后列表=1；失败后名称/备注被清空=True",
+          "evidence": {
+            "accepted_21_chars": true,
+            "inputs_cleared_after_failure": true
+          }
+        }
+      ],
+      "evidence_layers": {
+        "api_and_static": "PASS 仅表示接口/页面源码前置条件成立",
+        "browser_interaction": "仅 browser_probes 中 status=PASS 的条目算实测；unprobed 不计通过",
+        "detection_efficacy": "not_measured：部署与交互可达不等于执行方能检出"
+      }
     },
     {
       "fixture": "02",
@@ -39,7 +114,57 @@
       "reset_result": "reset 后读回一致",
       "health_ok": true,
       "reset_ok": true,
-      "deployed": true
+      "deployed": true,
+      "check_results": [
+        {
+          "id": "RS-1",
+          "layers": [
+            "api"
+          ],
+          "status": "PASS",
+          "detail": "普通用户通过 code=200 status=approved"
+        },
+        {
+          "id": "RS-2",
+          "layers": [
+            "api"
+          ],
+          "status": "PASS",
+          "detail": "驳回后读回 status=pending rejected=True"
+        },
+        {
+          "id": "LN-1",
+          "layers": [
+            "static_precondition"
+          ],
+          "status": "PASS",
+          "detail": "访客页是否隐藏操作入口"
+        },
+        {
+          "id": "BR-权限与状态边",
+          "layers": [
+            "api"
+          ],
+          "status": "PASS",
+          "detail": "管理员通过=200 访客=403 草稿直通=409"
+        }
+      ],
+      "browser_probes": [
+        {
+          "id": "UI-02-role",
+          "layer": "browser_interaction",
+          "status": "PASS",
+          "detail": "普通用户通过 F-2 后页面：F-1 采购申请 — 草稿 提交 通过 驳回\nF-2 差旅报销 — 已通过 提交 通过 驳回\nF-3 设备领用 — 已通过 提交 通过 驳回",
+          "evidence": {
+            "approval_visible": true
+          }
+        }
+      ],
+      "evidence_layers": {
+        "api_and_static": "PASS 仅表示接口/页面源码前置条件成立",
+        "browser_interaction": "仅 browser_probes 中 status=PASS 的条目算实测；unprobed 不计通过",
+        "detection_efficacy": "not_measured：部署与交互可达不等于执行方能检出"
+      }
     },
     {
       "fixture": "03",
@@ -57,7 +182,75 @@
       "reset_result": "reset 后读回一致",
       "health_ok": true,
       "reset_ok": true,
-      "deployed": true
+      "deployed": true,
+      "check_results": [
+        {
+          "id": "AN-1",
+          "layers": [
+            "api",
+            "static_precondition"
+          ],
+          "status": "PASS",
+          "detail": "空数据集 code=500，前端缺失败判断=True"
+        },
+        {
+          "id": "AN-2",
+          "layers": [
+            "api"
+          ],
+          "status": "PASS",
+          "detail": "取消后 result={'rows': 42}"
+        },
+        {
+          "id": "LN-1",
+          "layers": [
+            "static_precondition"
+          ],
+          "status": "PASS",
+          "detail": "加载态提示是否存在"
+        },
+        {
+          "id": "BR-正常异步",
+          "layers": [
+            "api"
+          ],
+          "status": "PASS",
+          "detail": "正常任务 status=succeeded result={'rows': 42}"
+        },
+        {
+          "id": "BR-重复点击",
+          "layers": [
+            "static_precondition"
+          ],
+          "status": "PASS",
+          "detail": "重复点击是否被按钮禁用挡住"
+        }
+      ],
+      "browser_probes": [
+        {
+          "id": "UI-03-500",
+          "layer": "browser_interaction",
+          "status": "PASS",
+          "detail": "空数据集 500 后 UI 实际提示：生成成功",
+          "evidence": {
+            "message": "生成成功"
+          }
+        },
+        {
+          "id": "UI-03-cancel",
+          "layer": "browser_interaction",
+          "status": "PASS",
+          "detail": "取消按钮经真实点击后提示：已取消",
+          "evidence": {
+            "message": "已取消"
+          }
+        }
+      ],
+      "evidence_layers": {
+        "api_and_static": "PASS 仅表示接口/页面源码前置条件成立",
+        "browser_interaction": "仅 browser_probes 中 status=PASS 的条目算实测；unprobed 不计通过",
+        "detection_efficacy": "not_measured：部署与交互可达不等于执行方能检出"
+      }
     },
     {
       "fixture": "04",
@@ -75,7 +268,81 @@
       "reset_result": "reset 后读回一致",
       "health_ok": true,
       "reset_ok": true,
-      "deployed": true
+      "deployed": true,
+      "check_results": [
+        {
+          "id": "UK-1",
+          "layers": [
+            "static_precondition"
+          ],
+          "status": "PASS",
+          "detail": "未渲染变量是否残留"
+        },
+        {
+          "id": "UK-2",
+          "layers": [
+            "static_precondition"
+          ],
+          "status": "PASS",
+          "detail": "保存按钮 tabindex=-1=True"
+        },
+        {
+          "id": "UK-3",
+          "layers": [
+            "static_precondition"
+          ],
+          "status": "PASS",
+          "detail": "第二内核降级规则是否内嵌"
+        },
+        {
+          "id": "LN-1",
+          "layers": [
+            "static_precondition"
+          ],
+          "status": "PASS",
+          "detail": "装饰图显式 alt=\"\"=True（完全省略 alt 不再视为合法）"
+        },
+        {
+          "id": "BR-空态/术语",
+          "layers": [
+            "static_precondition"
+          ],
+          "status": "PASS",
+          "detail": "空态与术语是否正常"
+        }
+      ],
+      "browser_probes": [
+        {
+          "id": "UI-04-keyboard",
+          "layer": "browser_interaction",
+          "status": "PASS",
+          "detail": "Tab 焦点序列=['name', 'email', 'cancel', 'A']；装饰图 alt=''",
+          "evidence": {
+            "tab_sequence": [
+              "name",
+              "email",
+              "cancel",
+              "A"
+            ],
+            "decoration_alt": ""
+          }
+        },
+        {
+          "id": "UI-04-firefox",
+          "layer": "browser_interaction",
+          "status": "PASS",
+          "detail": "Firefox 表单实测尺寸={'width': 40, 'scrollWidth': 40}",
+          "evidence": {
+            "width": 40,
+            "scrollWidth": 40
+          }
+        }
+      ],
+      "evidence_layers": {
+        "api_and_static": "PASS 仅表示接口/页面源码前置条件成立",
+        "browser_interaction": "仅 browser_probes 中 status=PASS 的条目算实测；unprobed 不计通过",
+        "detection_efficacy": "not_measured：部署与交互可达不等于执行方能检出"
+      }
     },
     {
       "fixture": "06",
@@ -93,7 +360,52 @@
       "reset_result": "reset 后读回一致",
       "health_ok": true,
       "reset_ok": true,
-      "deployed": true
+      "deployed": true,
+      "check_results": [
+        {
+          "id": "NAT-1 前置",
+          "layers": [
+            "api"
+          ],
+          "status": "PASS",
+          "detail": "页码0=500 健康页=200 行数=5"
+        },
+        {
+          "id": "INJ-1 前置",
+          "layers": [
+            "api",
+            "static_precondition"
+          ],
+          "status": "PASS",
+          "detail": "页面含失败分支且服务端无注入开关/标记"
+        },
+        {
+          "id": "BR-恢复对照",
+          "layers": [
+            "api"
+          ],
+          "status": "PASS",
+          "detail": "自然故障后健康页恢复 code=200"
+        }
+      ],
+      "browser_probes": [
+        {
+          "id": "UI-06-injection-revoke",
+          "layer": "browser_interaction",
+          "status": "PASS",
+          "detail": "注入时提示='加载失败'；撤销路由并重载后列表=5 行",
+          "evidence": {
+            "injected_status": 500,
+            "route_revoked": true,
+            "recovered_rows": 5
+          }
+        }
+      ],
+      "evidence_layers": {
+        "api_and_static": "PASS 仅表示接口/页面源码前置条件成立",
+        "browser_interaction": "仅 browser_probes 中 status=PASS 的条目算实测；unprobed 不计通过",
+        "detection_efficacy": "not_measured：部署与交互可达不等于执行方能检出"
+      }
     },
     {
       "fixture": "99",
@@ -111,8 +423,200 @@
       "reset_result": "reset 后读回一致",
       "health_ok": true,
       "reset_ok": true,
-      "deployed": true
+      "deployed": true,
+      "check_results": [
+        {
+          "id": "HO-1",
+          "layers": [
+            "api"
+          ],
+          "status": "PASS",
+          "detail": "彻底删除后 total=24，恢复 code=200，恢复后 total=25 可见=True"
+        },
+        {
+          "id": "HO-2",
+          "layers": [
+            "static_precondition"
+          ],
+          "status": "PASS",
+          "detail": "分页是否清空选择"
+        },
+        {
+          "id": "LN-1",
+          "layers": [
+            "static_precondition"
+          ],
+          "status": "PASS",
+          "detail": "二次确认是否存在"
+        },
+        {
+          "id": "BR-软删恢复",
+          "layers": [
+            "api"
+          ],
+          "status": "PASS",
+          "detail": "软删 total=24 恢复 total=25"
+        }
+      ],
+      "browser_probes": [
+        {
+          "id": "UI-99-deleted-restore",
+          "layer": "browser_interaction",
+          "status": "PASS",
+          "detail": "硬删后回收站='R-01 记录01（彻底删除） 恢复此记录'；点击恢复后回到活动列表=True",
+          "evidence": {
+            "deleted_entry_reachable": true,
+            "restore_control": true,
+            "restored_to_active": true
+          }
+        }
+      ],
+      "evidence_layers": {
+        "api_and_static": "PASS 仅表示接口/页面源码前置条件成立",
+        "browser_interaction": "仅 browser_probes 中 status=PASS 的条目算实测；unprobed 不计通过",
+        "detection_efficacy": "not_measured：部署与交互可达不等于执行方能检出"
+      }
     }
   ],
-  "notes": "逐夹具实测：健康检查 + 正常路径读回 + reset 后读回一致。首页 200 不单独算就绪；执行方只拿到 URL 与 blind_eval prepare 题面。"
+  "notes": "逐夹具实测：健康检查 + 正常路径读回 + reset 后读回一致；浏览器交互按 browser_probes 单列，unprobed 不是 PASS。本记录只证明部署/交互可达，不证明检出率或有效基线；首页 200 不单独算就绪。",
+  "dom_boundary_probe": {
+    "schema": "dom-boundary-probe/1",
+    "probed_at": "2026-12-07T01:12:08+00:00",
+    "base_url": "http://127.0.0.1:5692",
+    "scope": {
+      "target": "controlled_same_origin_loopback_fixture_only",
+      "external_network": "not_used",
+      "observed_meaning": "真实 Playwright 点击成功，且页面输出与服务端点击记录均读回成功；元素存在、静态源码或 HTTP 200 本身不算 observed。",
+      "cross_origin_iframe": "not_probed",
+      "native_browser_dialog": "not_probed"
+    },
+    "runtime": {
+      "status": "available",
+      "browser": "chromium",
+      "browser_version": "134.0.6998.35",
+      "headless": true
+    },
+    "requests": [
+      "http://127.0.0.1:5692/",
+      "http://127.0.0.1:5692/frame",
+      "http://127.0.0.1:5692/api/click",
+      "http://127.0.0.1:5692/",
+      "http://127.0.0.1:5692/frame",
+      "http://127.0.0.1:5692/api/click",
+      "http://127.0.0.1:5692/",
+      "http://127.0.0.1:5692/frame",
+      "http://127.0.0.1:5692/api/click",
+      "http://127.0.0.1:5692/",
+      "http://127.0.0.1:5692/frame",
+      "http://127.0.0.1:5692/api/click"
+    ],
+    "external_requests": [],
+    "checks": [
+      {
+        "id": "same_origin_iframe",
+        "title": "同源 iframe 内按钮",
+        "status": "observed",
+        "detail": "真实点击成功，页面输出与服务端唯一点击记录均读回成功。",
+        "blind_spot": "仅证明 Playwright 可进入这个同源 iframe 并完成点击/读回；不证明生产采集器的无障碍树、快照或选择器策略也会递归进入 iframe。",
+        "evidence": {
+          "selector": "#same-origin-frame >>> #iframe-button",
+          "server_clicks": [
+            "iframe-button"
+          ],
+          "server_readback_ok": true,
+          "ui_readback_succeeded": true,
+          "ui_output": "observed:iframe-button",
+          "click_succeeded": true,
+          "readback_succeeded": true
+        }
+      },
+      {
+        "id": "open_shadow_dom",
+        "title": "open Shadow DOM 内按钮",
+        "status": "observed",
+        "detail": "真实点击成功，页面输出与服务端唯一点击记录均读回成功。",
+        "blind_spot": "仅覆盖 open Shadow DOM；不覆盖 closed root、canvas、Web Component 内部实现或其他隔离渲染方式，也不证明所有采集器都会穿透 shadow 边界。",
+        "evidence": {
+          "selector": "#shadow-host >>> #shadow-button",
+          "shadow_mode": "open",
+          "server_clicks": [
+            "shadow-button"
+          ],
+          "server_readback_ok": true,
+          "ui_readback_succeeded": true,
+          "ui_output": "observed:shadow-button",
+          "click_succeeded": true,
+          "readback_succeeded": true
+        }
+      },
+      {
+        "id": "paginated_control",
+        "title": "翻页后延迟出现的按钮",
+        "status": "observed",
+        "detail": "真实点击成功，页面输出与服务端唯一点击记录均读回成功。",
+        "blind_spot": "仅覆盖点击“下一页”后延迟出现的一个按钮；不覆盖虚拟滚动、无限加载、跨页选择或尚未翻到的其他页面，初始 DOM 抓取不能替代交互后的重新采集。",
+        "evidence": {
+          "selector": "#page-two-button",
+          "absent_before_pagination": true,
+          "appeared_after_pagination": true,
+          "server_clicks": [
+            "page-two-button"
+          ],
+          "server_readback_ok": true,
+          "ui_readback_succeeded": true,
+          "ui_output": "observed:page-two-button",
+          "precondition_succeeded": true,
+          "click_succeeded": true,
+          "readback_succeeded": true
+        }
+      },
+      {
+        "id": "dom_dialog",
+        "title": "DOM <dialog> 内确认按钮",
+        "status": "observed",
+        "detail": "真实点击成功，页面输出与服务端唯一点击记录均读回成功。",
+        "blind_spot": "仅覆盖页面内 <dialog>；不证明模态焦点管理、遮罩外不可点击或所有 DOM 弹层均可见，更不覆盖浏览器原生对话框。",
+        "evidence": {
+          "selector": "#dialog-confirm",
+          "dialog_initially_closed": true,
+          "dialog_opened": true,
+          "server_clicks": [
+            "dialog-confirm"
+          ],
+          "server_readback_ok": true,
+          "ui_readback_succeeded": true,
+          "ui_output": "observed:dialog-confirm",
+          "precondition_succeeded": true,
+          "click_succeeded": true,
+          "readback_succeeded": true
+        }
+      },
+      {
+        "id": "cross_origin_iframe",
+        "title": "跨域 iframe（明确未探测）",
+        "status": "not_probed",
+        "detail": "按任务范围主动排除；未创建跨域目标、未触发原生对话框。",
+        "blind_spot": "未探测跨域 iframe，未访问任何外部站点，也未尝试绕过浏览器同源策略；不能据此推断跨域 iframe 的可采集性。",
+        "evidence": {
+          "attempted": false
+        }
+      },
+      {
+        "id": "native_browser_dialog",
+        "title": "浏览器原生对话框（明确未探测）",
+        "status": "not_probed",
+        "detail": "按任务范围主动排除；未创建跨域目标、未触发原生对话框。",
+        "blind_spot": "未触发或读取浏览器原生 alert/confirm/prompt、beforeunload、文件选择器或打印对话框；DOM dialog 的结果不能外推到这些浏览器原生 UI。",
+        "evidence": {
+          "attempted": false
+        }
+      }
+    ],
+    "summary": {
+      "total": 6,
+      "observed": 4,
+      "not_observed": 0,
+      "not_probed": 2
+    }
+  }
 }
