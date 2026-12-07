@@ -74,6 +74,10 @@ ITEM_FIELDS = {"id", "requirement_ids", "page_url", "role", "viewport", "state",
 # 可选字段：acknowledged_unexplored 是诚实记录的出口（带 next_action + owner 才生效），
 # falsify_action 是"这条观察构造了什么让它坏的条件"，用于替代凑页面的覆盖口径。
 ITEM_OPTIONAL = {"case_id", "acknowledged_unexplored", "falsify_action", "fingerprint"}
+# 承认项接受门槛（v2.1.0）：未映射探索项仍按 next_action+owner 出口；
+# 已通过 case_id 映射到执行义务的承认项，必须另有明确接受人与复审条件，
+# 不得只用两个字段把已映射义务从待执行队列里"承认掉"。
+ACK_ACCEPTANCE_KEYS = ("accepted_by", "accepted_at", "consequence", "next_review")
 SCOPE = "仅清单进度与人工下一步候选；不判定业务或总体门禁；证据内容和外部引用需复核；不自动执行或重放"
 
 
@@ -206,10 +210,22 @@ def _is_measurement_artifact(path):
 
 
 def _acknowledged(row):
-    """承认项（next_action + owner 齐备）才算出囗；缺字段的一律仍按待执行计。"""
+    """承认项出口：未映射项按 next_action + owner；已映射义务另有接受门槛。
+
+    case_id 存在表示该条已挂到执行计划/台账的 TC 义务；这时仅凭 next_action+owner
+    不构成闭合，还需 accepted_by/accepted_at/consequence/next_review 齐备。
+    缺任一字段一律仍按待执行计，避免把已映射义务静默移出 ready 队列。
+    """
     value = row.get("acknowledged_unexplored")
-    return (isinstance(value, dict) and bool(str(value.get("next_action") or "").strip())
-            and bool(str(value.get("owner") or "").strip()))
+    if not isinstance(value, dict):
+        return False
+    if not (bool(str(value.get("next_action") or "").strip())
+            and bool(str(value.get("owner") or "").strip())):
+        return False
+    if row.get("case_id"):
+        return all(bool(str(value.get(key) or "").strip())
+                   for key in ACK_ACCEPTANCE_KEYS)
+    return True
 
 
 def _signal_probe(rows, salt, strict):
@@ -297,6 +313,8 @@ def _gate(rows, executed_views, executed_cells=None, rulings=None, view_scope=No
     # NOT_RUN，结论就从「通过」掉到「待核实」——等于"写下我还没查就自己降级"。
     # 带 next_action + owner 的承认项单列跟踪，不计入 ready_pending；缺字段仍计入。
     acknowledged = [{"id": row["id"],
+                     "case_id": row.get("case_id"),
+                     "mapped": bool(row.get("case_id")),
                      "next_action": row["acknowledged_unexplored"]["next_action"],
                      "owner": row["acknowledged_unexplored"]["owner"],
                      "risk": row["risk"]}
@@ -652,9 +670,12 @@ def summarize(data, seen_fingerprints=None):
         if "acknowledged_unexplored" in item:
             if item["status"] != "NOT_RUN":
                 raise ValueError(f"{name}.acknowledged_unexplored: 只适用于 NOT_RUN")
-            _object(item["acknowledged_unexplored"], {"next_action", "owner"}, set(),
+            _object(item["acknowledged_unexplored"], {"next_action", "owner"},
+                    set(ACK_ACCEPTANCE_KEYS),
                     name + ".acknowledged_unexplored")
-            for key in ("next_action", "owner"):
+            for key in ("next_action", "owner", *ACK_ACCEPTANCE_KEYS):
+                if key not in item["acknowledged_unexplored"]:
+                    continue
                 # 允许空串：半填不算结构性错误，按"未完成"计入待执行（不给免罚）
                 _text(item["acknowledged_unexplored"][key],
                       name + ".acknowledged_unexplored." + key, False)

@@ -165,13 +165,15 @@ def budget_status(manifest, consumed):
 
 
 def _ack_state(row):
-    """承认项三态：complete（字段齐）/ incomplete（有对象但缺字段）/ None。"""
+    """承认项三态：complete（出口成立）/ incomplete（有对象但未达门槛）/ None。
+
+    复用 exploration_state._acknowledged：未映射项按 next_action+owner；
+    已 case_id 映射的义务还须 accepted_by/accepted_at/consequence/next_review。
+    """
     ack = row.get("acknowledged_unexplored")
     if not isinstance(ack, dict):
         return None
-    ok = (bool(str(ack.get("next_action") or "").strip())
-          and bool(str(ack.get("owner") or "").strip()))
-    return "complete" if ok else "incomplete"
+    return "complete" if _EXP._acknowledged(row) else "incomplete"
 
 
 def queue_state(report, capabilities=None):
@@ -319,9 +321,10 @@ def _stop_conditions():
          "source": "exploration_state.summarize()['ready'] + gate.ready_pending_ids",
          "on_stop": "输出 done/acknowledged/blocked 三态；承认/阻塞/字段不全 >0 时 convergence=false"},
         {"code": "increment_zero", "class": "convergence", "mechanical": True,
-         "when": "连续 N 轮新增执行数为 0（N 由启动参数写死，默认 2）",
+         "when": "连续 N 轮无验证进展（稳定口径见 exploration-runtime.md；N 由启动参数写死，默认 2）",
          "source": "events.jsonl（iteration_delta.round_delta）",
-         "on_stop": "ready 仍有剩余时 convergence=false 并写 ready_remaining，不得当作已收敛"},
+         "on_stop": "按无验证进展恢复协议执行：先核副作用，再只读/可逆换层，再换路径；"
+                    "仍无进展记 BLOCKED+待核实并选下一独立项。预算不重置，不得当作已收敛"},
     ]
     for item in conditions:
         # 兼容旧字段名 trigger（仓内无消费者，但外部脚本可能读）。
@@ -373,15 +376,13 @@ def _writeback_commands(ready_ids):
 
 def _honest_exits(items):
     """X-13：只登记已填齐/未填清单的条目 ID；字段由 Agent 填，脚本不代写。
-    acknowledged_unexplored 须含 next_action+owner（ITEM_OPTIONAL 校验同口径）。"""
+    出口成立口径复用 exploration_state._acknowledged：未映射项需 next_action+owner；
+    已 case_id 映射的义务还需 accepted_by/accepted_at/consequence/next_review。"""
     filled, unfilled = [], []
     for row in items or []:
         if row.get("status") != "NOT_RUN":
             continue
-        ack = row.get("acknowledged_unexplored")
-        ack_ok = (isinstance(ack, dict)
-                  and str(ack.get("next_action") or "").strip()
-                  and str(ack.get("owner") or "").strip())
+        ack_ok = bool(row.get("acknowledged_unexplored")) and _EXP._acknowledged(row)
         falsify_ok = bool(str(row.get("falsify_action") or "").strip())
         (filled if (ack_ok and falsify_ok) else unfilled).append(row["id"])
     return {"filled_ids": filled, "unfilled_ids": unfilled,

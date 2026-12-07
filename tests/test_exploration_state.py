@@ -524,6 +524,57 @@ class ExplorationStateTests(unittest.TestCase):
         self.assertIn("EXP-NR-9", gate["acknowledged_incomplete"])
         self.assertEqual(gate["verdict_ceiling"], "待核实")
 
+    def test_mapped_ack_without_acceptance_still_counts_as_pending(self):
+        """已 case_id 映射到执行义务的承认项，不能只用两字段移出待执行。"""
+        items = self._passing_doc()
+        items.append(self.item("EXP-NR-10", status="NOT_RUN", risk="high",
+                               observation="审批卡片文案可疑",
+                               case_id="TC-9",
+                               acknowledged_unexplored={"next_action": "补探针",
+                                                        "owner": "砺衡"}))
+        gate = self.report()["gate"]
+        self.assertEqual(gate["ready_pending"], 1)
+        self.assertIn("EXP-NR-10", gate["acknowledged_incomplete"])
+        self.assertEqual(gate["verdict_ceiling"], "待核实")
+
+    def test_mapped_ack_requires_explicit_acceptance_and_review(self):
+        """已映射义务只有在接受人与复审条件齐备时才可单列，仍不冒充已执行。"""
+        items = self._passing_doc()
+        ack = {"next_action": "下轮补探针", "owner": "砺衡",
+               "accepted_by": "产品", "accepted_at": "2026-12-07",
+               "consequence": "审批卡片文案风险遗留", "next_review": "2026-12-14"}
+        items.append(self.item("EXP-NR-11", status="NOT_RUN", risk="high",
+                               observation="审批卡片文案可疑", case_id="TC-9",
+                               acknowledged_unexplored=ack))
+        gate = self.report()["gate"]
+        self.assertEqual(gate["ready_pending"], 0)
+        self.assertEqual(gate["verdict_ceiling"], "通过")
+        self.assertEqual(gate["acknowledged_unexplored"][0]["mapped"], True)
+        self.assertEqual(gate["acknowledged_unexplored"][0]["case_id"], "TC-9")
+
+    def test_unmapped_ack_remains_honest_exit(self):
+        """没有 case_id 的探索观察仍按 next_action+owner 出口，不新增门槛。"""
+        items = self._passing_doc()
+        items.append(self.item("EXP-NR-12", status="NOT_RUN", risk="high",
+                               observation="审批卡片文案可疑",
+                               acknowledged_unexplored={"next_action": "补探针",
+                                                        "owner": "砺衡"}))
+        gate = self.report()["gate"]
+        self.assertEqual(gate["ready_pending"], 0)
+        self.assertEqual(gate["verdict_ceiling"], "通过")
+        self.assertEqual(gate["acknowledged_unexplored"][0]["mapped"], False)
+
+    def test_acknowledged_acceptance_fields_are_typed(self):
+        """接受门槛字段允许缺省，但出现时必须是字符串；空串按未完成计。"""
+        items = self._passing_doc()
+        items.append(self.item("EXP-NR-13", status="NOT_RUN", risk="high",
+                               observation="审批卡片文案可疑", case_id="TC-9",
+                               acknowledged_unexplored={"next_action": "补探针",
+                                                        "owner": "砺衡",
+                                                        "accepted_by": 1}))
+        with self.assertRaises(ValueError):
+            self.report()
+
     def test_acknowledged_only_allowed_on_not_run(self):
         self.data["items"] = [self.item("EXP-1", status="PASS", observation="观察",
                                         evidence_paths=[str(self.evidence)],

@@ -412,6 +412,16 @@ class StopConditionTests(unittest.TestCase):
         self.assertEqual(state["acknowledged"], 1)
         self.assertEqual(state["blocked"], 1)
 
+    def test_queue_state_mapped_ack_requires_acceptance_metadata(self):
+        """已映射义务缺接受/复审字段时，queue_state 不得当作已承认。"""
+        items = [make_item("EXP-MAPPED", case_id="TC-9",
+                           acknowledged_unexplored={
+                               "next_action": "补探针", "owner": "甲"})]
+        state = er.queue_state(_EXP.summarize(make_data(items)))
+        self.assertEqual(state["ready"], 1)
+        self.assertEqual(state["acknowledged"], 0)
+        self.assertEqual(state["acknowledged_incomplete"], 1)
+
     def test_blocked_and_not_run_with_reason_are_counted_once(self):
         items = [
             make_item("EXP-B", status="BLOCKED", blocked_reason="环境不可用"),

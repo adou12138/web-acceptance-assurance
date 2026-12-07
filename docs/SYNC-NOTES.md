@@ -2599,7 +2599,15 @@ cases JSON；不宣称自包含门面是新的验收结论——它只呈现既�
 findings，不改变任何判定；不宣称门面防篡改——它和 CSV 清单一样可被手工改写，
 防线只是路径存在性与阶段会话边界。
 
-### 未发布工作区修复 · 自主探索与评测可信度（2026-12-05）
+### v2.1.0 · 承认项映射门槛与无进展恢复协议（2026-12-07）
+
+来源：外部方法论审核后按“部分借鉴、不改判定内核”落地的两项增量。
+
+- **承认项分档**：`acknowledged_unexplored` 保持 `{next_action, owner}` 基线；带 `case_id` 的已映射义务必须另附 `accepted_by / accepted_at / consequence / next_review` 才能移出待执行队列，否则仍计入 `ready_pending` 与 `acknowledged_incomplete`。未映射探索项口径不变。`exploration_state` 与 `exploration_runner` 的 `_ack_state` / `_honest_exits` 共用同一判定，不再各自实现。`gate.acknowledged_unexplored` 新增 `case_id` 与 `mapped` 字段，便于展示映射状态。
+- **无验证进展恢复协议**：在 `exploration-runtime.md` 固化恢复顺序——先核副作用，再只读/可逆换层，再换路径，仍无进展记 `BLOCKED` 并按待核实归因；预算不重置，不自动化业务判定。`increment_zero` 的停机契约文案同步改为“无验证进展”，稳定口径仍来自 `iteration_delta` 的新执行签名/新增 FAIL/新 case-surf 面；重放与输入变体不计，模型自述不算。
+- **有意不做**：不给探索条目新增 `required` 布尔值，必选性仍从既有规格与执行计划读取；不把证据哈希变化当进展，避免截图哈希每轮变化制造假进展；不引入外部六类 BLOCKED 状态机或报告三态替换。
+
+**验证**：全量 `pytest tests -q` → **1632 passed + 458 subtests**；其中承认项映射与队列一致性新增回归通过。
 
 本轮以“完全自主测试、深度探索且不遗漏需求问题”为目标，修复审核发现的 9 项问题；**未改变缺陷判定上限、required 断言池、默认抽样率、0.8 杀伤阈值、证据哈希或停机条件**。
 
