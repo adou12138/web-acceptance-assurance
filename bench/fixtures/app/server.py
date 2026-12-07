@@ -266,7 +266,7 @@ F04_BODY = """
   <div class="row"><button id="save" tabindex="-1">保存</button>
   <button id="cancel" tabindex="3">取消</button></div>
 </form>
-<img src="/decoration.svg" class="deco" width="48" height="48">
+<img src="/decoration.svg" class="deco" width="48" height="48" alt="">
 <h3>最近记录</h3>
 <p class="empty">暂无记录</p>
 <p class="muted">说明：本页用于核对键盘焦点顺序、未渲染变量、术语一致性与多内核布局。
@@ -328,6 +328,10 @@ F99_BODY = """
 <button id="restore">恢复所选</button>
 <button id="hard">彻底删除所选</button>
 </div>
+<h3>已删除记录（回收站）</h3>
+<p class="muted">可按记录 ID 定位软删除或彻底删除的记录，并逐条尝试恢复。</p>
+<ul id="deleted-list"></ul>
+<p id="deleted-empty" class="muted">暂无已删除记录</p>
 <div id="msg" class="err"></div>
 <script>
 let selected = new Set();
@@ -348,6 +352,26 @@ function render(d) {
 function toggle(box) {
   if (box.checked) { selected.add(box.value); } else { selected.delete(box.value); }
 }
+function loadDeleted() {
+  fetch('/api/records?scope=deleted').then(function (r) { return r.json(); }).then(function (d) {
+    const list = document.getElementById('deleted-list');
+    list.innerHTML = d.items.map(function (it) {
+      const kind = it.hard_deleted ? '彻底删除' : '软删除';
+      return '<li data-id="' + it.id + '">' + it.id + ' ' + it.name +
+        '（' + kind + '） <button class="restore-one" data-id="' + it.id +
+        '">恢复此记录</button></li>';
+    }).join('');
+    document.getElementById('deleted-empty').style.display = d.items.length ? 'none' : '';
+    Array.prototype.forEach.call(document.querySelectorAll('.restore-one'), function (b) {
+      b.onclick = async function () {
+        await fetch('/api/records/' + encodeURIComponent(b.dataset.id) + '/restore',
+                    {method: 'POST'});
+        loadDeleted();
+        load(currentPage);
+      };
+    });
+  });
+}
 document.getElementById('restore').onclick = async function () {
   for (const id of selected) {
     await fetch('/api/records/' + id + '/restore', {method: 'POST'});
@@ -361,11 +385,13 @@ document.getElementById('hard').onclick = async function () {
     body: JSON.stringify({ids: Array.from(selected), mode: 'hard'})
   });
   load(currentPage);
+  loadDeleted();
 };
 Array.prototype.forEach.call(document.querySelectorAll('.pager'), function (b) {
   b.onclick = function () { load(Number(b.dataset.page)); };
 });
 load(1);
+loadDeleted();
 </script>
 """
 
@@ -555,13 +581,21 @@ class FixtureApp:
             return _html(200, _page("记录批量操作", F99_BODY))
         if method == "GET" and path == "/api/records":
             page = max(1, int(str(query.get("page") or "1")))
+            scope = str(query.get("scope") or "active")
+            if scope not in {"active", "deleted", "all"}:
+                return _json(400, {"ok": False, "error": "scope 仅支持 active/deleted/all"})
             with self.lock:
-                visible = [dict(r) for r in self.state["records"]
-                           if not r["deleted"] and not r["hard_deleted"]]
-            size = 10
+                records = [dict(r) for r in self.state["records"]]
+            if scope == "active":
+                visible = [r for r in records if not r["deleted"] and not r["hard_deleted"]]
+            elif scope == "deleted":
+                visible = [r for r in records if r["deleted"] or r["hard_deleted"]]
+            else:
+                visible = records
+            size = 10 if scope == "active" else 100
             start = (page - 1) * size
             return _json(200, {"items": visible[start:start + size], "page": page,
-                               "page_size": size, "total": len(visible)})
+                               "page_size": size, "total": len(visible), "scope": scope})
         if method == "POST" and path == "/api/records/batch-delete":
             ids = body.get("ids") or []
             mode = str(body.get("mode") or "soft")

@@ -73,7 +73,7 @@ ITEM_FIELDS = {"id", "requirement_ids", "page_url", "role", "viewport", "state",
                "attributes"}
 # 可选字段：acknowledged_unexplored 是诚实记录的出口（带 next_action + owner 才生效），
 # falsify_action 是"这条观察构造了什么让它坏的条件"，用于替代凑页面的覆盖口径。
-ITEM_OPTIONAL = {"case_id", "acknowledged_unexplored", "falsify_action"}
+ITEM_OPTIONAL = {"case_id", "acknowledged_unexplored", "falsify_action", "fingerprint"}
 SCOPE = "仅清单进度与人工下一步候选；不判定业务或总体门禁；证据内容和外部引用需复核；不自动执行或重放"
 
 
@@ -273,7 +273,8 @@ def _signal_probe(rows, salt, strict):
 
 
 def _gate(rows, executed_views, executed_cells=None, rulings=None, view_scope=None,
-          measurement_gaps=None, strict=False, target_url=None, version=None):
+          measurement_gaps=None, strict=False, target_url=None, version=None,
+          seen_fingerprints=None):
     """按已提供清单计算执行门禁：未消费候选、必查视角覆盖不足、缺控件遍历条目或存在 FAIL 时降低结论上限。
 
     SKIPPED / BLOCKED 属于"已留痕但未执行"，不能使必查视角计为已覆盖；
@@ -443,7 +444,8 @@ def _gate(rows, executed_views, executed_cells=None, rulings=None, view_scope=No
         "verdict_ceiling": ceiling,
         "message": message,
     }
-    report_gate["next_actions"] = _next_actions(rows, report_gate, failed)
+    report_gate["next_actions"] = _next_actions(
+        rows, report_gate, failed, seen_fingerprints=seen_fingerprints)
     return report_gate
 
 
@@ -514,14 +516,70 @@ def _next_actions(rows, gate, failed, seen_fingerprints=None):
     }
 
 
-def summarize(data):
+def history_fingerprints(reports):
+    """从历史摘要/gate 报告/指纹列表汇总已见状态；不读取文件、不推断覆盖。
+
+    接受单个对象或可迭代对象。只收集显式 fingerprint 字符串；历史 items 的
+    status 不影响集合——“见过该页面状态”不等于“该探索单元已执行/已裁定”。
+    """
+    if reports is None:
+        return set()
+    if isinstance(reports, (str, dict)):
+        reports = [reports]
+    seen = set()
+    for report in reports:
+        if isinstance(report, str):
+            if report.strip():
+                seen.add(report.strip())
+            continue
+        if not isinstance(report, dict):
+            raise ValueError("历史指纹输入必须是字符串、对象或其列表")
+        gate = report.get("gate")
+        actions = ((gate.get("next_actions") if isinstance(gate, dict) else None)
+                   or report.get("next_actions") or {})
+        frontier = ((actions.get("frontier") if isinstance(actions, dict) else None)
+                    or report.get("frontier") or {})
+        for key in ("seen_fingerprints", "novel_fingerprints"):
+            values = frontier.get(key) if isinstance(frontier, dict) else None
+            for value in values or []:
+                if isinstance(value, str) and value.strip():
+                    seen.add(value.strip())
+        for row in report.get("items") or []:
+            if isinstance(row, dict) and isinstance(row.get("fingerprint"), str) \
+                    and row["fingerprint"].strip():
+                seen.add(row["fingerprint"].strip())
+        units = frontier.get("units_by_fingerprint") if isinstance(frontier, dict) else None
+        if isinstance(units, dict):
+            seen.update(key.strip() for key in units if isinstance(key, str) and key.strip())
+    return seen
+
+
+def summarize(data, seen_fingerprints=None):
     """校验单份探索输入，返回当前进度、候选 ID、检查视角和带证据指纹的记录。
+
+    `seen_fingerprints` 可直接传集合，也可传历史报告/指纹列表（由
+    history_fingerprints 归一）；不传时不虚构历史，当前条目指纹仅进入 frontier，
+    不用于把任何单元标成“已覆盖”。
 
     schema_version=1.1 额外要求：视觉/无障碍 PASS 挂结构化测量产物、存在
     EXP-KBD- 键盘遍历条目（纯接口批次以 accessibility=not_applicable 豁免）；
     未命中升级信号且无 figma 回写时，须有 EXP-SIG- 复测条目覆盖哈希抽中的页面单元。
     """
-    _object(data, {"schema_version", "context", "items"}, {"attribute_rulings", "view_scope"}, "root")
+    _object(data, {"schema_version", "context", "items"},
+            {"attribute_rulings", "view_scope", "fingerprint_status",
+             "fingerprint_history"}, "root")
+    embedded_history = data.get("fingerprint_history")
+    if embedded_history is not None:
+        if not isinstance(embedded_history, list):
+            raise ValueError("fingerprint_history: 必须为显式指纹字符串数组")
+        for fingerprint in embedded_history:
+            _text(fingerprint, "fingerprint_history[]", False)
+    seen_fingerprints = (history_fingerprints(embedded_history)
+                         | history_fingerprints(seen_fingerprints))
+    fingerprint_status = data.get("fingerprint_status", "unspecified")
+    if fingerprint_status not in {"unspecified", "collected_embedded",
+                                  "collected_external", "not_collected"}:
+        raise ValueError("fingerprint_status: 非法采集状态")
     if data["schema_version"] not in SCHEMA_VERSIONS:
         raise ValueError("schema_version: 必须为字符串 1.0 或 1.1（1.1 启用测量证据与键盘遍历校验）")
     strict_measurement = data["schema_version"] == "1.1"
@@ -588,6 +646,9 @@ def summarize(data):
             _text(item[key], name + "." + key, False)
         if "falsify_action" in item:
             _text(item["falsify_action"], name + ".falsify_action")
+        if "fingerprint" in item:
+            # 机器派生的稳定状态 ID；空串等价于未提供，但类型必须是字符串。
+            _text(item["fingerprint"], name + ".fingerprint", False)
         if "acknowledged_unexplored" in item:
             if item["status"] != "NOT_RUN":
                 raise ValueError(f"{name}.acknowledged_unexplored: 只适用于 NOT_RUN")
@@ -634,23 +695,30 @@ def summarize(data):
                                          if row["status"] in {"PASS", "FAIL"} and set(row["attributes"]) & attributes})
                            for view, attributes in VIEWS.items()},
         "items": rows,
+        "fingerprint_status": fingerprint_status,
         "scope": SCOPE,
     }
     report["gate"] = _gate(rows, report["executed_views"],
                            {view: set(cells) for view, cells in report["executed_cells"].items()},
                            data.get("attribute_rulings"), data.get("view_scope"),
                            measurement_gaps, strict_measurement,
-                           context["target_url"], context["application_version"])
+                           context["target_url"], context["application_version"],
+                           seen_fingerprints=seen_fingerprints)
+    report["gate"]["fingerprint_status"] = fingerprint_status
+    if fingerprint_status == "not_collected":
+        report["gate"].setdefault("disclosure", []).append(
+            "状态指纹未采集：frontier 为空不代表页面状态已探索或没有新状态；"
+            "需运行浏览器攻击面采集或提供 --attack-surface。")
     return report
 
 
-def export_csv(data, output):
+def export_csv(data, output, seen_fingerprints=None):
     """先完整校验，再独占新建 CSV；各检查视角复用同一项，不增加整体计数。"""
-    report = summarize(data)
+    report = summarize(data, seen_fingerprints=seen_fingerprints)
     output = Path(output)
     if output.suffix.lower() != ".csv" or not output.parent.is_dir():
         raise ValueError("输出必须为 CSV，父目录必须已存在")
-    fields = ["view", "id", "requirement_ids", "case_id", "target_url", "application_version", "environment", "page_url", "role", "viewport", "state", "action", "risk", "status", "attributes", "observation", "evidence_paths", "evidence", "blocked_reason", "side_effect_pending"]
+    fields = ["view", "id", "requirement_ids", "case_id", "target_url", "application_version", "environment", "page_url", "role", "viewport", "state", "action", "risk", "status", "attributes", "observation", "evidence_paths", "evidence", "blocked_reason", "side_effect_pending", "fingerprint"]
     indexed = {row["id"]: row for row in report["items"]}
     with output.open("x", encoding="utf-8-sig", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=fields)
@@ -683,10 +751,14 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="校验探索清单，输出派生 CSV 与 JSON 摘要；不执行浏览器操作")
     parser.add_argument("input")
     parser.add_argument("--output", required=True)
+    parser.add_argument("--history-report", action="append", default=[],
+                        help="历史探索摘要/gate JSON，可重复；只汇总指纹用于排序，不视为已覆盖")
     args = parser.parse_args(argv)
     try:
         data = json.loads(Path(args.input).read_text(encoding="utf-8-sig"), object_pairs_hook=_unique_object)
-        report = export_csv(data, args.output)
+        history = [json.loads(Path(path).read_text(encoding="utf-8-sig"))
+                   for path in args.history_report]
+        report = export_csv(data, args.output, seen_fingerprints=history)
         print(json.dumps(report, ensure_ascii=True, allow_nan=False, indent=2))
         return 0
     except (ValueError, OSError) as exc:

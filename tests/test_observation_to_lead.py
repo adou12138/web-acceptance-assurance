@@ -8,7 +8,9 @@ OBS、候选及复核记录，并能沿证据引用回查。核心断言：
 - 证据链：候选 → OBS（obs_id）→ evidence_paths；复核 → 候选（finding_id）。
 """
 import json
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -130,6 +132,60 @@ class ConversionTests(unittest.TestCase):
             "ACT-5", "TC-5", "https://t.example/f", "e.png", "background-noise")
         self.assertTrue(any("钩子未安装" in s for s in record.get("blind_spot", [])))
         self.assertTrue(any("采集异常" in s for s in record.get("blind_spot", [])))
+
+    def test_action_context_passthrough_marks_complete_when_all_fields_present(self):
+        before = {"page_url": "https://t.example/f", "role": "审批人", "client_state": "filled"}
+        after = {"page_url": "https://t.example/f", "role": "审批人", "client_state": "submitted"}
+        record, _ = otl.convert(
+            collect_doc([]), "ACT-CTX", "TC-CTX", "https://t.example/f", "e.png",
+            "background-noise", action_type="click", target_ref="button#submit",
+            before=json.dumps(before), after=json.dumps(after))
+        self.assertEqual(record["action_type"], "click")
+        self.assertEqual(record["target_ref"], "button#submit")
+        self.assertEqual(record["before"], before)
+        self.assertEqual(record["after"], after)
+        self.assertEqual(record["collection_state"], "collected")
+        self.assertNotIn("missing_fields", record)
+        self.assertEqual(pg.scan_collection_records([record]), [])
+
+    def test_missing_action_context_is_partial_not_fake_complete(self):
+        record, _ = otl.convert(
+            collect_doc([]), "ACT-MISS", "TC-MISS", "https://t.example/f", "e.png",
+            "background-noise", action_type="click")
+        self.assertEqual(record["collection_state"], "partial")
+        self.assertEqual(record["missing_fields"], ["target_ref", "before", "after"])
+        self.assertTrue(any("动作上下文缺失" in text for text in record["blind_spot"]))
+        self.assertEqual(pg.scan_collection_records([record]), [])
+
+    def test_empty_clean_window_notice_does_not_claim_full_coverage(self):
+        record, _ = otl.convert(
+            collect_doc([]), "ACT-WIN", "TC-WIN", "https://t.example/f", "e.png",
+            "background-noise")
+        self.assertTrue(any("仅本动作窗口" in text for text in record["collection_notice"]))
+
+    def test_cli_action_context_and_before_after_json_are_passed_through(self):
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder)
+            collect_path = work / "collect.json"
+            out_obs = work / "obs.jsonl"
+            collect_path.write_text(json.dumps(collect_doc([])), encoding="utf-8")
+            before = {"page_url": "https://t.example/f", "client_state": "before"}
+            after = {"page_url": "https://t.example/f", "client_state": "after"}
+            run = subprocess.run([sys.executable, str(ROOT / "scripts" / "observation_to_lead.py"),
+                                  "--collect", str(collect_path), "--action-id", "ACT-CLI",
+                                  "--tc-ref", "TC-CLI", "--page-url", "https://t.example/f",
+                                  "--evidence", "e.png", "--class", "background-noise",
+                                  "--action-type", "submit", "--target-ref", "#save",
+                                  "--before", json.dumps(before), "--after", json.dumps(after),
+                                  "--out-obs", str(out_obs)],
+                                 capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(run.returncode, 0, run.stderr)
+            record = json.loads(out_obs.read_text(encoding="utf-8"))
+            self.assertEqual(record["action_type"], "submit")
+            self.assertEqual(record["target_ref"], "#save")
+            self.assertEqual(record["before"]["client_state"], "before")
+            self.assertEqual(record["after"]["client_state"], "after")
+            self.assertEqual(record["collection_state"], "collected")
 
     def test_real_failure_5xx_without_finding_still_candidates(self):
         """无 finding 但出现 5xx：仍生成待复核候选（进入裁决核查，不直接落缺陷）。"""

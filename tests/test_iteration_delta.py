@@ -62,6 +62,51 @@ class RoundDeltaTests(unittest.TestCase):
         self.assertEqual(result["blocked_not_counted"], 1)
         self.assertEqual(result["replay_not_counted"], 1)
 
+    def test_non_executed_prior_status_does_not_replay_later_pass(self):
+        for prior_status in ("BLOCKED", "SKIPPED"):
+            with self.subTest(prior_status=prior_status):
+                events = [
+                    begin("A1", "TC-1", "首次尝试", 1),
+                    finish("A1", "TC-1", prior_status, 2, evidence=()),
+                    begin("A2", "TC-1", "条件解除后执行", 3),
+                    finish("A2", "TC-1", "PASS", 4, evidence=("b" * 64,)),
+                ]
+                result = delta.round_delta(events, since_seq=2)
+                self.assertEqual(result["new_executions"], 1)
+                self.assertEqual(result["new_attempt_ids"], ["A2"])
+                self.assertEqual(result["replay_not_counted"], 0)
+
+    def test_pass_then_pass_remains_replay_after_watermark(self):
+        events = [
+            begin("A1", "TC-1", "首次执行", 1),
+            finish("A1", "TC-1", "PASS", 2),
+            begin("A2", "TC-1", "再次执行", 3),
+            finish("A2", "TC-1", "PASS", 4, evidence=("b" * 64,)),
+        ]
+        result = delta.round_delta(events, since_seq=2)
+        self.assertEqual(result["new_executions"], 0)
+        self.assertEqual(result["replay_not_counted"], 1)
+
+    def test_non_executed_prior_evidence_and_inputs_do_not_affect_disclosure(self):
+        inputs_a = [{"field": "name", "value": "A"}]
+        inputs_b = [{"field": "name", "value": "B"}]
+        events = [
+            begin("A1", "TC-1", "阻塞尝试", 1),
+            finish("A1", "TC-1", "BLOCKED", 2,
+                   evidence=("a" * 64,), actual_inputs=inputs_b),
+            begin("A2", "TC-1", "恢复后执行", 3),
+            finish("A2", "TC-1", "PASS", 4,
+                   evidence=("a" * 64,), actual_inputs=inputs_a),
+            begin("A3", "TC-1", "换输入重打", 5),
+            finish("A3", "TC-1", "PASS", 6,
+                   evidence=("c" * 64,), actual_inputs=inputs_b),
+        ]
+        result = delta.round_delta(events, since_seq=2)
+        self.assertEqual(result["new_executions"], 1)
+        self.assertEqual(result["evidence_reused"], 0)
+        self.assertEqual(result["input_variant_retries"], 1)
+        self.assertEqual(result["input_variant_attempt_ids"], ["A3"])
+
     def test_action_rewording_does_not_add_increment(self):
         """intended_action 是自由文本：换措辞不能把同一 case×surf 包装成新执行。"""
         events = [

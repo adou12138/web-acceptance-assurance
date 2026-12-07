@@ -140,7 +140,7 @@ CLASSIFICATIONS = {"product_defect", "environment_failure", "test_step_error",
                    "requirement_issue", "not_a_defect"}
 
 # 智能体身份不得充当放行人：自授放行等于把人工闸门变成自动放行
-AGENT_IDENTITIES = {"agent", "assistant", "bot", "system", "ai", "expert",
+AGENT_IDENTITIES = {"agent", "assistant", "bot", "system", "ai", "expert", "executor",
                     "砺衡", "助手", "智能体"}
 
 
@@ -185,7 +185,13 @@ def verify_chain(state):
             return False, f"history[{index}] 内容与哈希不符"
         prev = entry["hash"]
     digest = state.get("digest")
-    if digest and digest != _state_digest(state):
+    if not isinstance(digest, str) or not digest:
+        # 删除 digest 不能让被改过的 phases/amendments 回到“旧格式兼容”。
+        # 正常状态由 init/save 写入 digest；极旧手工文件须重建并重新放行，
+        # 不能由程序补算摘要后继承其中的批准状态。
+        return False, "缺少状态摘要：无法证明 phases/amendments/批准记录未被改写；" \
+                      "须重建阶段状态并重新放行"
+    if digest != _state_digest(state):
         return False, "状态摘要不符：phases/amendments 疑被手工改写，放行记录不可信"
     return True, ""
 
@@ -358,6 +364,244 @@ def _prior_done(state, phase):
     return True, None
 
 
+def _question_id(row, index):
+    if not isinstance(row, dict):
+        return f"index-{index}"
+    return str(row.get("issue_id") or row.get("id") or f"index-{index}").strip()
+
+
+def _question_resolution(row):
+    """返回 (terminal, explicitly_open, resolved, conflict)，与 gap_view 同口径。"""
+    if not isinstance(row, dict):
+        return False, True, False, True
+    status = str(row.get("status") or "").strip().lower()
+    terminal = status in {"resolved", "closed", "confirmed", "answered", "done"}
+    explicitly_open = row.get("unresolved") is True or status in {
+        "blocking", "pending", "open", "unresolved"}
+    resolved = ((row.get("unresolved") is False or terminal)
+                and not explicitly_open)
+    conflict = ((terminal and row.get("unresolved") is True)
+                or (row.get("unresolved") is False
+                    and status in {"blocking", "pending", "open", "unresolved"}))
+    return terminal, explicitly_open, resolved, conflict
+
+
+def _norm_source(value):
+    """来源路径归一化：批准记录与产物路径都用同一口径比较。"""
+    try:
+        return str(Path(str(value)).resolve()).lower()
+    except (OSError, ValueError):
+        return str(value or "").strip().lower()
+
+
+def _approved_question_ids(state):
+    """已批准题号 → 限定来源集合；值为 None 表示批准时未限定来源。
+
+    批准记录可用 source/source_path/sources/source_paths/artifact/artifacts
+    限定该批准只对哪些评审产物生效。题号本身可能在不同评审文件里重复出现
+    （各自指向不同问题），未限定来源的批准不能跨文件一并解除——由
+    `_collect_open_questions` 按出现文件数识歧义。
+    """
+    approved = {}
+    for amendment in state.get("amendments") or []:
+        if not isinstance(amendment, dict) or not _AMD.explicit_approval(amendment):
+            continue
+        if _AMD.is_blocking(amendment):
+            continue
+        approval = amendment.get("approval")
+        approver = amendment.get("approved_by")
+        if isinstance(approval, dict):
+            approver = approver or approval.get("by") or approval.get("approved_by")
+        approver = str(approver or "").strip()
+        if not approver or approver.lower() in AGENT_IDENTITIES:
+            continue
+        sources = []
+        for key in ("sources", "source_paths", "artifacts",
+                    "source", "source_path", "artifact"):
+            value = amendment.get(key)
+            if isinstance(value, str) and value.strip():
+                sources.append(value.strip())
+            elif isinstance(value, (list, tuple)):
+                sources.extend(str(item).strip() for item in value
+                               if isinstance(item, (str, int)) and str(item).strip())
+        for key in ("open_question_ids", "question_ids", "issue_ids"):
+            for qid in amendment.get(key) or []:
+                if not (isinstance(qid, (str, int)) and str(qid).strip()):
+                    continue
+                qid = str(qid).strip()
+                if not sources:
+                    approved[qid] = None  # 未限定来源：全量，歧义时收紧
+                elif qid not in approved:
+                    approved[qid] = {_norm_source(item) for item in sources}
+                elif approved[qid] is not None:
+                    approved[qid].update(_norm_source(item) for item in sources)
+    return approved
+
+
+def _question_file_owners(paths):
+    """预扫描题号在各评审文件中的出现情况（cases 为派生物，不参与歧义计数）。"""
+    owners = {}
+    for path in paths:
+        if not path:
+            continue
+        name = Path(path).name.lower()
+        if "cases" in name or "review" not in name:
+            continue
+        file_path = Path(path)
+        try:
+            payload = json.loads(file_path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        groups = [payload[key] for key in ("blocking", "pending")
+                  if payload.get(key) is not None]
+        if payload.get("open_questions") is not None:
+            groups.append(payload["open_questions"])
+        for rows in groups:
+            if not isinstance(rows, list):
+                continue
+            for index, row in enumerate(rows):
+                owners.setdefault(_question_id(row, index), set()).add(
+                    _norm_source(file_path))
+    return owners
+
+
+def _approval_covers(qid, path, approved, owners):
+    """该题号在本文件的批准是否成立 → (covered, ambiguous)。"""
+    if qid not in approved:
+        return False, False
+    sources = approved[qid]
+    review_owners = owners.get(qid) or set()
+    if sources is None:
+        # 未限定来源：题号出现在多份评审文件时视为歧义，不解除、只披露。
+        if len(review_owners) >= 2:
+            return False, True
+        return True, False
+    if _norm_source(path) in sources:
+        return True, False
+    # cases 是评审的派生物：题号只出现在一份已批准评审文件时，允许同步解除。
+    if "cases" in Path(path).name.lower() and len(review_owners) == 1 \
+            and review_owners <= sources:
+        return True, False
+    return False, False
+
+
+def _collect_open_questions(paths, approved_ids=None):
+    """读取评审/用例中的未决项。
+
+    返回 blocking/pending/errors/checked/ambiguous_approvals。paths 为已登记的真实
+    产物；文件不可读不能被当成“没有问题”。只有显式 blocking 或 open_questions 中的
+    blocking 状态进入 blocking；普通 pending 仅 warning。批准修订只能按显式题号解除，
+    且题号在多份评审文件中重复时必须限定来源，否则按歧义披露、不解除。
+    """
+    approved_ids = approved_ids or {}
+    owners = _question_file_owners(paths)
+    blocking, pending, errors, ambiguous = [], [], [], []
+    checked = 0
+    for path in paths:
+        if not path:
+            continue
+        file_path = Path(path)
+        if not file_path.is_file():
+            errors.append(f"未决问题来源不存在：{path}")
+            continue
+        try:
+            payload = json.loads(file_path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            errors.append(f"未决问题来源不可读：{path}（{type(exc).__name__}）")
+            continue
+        if not isinstance(payload, dict):
+            errors.append(f"未决问题来源必须为 JSON 对象：{path}")
+            continue
+        checked += 1
+        groups = []
+        for severity in ("blocking", "pending"):
+            rows = payload.get(severity)
+            if rows is not None:
+                groups.append((severity, rows))
+        if payload.get("open_questions") is not None:
+            groups.append(("open_questions", payload["open_questions"]))
+        for group, rows in groups:
+            if not isinstance(rows, list):
+                errors.append(f"{Path(path).name} 的 {group} 必须为数组")
+                continue
+            seen = set()
+            for index, row in enumerate(rows):
+                qid = _question_id(row, index)
+                _, _, resolved, conflict = _question_resolution(row)
+                if resolved and not conflict:
+                    continue
+                covered, is_ambiguous = _approval_covers(
+                    qid, path, approved_ids, owners)
+                if covered and not conflict:
+                    continue
+                if is_ambiguous:
+                    ambiguous.append({
+                        "id": qid, "source": str(path),
+                        "files": sorted(owners.get(qid) or [])})
+                status = str(row.get("status") or "").strip().lower() if isinstance(row, dict) else ""
+                is_blocking = (group == "blocking" or status == "blocking"
+                               or (isinstance(row, dict) and row.get("blocking") is True))
+                item = {"id": qid, "source": str(path), "group": group,
+                        "question": (str(row.get("question") or row.get("description") or "")
+                                     if isinstance(row, dict) else ""),
+                        "resolution_conflict": conflict}
+                # 同一来源同一题号重复出现时，任一条仍阻断则整体不解除。
+                target = blocking if is_blocking else pending
+                if qid in seen and any(x["id"] == qid for x in target):
+                    continue
+                seen.add(qid)
+                target.append(item)
+    return {"blocking": blocking, "pending": pending, "errors": errors,
+            "checked": checked, "ambiguous_approvals": ambiguous}
+
+
+def _handoff_artifact_paths(state, phase="plan"):
+    entry = state.get("phases", {}).get(phase, {})
+    return [str(path) for path in entry.get("artifacts") or []]
+
+
+def check_open_questions(state):
+    """复核本轮交接已检查过的 plan 产物；旧状态不追溯新增阻断。"""
+    execute_entry = state.get("phases", {}).get("execute", {})
+    marker = execute_entry.get("open_questions") or {}
+    paths = _handoff_artifact_paths(state, "execute")
+    if marker.get("policy") != "blocking_v1" or not paths:
+        return {"policy": "not_registered", "blocking": [], "pending": [],
+                "errors": [], "checked": 0}
+    result = _collect_open_questions(_question_source_paths(paths),
+                                     _approved_question_ids(state))
+    result["policy"] = "blocking_v1"
+    return result
+
+
+def _question_source_paths(paths):
+    """只读需求评审与用例产物；不把对抗计划中的同名字段当需求未决项。"""
+    return [path for path in paths
+            if any(role in Path(path).name.lower() for role in ("review", "cases"))]
+
+
+def _require_no_unresolved_blocking(state, artifacts):
+    result = _collect_open_questions(_question_source_paths(artifacts),
+                                     _approved_question_ids(state))
+    if result["errors"]:
+        raise ValueError("无法核实需求未决项，拒绝进入执行：" + "；".join(result["errors"]))
+    if result["blocking"]:
+        ids = "、".join(item["id"] for item in result["blocking"][:12])
+        hint = ""
+        ambiguous = result.get("ambiguous_approvals") or []
+        if ambiguous:
+            names = "、".join(sorted({item["id"] for item in ambiguous})[:12])
+            hint = (f"；题号 {names} 的批准未限定来源，且该题号在多份评审文件中重复出现，"
+                    "按歧义不予解除——请在批准记录里用 source/source_path 指定来源文件")
+        raise ValueError(
+            f"存在未处置的 blocking 需求问题（{ids}），不能进入执行："
+            "请先在评审/cases 中回答并标记 resolved，或由非 Agent 批准带 "
+            "open_question_ids/issue_ids 的范围变更/延期修订；普通 pending 不阻断交接" + hint)
+    return result
+
+
 def submit(state, phase, artifacts=None, model_class=None, model_name=None, note=None,
            session=None, inventory=None):
     """申请放行某阶段（由**上一阶段所在会话**在 checkpoint 前调用）。
@@ -399,6 +643,15 @@ def submit(state, phase, artifacts=None, model_class=None, model_name=None, note
             detail = "、".join(f"{key}（{ARTIFACT_HINT[key]}）" for key in missing)
             raise ValueError(f"阶段 {phase} 的交接产物缺 {detail}："
                              "规划阶段的状态流转不能代替评审/用例/对抗 plan 三件产物")
+    if phase == "execute":
+        question_check = _require_no_unresolved_blocking(state, artifacts or [])
+        entry["open_questions"] = {
+            "policy": "blocking_v1", "checked_at": _now(),
+            "checked_files": [str(path) for path in artifacts or []],
+            "blocking_count": len(question_check["blocking"]),
+            "pending_count": len(question_check["pending"]),
+            "errors": question_check["errors"],
+        }
     if auto_closed_prior:
         prior_entry = state["phases"][auto_closed_prior]
         prior_entry["status"] = "done"
@@ -1741,6 +1994,12 @@ REASON_POLICY = {
                        "remedy": "完成该阶段全部动作后执行 complete"},
     "amendment_unapproved": {"mode": "block", "needs_human": True,
                              "remedy": "由人工批准或驳回该范围变更修订申请（approve-amendment），先批后动"},
+    "open_questions_unresolved": {"mode": "block", "needs_human": True,
+                                  "label": "需求 blocking 未决项",
+                                  "remedy": "回答并关闭显式问题，或由非 Agent 批准带题号的范围/延期修订后重新交接"},
+    "open_questions_unreadable": {"mode": "block", "needs_human": False,
+                                  "label": "未决问题无法核实",
+                                  "remedy": "修复已登记评审/cases 的 JSON 结构或恢复缺失文件后重新 check-verdict"},
     "handoff_unconsumed": {"mode": "block", "needs_human": True,
                            "remedy": "结束本会话，新会话凭交接包确认文本 resume 后再推进"},
     "same_session_approval": {"mode": "downgrade", "needs_human": True,
@@ -1839,6 +2098,35 @@ def check_verdict(state, assumptions=None, regression=None):
             reasons.append(_hit(hits, "amendment_unapproved",
                                 f"阶段修订申请 {amendment['id']} 未获批准"
                                 f"（分类：{amendment.get('kind') or 'scope_change'}）：{amendment['note']}"))
+    # 需求未决项：只对经过 blocking_v1 交接检查的工作区复核当前文件；旧状态没有
+    # artifacts 时保持兼容，不追溯新增门禁。普通 pending 只 warning，不自动判缺陷。
+    question_check = check_open_questions(state)
+    if question_check["policy"] == "blocking_v1":
+        if question_check["errors"]:
+            reasons.append(_hit(hits, "open_questions_unreadable",
+                                "；".join(question_check["errors"])))
+        if question_check["blocking"]:
+            details = "、".join(
+                f"{item['id']}（{Path(item['source']).name}）"
+                for item in question_check["blocking"][:20])
+            reasons.append(_hit(
+                hits, "open_questions_unresolved",
+                f"仍有 {len(question_check['blocking'])} 项 blocking 需求问题未回答、"
+                f"未关闭或未获显式批准处置：{details}"))
+        if question_check["pending"]:
+            warnings.append({
+                "code": "open_questions_pending",
+                "message": f"{len(question_check['pending'])} 项普通 pending 需求问题仍未确认；"
+                           "它们不自动等同产品缺陷，但裁决报告须披露其对结论范围的限制",
+                "ids": [item["id"] for item in question_check["pending"]]})
+        ambiguous = question_check.get("ambiguous_approvals") or []
+        if ambiguous:
+            warnings.append({
+                "code": "open_questions_approval_ambiguous",
+                "message": "题号在多份评审文件中重复且批准未限定来源，按歧义未解除："
+                           + "、".join(sorted({item["id"] for item in ambiguous}))
+                           + "；批准记录须用 source/source_path 指定来源文件",
+                "ids": sorted({item["id"] for item in ambiguous})})
     # 同会话放行：无法换模型，也没有独立的“人看过交接包”环节
     same_session_phases = [phase for phase in PHASES
                            if ((state["phases"][phase].get("approval") or {}).get("mode")
@@ -1919,11 +2207,27 @@ def check_verdict(state, assumptions=None, regression=None):
         reasons.append(_hit(hits, "delivery_not_provided",
                             "裁决阶段未提供统一交付清单：三阶段产物散落、缺单一交付入口，"
                             "交付完整性未经核对，结论上限压待核实"))
-    elif delivery.get("state") != "provided":
-        detail = [str(g.get("message")) for g in (delivery.get("gaps") or [])
-                  if g.get("message")]
-        reasons.extend(_hit_each(hits, "delivery_incomplete",
-                                 detail or ["统一交付清单存在缺口，交付完整性未经核对"]))
+    else:
+        # 交付登记后仍可能被替换：结算前按当前磁盘重跑 verify，不能只读旧 state。
+        recorded_gaps = [str(g.get("message")) for g in (delivery.get("gaps") or [])
+                         if g.get("message")]
+        fresh = None
+        manifest_path = delivery.get("path")
+        if manifest_path and Path(manifest_path).is_file():
+            fresh = _DELIVERY.verify(manifest_path)
+        if delivery.get("state") == "provided" and fresh is not None \
+                and fresh.get("ok"):
+            pass
+        elif delivery.get("state") == "provided" and fresh is None:
+            reasons.extend(_hit_each(
+                hits, "delivery_incomplete",
+                ["统一交付清单在结算前已不可读或不存在，无法复核交付完整性"]))
+        else:
+            fresh_gaps = [str(g.get("message")) for g in (fresh or {}).get("gaps") or []
+                          if g.get("message")]
+            detail = fresh_gaps or (recorded_gaps if delivery.get("state") != "provided" else [])
+            reasons.extend(_hit_each(hits, "delivery_incomplete",
+                                     detail or ["统一交付清单存在缺口，交付完整性未经核对"]))
     reasons.extend(_assumption_reasons(assumptions, hits=hits))
     reasons.extend(_regression_reasons(regression, hits=hits))
     # 输入盘点（v1.50）：材料是否被消费。不传/旧状态只披露（零扰动）；

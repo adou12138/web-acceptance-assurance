@@ -36,6 +36,8 @@
 
 裁决收尾 `complete adjudicate --delivery <final/delivery-manifest.json>` 登记该清单：`phase_gate` 调用 `delivery_bundle.verify`（单一来源，不重抄角色表）核对自述与磁盘一致；未提供或有缺口压「待核实」，不拒绝收尾（交付完整性可补正）。旧批次状态文件无该字段时仅披露。
 
+工作区若存在执行结果 CSV（`*执行结果*.csv` 或 `ledger-*.csv`），总装和 verify 会自动执行 S10：非 `NOT_RUN` 行必须有对应用例 FINISH，事件链必须可读且通过 digest/seq/previous 校验；缺失、坏行、篡改或多轮无法唯一绑定均形成交付缺口。无链旧事件只给 `case_id_presence_only`，产生 `s10_chain_unverified` 并压「待核实」；`evidence_reverified=false`，证据哈希/断言/统计仍以正式 `ledger-summary` 为准。没有执行结果 CSV 时 `s10_binding.state=not_applicable`，不要求为走门禁另造重复表格。
+
 ## 2. 放行协议：停会话 → 新会话确认（机械，不靠口头）
 
 状态机：`pending → awaiting_approval → approved → in_progress → done`，另有 `rejected`。会话维度另有两个字段：`active_session`（状态当前持有者）与 `awaiting_session_for`（交接未消费时指向待续跑阶段）。
@@ -102,6 +104,7 @@ python scripts/phase_gate.py check-verdict <state> \
 - 被驳回（`reject`）后须修订再 `submit`，驳回理由进 history，不得覆盖。
 - **未批准的范围变更修订申请（`scope_change`）存在时，`start` / `checkpoint` / `resume` / `check-verdict` 一律阻断**；**只读观察（`readonly_lead`，凭据齐备）登记后即可继续**，不阻断也不压上限（判据见 2.3）。
 - **交接产物必须真实存在**：`submit` 逐条校验 `--artifact` 为已存在的绝对路径；规划阶段交给执行阶段时还必须凑齐**需求评审结论 / 用例集 / 对抗 plan** 三件（文件名分别含 `review`、`cases`、`adversarial`）。状态流转不能代替这三件产物——曾经零产物加三个不存在的路径也能推进到执行阶段。
+- **blocking 需求未决项先处置**：新版 `submit execute` 同时读取交接的评审与 cases。仍未回答/关闭的 `blocking` 项、或被标为 `blocking` 的 `open_questions` 会拒绝进入执行；文件缺失、JSON 损坏或字段类型错误因无法证明“无阻断项”同样拒绝。普通 `pending` 不硬拦，但在 `check-verdict` 的 `warnings/open_questions_pending` 中披露。批准处置必须由非 Agent 批准人在修订记录中用 `open_question_ids`（兼容 `question_ids/issue_ids`）显式关联题号；不从自由文本猜关联。`check-verdict` 会重读当前交接文件，放行后新增 blocking 仍阻止出具结论。旧状态未登记本轮 `open_questions.policy=blocking_v1` 时不追溯新增阻断，只按原缺口视图披露。
 
 ### 2.3 修订申请分级（`readonly_lead` / `scope_change`）
 
@@ -139,7 +142,7 @@ python scripts/phase_gate.py amend phase-state.json --phase plan --by tester \
 | 攻击 | 修复前 | 修复后 |
 |---|---|---|
 | 智能体以 `--by agent` 给自己放行 | 成功 → 人工闸门变自动放行 | 放行人命中智能体身份集合（`agent`/`assistant`/`bot`/`system`/`ai`/`expert`/`砺衡`/`助手`/`智能体`）即拒绝 |
-| 直接改 `phase-state.json` 把三个阶段置 `done` | 成功 → 伪造全流程完成并给出"通过" | history 哈希链 + 状态摘要（含 `sessions`/`active_session`/`awaiting_session_for`）校验，`load` 时报"阶段状态不可信" |
+| 直接改 `phase-state.json` 把三个阶段置 `done`，或删除 digest 绕过摘要校验 | 旧实现删除 digest 后可不校验状态摘要 | history 哈希链 + 非空状态摘要（含 `sessions`/`active_session`/`awaiting_session_for`）校验；**缺少 digest 同样拒绝**，不得自动补算摘要来继承被篡改/旧文件中的批准记录。极旧或摘要被删的状态须重建阶段状态并重新放行，`load` 时报"阶段状态不可信" |
 | 同会话换个会话标识假装跨会话 | 旧实现根本没有会话概念 | `resume` 要求新标识 ≠ 交接会话且从未使用过；同会话 `approve` 记 `same_session`，结论上限只能"待核实" |
 | 交接后在旧会话继续推进 | — | `active_session` 单写者校验 + 交接未消费时旧会话 `start` 被拒 |
 

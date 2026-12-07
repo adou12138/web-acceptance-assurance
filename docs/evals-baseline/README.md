@@ -8,18 +8,31 @@
 用途：改门禁、改 prompt、改判据之后，跑一次比对，低于基线就说明"合法但更空洞"，需要回查。
 
 ```bash
-# 打分并与基线比对（有退化退出码 1）
-python scripts/eval_cases.py --cases <cases JSON> --out <报告>.csv --baseline docs/evals-baseline/fixture-12.json
-# 重新存基线（仅在确认质量确实提升并评审通过后）
+# 打分并与可比基线比对（确认退化退出码 1；不可比退出码 3）
+python scripts/eval_cases.py --cases <cases JSON> --out <报告>.csv --baseline docs/evals-baseline/fixture-12-v2.json
+# 重新存基线（仅在确认质量确实提升并评审通过后；新增 question_identity 字段）
 python scripts/eval_cases.py --cases <cases JSON> --save-baseline docs/evals-baseline/<name>.json
 # 条目级差异定位（结构 / 覆盖 / 断言，UTF-8 BOM）
 python scripts/eval_cases.py --cases <cases JSON> --baseline <基线> --out-diff <差异>.csv
 ```
 
-基线有两种格式：**新格式**（`case-eval-baseline/2`，如 `fixture-12-v2.json`）除指标外还固定了**输入指纹**
-（用例文件 sha256）、**工具版本**与**条目级摘要**；**旧格式**（顶层即指标，如
-`fixture-12.json`）仍可读，但不含条目级摘要、差异定位不可用。输入指纹不同或工具
-换版时，输出标 `comparable=false` 并说明原因——**换题了不等于退化**。
+退出码：`0` 为评分完成且可比基线未触发退化阈值，`1` 为**可比**基线确认退化，
+`2` 为用法/输入错误，`3` 为题目身份、schema 或评分口径不可比。不可比时仍输出
+`comparable=false`、`incomparable_reasons` 与原因说明；`degraded={}`，原始阈值差异
+仅放入 `unconfirmed_differences`，CSV 的退化计数标 `unknown`，不得解释为回归。
+
+新保存的基线在 `case-eval-baseline/2` 内**增加** `question_identity`：对 `meta`
+与 `requirements` 规范化后取 sha256，不依赖文件名、路径或键顺序；待评的功能设计、
+验收拆解、场景、适用范围和 testcases 变化不会误判为换题。`input.sha256` 仍是整份
+cases 的字节指纹。已发布的 `fixture-12-v2.json` 等旧 v2 基线没有题目身份，但当前
+输入与整文件 sha256 完全相同时仍按 `matched_exact_input` 兼容；一旦用例发生变化，
+因无法证明同题会返回 `3 / unknown`，而不是仅凭整文件 hash 不同断言换题。
+
+更早的顶层指标基线（如 `fixture-12.json`）仍可读取，指标和历史值不回写，但没有
+题目身份、工具版本或条目级摘要。只有整文件 sha256 精确匹配时可作同题比较；否则
+标 `question_identity_missing` 并返回 `3`。需要在同一题的后续版本持续比较时，应在
+评审确认后重新保存带 `question_identity` 的基线。工具版本或 `metrics_schema` 不同、
+基线结构损坏、退化指标缺失时同样不可比并返回 `3`。
 
 差异定位把指标级差异落到条目：结构（新增/已修复的结构错误逐条列出）、覆盖（新增/
 已闭合的缺口、缺层变化）、断言（哪条用例的断言数从几变到几）、用例（新增/删除）。
@@ -60,6 +73,12 @@ python scripts/blind_eval.py compare --a runs/01-A/score.json --b runs/02-B/scor
 ```
 
 要点：`detection-fixtures/*.json` **含答案**，只能留在评测者手里；执行方只拿 `prepare` 产物。计分不读自报数字，分支分母只能来自答案键，证据路径必须真实存在。随包（插件/技能包/仓库副本）对外分发时必须排除答案夹具目录，对外归档只用 `--sanitized` 去敏件，详见 `detection-protocol.md` 的「随包分发隔离」。
+
+**2026-12-05 评分口径变更**：`blind_eval.py` 升至 `blind-eval/2.0`，增加显式条件组、有限同义词、否定语境与命中轨迹；`score.json` 新增 `scorer_version/scorer_sha256/answer_matches`。旧 score 缺评分器指纹，不得与新分数直接比较或混算；夹具答案键变更还会改变 `fixture_sha256`。历史结果保留原貌，不回写、不重算。
+
+**99 已失去独立 holdout 地位**：`99-holdout.json` 的答案已被实现者读取并用于开发自检，现标 `holdout=false`、`evaluation_status=retired_holdout_development_regression`，只作开发回归及对未见答案执行方的盲测，不再计入准出留出集。新独立 holdout 须由未参与实现者另行冻结。
+
+**靶场体系边界**：`bench/fixtures/deploy-record.json` 的 `browser_probes` 只证明部署和 UI 旅程可达；`api_and_static`、`browser_interaction`、`detection_efficacy` 分账，`unprobed` 不是 PASS。它不是正式检出率结果，也不能与本目录旧 E1 分数直接拼接。
 
 ## 冻结的运行矩阵（`run-matrix.json`）
 

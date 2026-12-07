@@ -9,6 +9,7 @@
   5. 缺来源产物只披露不报错；DELIVERY_ROLES 已登记 gap_view 角色。
 """
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -38,13 +39,80 @@ class CoverageStateTests(unittest.TestCase):
         }
         view = gv.build(coverage=coverage, state=state)
         self.assertEqual(view["counts"]["uncovered"], 4)  # missing_layer + 2 gaps + cell? 见下
-        # 明确逐项：missing_layer(1) + feature_uncovered(1) + cell(1) + value(1)
-        self.assertEqual(view["counts"]["not_applicable"], 1)
-        self.assertEqual(view["counts"]["unconfirmed"], 0)
-        # not_applicable 不得混入真缺口
+        # 旧 excluded_cells 只有理由，没有人工批准：保留为未确认，不能直接记已批准豁免。
+        self.assertEqual(view["counts"]["not_applicable"], 0)
+        self.assertEqual(view["counts"]["unconfirmed"], 1)
         self.assertTrue(all(g["bucket"] == "uncovered" for g in view["uncovered"]))
         self.assertTrue(all(g["bucket"] == "not_applicable"
                             for g in view["not_applicable"]))
+
+    def test_approved_state_exclusion_and_pending_legacy_exclusion(self):
+        approved = {"excluded_cells": [{
+            "cell_id": "MAT-2", "reason": "该角色无此入口",
+            "approved_by": "product-owner", "approval_status": "approved",
+            "approval_ref": "AMD-7"}],
+            "value_gaps": []}
+        view = gv.build(state=approved)
+        self.assertEqual(view["counts"]["not_applicable"], 1)
+        self.assertEqual(view["counts"]["unconfirmed"], 0)
+
+        agent = {"excluded_cells": [{
+            "cell_id": "MAT-3", "reason": "我认为不需要", "approved_by": "agent"}],
+            "value_gaps": []}
+        view = gv.build(state=agent)
+        self.assertEqual(view["counts"]["not_applicable"], 0)
+        self.assertEqual(view["counts"]["unconfirmed"], 1)
+        self.assertEqual(view["unconfirmed"][0]["kind"], "cell_exclusion_pending_approval")
+
+        executor = {"excluded_cells": [{
+            "cell_id": "MAT-5", "reason": "执行人自批", "approved_by": "executor",
+            "approval_status": "approved"}], "value_gaps": []}
+        view = gv.build(state=executor)
+        self.assertEqual(view["counts"]["not_applicable"], 0)
+        self.assertEqual(view["counts"]["unconfirmed"], 1)
+
+        mixed = {"excluded_cells": [
+            {"cell_id": "MAT-4", "reason": "已批准", "approved_by": "owner",
+             "approval_status": "approved"},
+            {"cell_id": "MAT-4", "reason": "仍有异议", "approved_by": "agent"},
+        ], "value_gaps": []}
+        view = gv.build(state=mixed)
+        self.assertEqual(view["counts"]["not_applicable"], 0)
+        self.assertEqual(view["counts"]["unconfirmed"], 1)
+        self.assertTrue(view["unconfirmed"][0]["duplicate_exclusion_conflict"])
+
+    def test_pending_exclusions_are_not_lost_if_uncovered_list_omitted(self):
+        view = gv.build(state={
+            "uncovered_cells": [], "excluded_cells": [],
+            "pending_exclusions": [{"cell_id": "MAT-P", "reason": "只有理由"}],
+            "value_gaps": []})
+        self.assertEqual(view["counts"]["unconfirmed"], 1)
+        self.assertEqual(view["unconfirmed"][0]["target"], "MAT-P")
+
+    def test_exclusion_rows_without_ids_are_not_merged_as_empty_id(self):
+        view = gv.build(state={
+            "uncovered_cells": [], "value_gaps": [],
+            "pending_exclusions": [{"reason": "异常 pending 1"}, {"reason": "异常 pending 2"}],
+            "excluded_cells": [{"reason": "异常 excluded 1"}, {"reason": "异常 excluded 2"}]})
+        self.assertEqual(view["counts"]["unconfirmed"], 4)
+
+    def test_invalid_cell_execution_evidence_is_unconfirmed(self):
+        view = gv.build(state={
+            "uncovered_cells": [], "value_gaps": [],
+            "evidence_issues": [{"cell": "MAT-1", "case_id": "TC-1",
+                                  "attempt_id": "ATT-FAKE",
+                                  "reason": "attempt_not_in_pass_fail_outcomes"}]})
+        row = next(item for item in view["unconfirmed"]
+                   if item["kind"] == "cell_execution_evidence_invalid")
+        self.assertEqual(row["target"], "MAT-1")
+        self.assertIn("ATT-FAKE", str(row["evidence_issue"]))
+
+    def test_incompatible_execution_summary_is_disclosed(self):
+        view = gv.build(state={
+            "uncovered_cells": [], "value_gaps": [],
+            "gaps": [{"code": "execution_summary_incompatible", "message": "不可比"}]})
+        self.assertTrue(any(item["kind"] == "execution_summary_incompatible"
+                            for item in view["unconfirmed"]))
 
     def test_registered_gap_deferred_goes_unconfirmed(self):
         coverage = {"gaps": [{"kind": "registered_gap", "layer": "L2", "target": "FP-9",
@@ -90,6 +158,47 @@ class ApplicabilityAndReqIssueTests(unittest.TestCase):
         self.assertEqual(cand["requirement_refs"], ["REQ-7"])
         self.assertIn("不判产品缺陷", cand["note"])
 
+    def test_same_requirement_across_attributes_merges_sources(self):
+        cases = {"applicability": {
+            "concurrency": {"state": "deferred", "reason": "并发上限需求未定义",
+                            "requirement_ids": ["REQ-7"]},
+            "reliability": {"state": "insufficient_evidence", "reason": "恢复时长需求未明确",
+                            "requirement_ids": ["REQ-7"]},
+        }}
+        view = gv.build(cases=cases)
+        self.assertEqual(view["counts"]["unconfirmed"], 2)
+        self.assertEqual(view["counts"]["req_issue_candidates"], 1)
+        cand = view["req_issue_candidates"][0]
+        self.assertEqual(cand["requirement_refs"], ["REQ-7"])
+        self.assertFalse(cand["requirement_unlinked"])
+        self.assertEqual(cand["attributes"], ["concurrency", "reliability"])
+        self.assertEqual(cand["reasons"], ["并发上限需求未定义", "恢复时长需求未明确"])
+        self.assertEqual(len(cand["sources"]), 2)
+        source_gap_ids = {source["gap_id"] for source in cand["sources"]}
+        self.assertEqual(source_gap_ids,
+                         {entry["gap_id"] for entry in view["unconfirmed"]
+                          if entry["source_gate"] == "applicability"})
+        self.assertTrue(all(source["gap_id"] for source in cand["sources"]))
+        self.assertFalse(any("不属需求未定义" in line for line in view["disclosure"]))
+
+    def test_unlinked_requirement_candidate_is_retained_and_disclosed_separately(self):
+        cases = {"applicability": {
+            "concurrency": {"state": "deferred", "reason": "并发上限需求未定义",
+                            "requirement_ids": []},
+        }}
+        view = gv.build(cases=cases)
+        self.assertEqual(view["counts"]["req_issue_candidates"], 1)
+        cand = view["req_issue_candidates"][0]
+        self.assertEqual(cand["requirement_refs"], [])
+        self.assertTrue(cand["requirement_unlinked"])
+        self.assertEqual(cand["attributes"], ["concurrency"])
+        self.assertEqual(cand["reasons"], ["并发上限需求未定义"])
+        self.assertEqual(len(cand["sources"]), 1)
+        self.assertEqual(view["unlinked_req_issue_candidates"], [cand])
+        self.assertEqual(view["req_issue_candidate_groups"]["unlinked"], [cand])
+        self.assertTrue(any("未提供 requirement_ids" in line and "未伪造需求关联" in line
+                            for line in view["disclosure"]))
+
     def test_env_reason_not_req_issue(self):
         view = gv.build(cases=self._cases("insufficient_evidence", "无多账号数据入口"))
         self.assertEqual(view["counts"]["unconfirmed"], 1)
@@ -115,6 +224,50 @@ class ApplicabilityAndReqIssueTests(unittest.TestCase):
         self.assertEqual(view["not_applicable"][0]["reason"], "该功能点无并发写入口")
 
 
+class OpenQuestionTests(unittest.TestCase):
+    def test_unresolved_questions_survive_into_unconfirmed_gaps(self):
+        cases = {
+            "acceptance": [{"id": "AC-02", "requirement_id": "REQ-1",
+                            "open_question_ids": ["P-01"]}],
+            "open_questions": [
+                {"issue_id": "P-01", "status": "pending", "unresolved": True,
+                 "question": "批量恢复上限是多少？", "feature_id": "FP-2",
+                 "owner": "产品甲", "next_step": "确认上限"},
+                {"issue_id": "B-01", "status": "blocking", "unresolved": True,
+                 "question": "保留期多久？", "feature_id": "FP-4"},
+                {"issue_id": "DONE-1", "status": "resolved", "unresolved": False,
+                 "question": "已确认问题"},
+            ],
+        }
+        view = gv.build(cases=cases)
+        self.assertEqual(view["counts"]["unconfirmed"], 2)
+        rows = {row["target"]: row for row in view["unconfirmed"]}
+        self.assertEqual(rows["P-01"]["requirement_refs"], ["REQ-1"])
+        self.assertEqual(rows["P-01"]["owner"], "产品甲")
+        self.assertIn("批量恢复上限", rows["P-01"]["reason"])
+        self.assertTrue(rows["P-01"]["open_question"])
+        self.assertEqual(rows["B-01"]["requirement_refs"], [])
+        self.assertTrue(rows["B-01"]["requirement_unlinked"])
+        self.assertNotIn("DONE-1", rows)
+
+    def test_malformed_open_questions_are_disclosed_not_dropped(self):
+        view = gv.build(cases={"open_questions": ["bad"]})
+        self.assertEqual(view["counts"]["unconfirmed"], 1)
+        self.assertEqual(view["unconfirmed"][0]["kind"], "open_question_invalid")
+
+    def test_duplicate_question_ids_with_different_text_are_not_silently_merged(self):
+        cases = {"open_questions": [
+            {"issue_id": "P-01", "question": "上限是多少？"},
+            {"issue_id": "P-01", "question": "删除后能否恢复？"},
+        ]}
+        view = gv.build(cases=cases)
+        self.assertEqual(view["counts"]["unconfirmed"], 2)
+        self.assertEqual([row["target"] for row in view["unconfirmed"]],
+                         ["P-01", "P-01#index-1"])
+        self.assertTrue(view["unconfirmed"][1]["duplicate_question_id"])
+        self.assertIn("删除后能否恢复", view["unconfirmed"][1]["reason"])
+
+
 class ChangeImpactTests(unittest.TestCase):
     def test_dirty_cases_unconfirmed_and_impacted_uncovered(self):
         payload = {"design_id": "DSN-1",
@@ -126,6 +279,342 @@ class ChangeImpactTests(unittest.TestCase):
         self.assertEqual(view["design_basis"], "DSN-1")
         self.assertTrue(all("change_impact" == e["source_gate"]
                             for e in view["unconfirmed"] + view["uncovered"]))
+
+    def test_verified_post_change_pass_clears_pending_but_not_dirty_history(self):
+        payload = {"design_id": "DSN-1", "design_hash": "sha256:changed",
+                   "dirty_case_ids": ["TC-01"]}
+        execution = {"compatible": True, "baseline": {"design_hash": "sha256:changed"},
+                     "outcomes": {"TC-01": {"status": "PASS", "attempt_ids": ["A-2"]}}}
+        view = gv.build(change_impact=payload, execution=execution)
+        self.assertEqual(view["dirty_case_ids"], ["TC-01"])
+        self.assertEqual(view["pending_dirty_case_ids"], [])
+        self.assertEqual(view["counts"]["unconfirmed"], 0)
+        self.assertEqual(view["dirty_case_resolutions"]["TC-01"]["status"], "rerun_done")
+        self.assertEqual(view["dirty_case_resolutions"]["TC-01"]["result"], "PASS")
+
+    def test_verified_post_change_fail_is_rerun_done_without_erasing_failure(self):
+        payload = {"design_hash": "sha256:changed", "dirty_case_ids": ["TC-01"]}
+        execution = {"compatible": True, "baseline": {"design_hash": "sha256:changed"},
+                     "outcomes": {"TC-01": {"status": "FAIL", "attempt_ids": ["A-2"]}}}
+        view = gv.build(change_impact=payload, execution=execution)
+        self.assertEqual(view["pending_dirty_case_ids"], [])
+        self.assertEqual(view["counts"]["unconfirmed"], 0)
+        resolution = view["dirty_case_resolutions"]["TC-01"]
+        self.assertEqual(resolution["status"], "rerun_done")
+        self.assertEqual(resolution["result"], "FAIL")
+        self.assertIn("首败/缺陷历史", resolution["history_note"])
+
+    def test_matching_hash_without_optional_compatible_flag_is_version_basis(self):
+        payload = {"design_hash": "h1", "dirty_case_ids": ["TC-01"]}
+        execution = {"baseline": {"design_hash": "h1"},
+                     "outcomes": {"TC-01": {"status": "PASS", "attempt_ids": ["A-2"]}}}
+        view = gv.build(change_impact=payload, execution=execution)
+        self.assertEqual(view["pending_dirty_case_ids"], [])
+        self.assertEqual(view["dirty_case_resolutions"]["TC-01"]["basis_type"],
+                         "design_hash")
+
+    def test_build_accepts_direct_outcomes_mapping(self):
+        payload = {"dirty_case_ids": ["TC-01"],
+                   "dirty_marked_at": "2026-12-05T10:00:00+00:00"}
+        outcomes = {"TC-01": {"status": "PASS", "attempt_ids": ["A-2"],
+                              "last_pass_fail_status": "PASS",
+                              "last_pass_fail_at": "2026-12-05T10:05:00+00:00"}}
+        for kwargs in ({"outcomes": outcomes}, {"execution": outcomes}):
+            with self.subTest(kwargs=list(kwargs)):
+                view = gv.build(change_impact=payload, **kwargs)
+                self.assertEqual(view["pending_dirty_case_ids"], [])
+                self.assertTrue(view["execution_basis"]["provided"])
+
+    def test_pass_without_time_or_version_basis_stays_pending(self):
+        payload = {"design_id": "DSN-1", "dirty_case_ids": ["TC-01"]}
+        execution = {"outcomes": {"TC-01": {"status": "PASS"}}}
+        view = gv.build(change_impact=payload, execution=execution)
+        self.assertEqual(view["dirty_case_ids"], ["TC-01"])
+        self.assertEqual(view["pending_dirty_case_ids"], ["TC-01"])
+        self.assertEqual(view["counts"]["unconfirmed"], 1)
+        self.assertIn("时间/版本依据不足", view["unconfirmed"][0]["reason"])
+        self.assertTrue(any("时间/版本依据不足" in line for line in view["disclosure"]))
+
+    def test_explicit_post_change_timestamp_can_confirm_rerun_without_hash(self):
+        payload = {"dirty_case_ids": ["TC-01"], "dirty_marked_at": "2026-12-05T10:00:00+00:00"}
+        execution = {"outcomes": {"TC-01": {
+            "status": "PASS", "attempt_ids": ["A-2"],
+            "last_finish_at": "2026-12-05T10:05:00+00:00"}}}
+        view = gv.build(change_impact=payload, execution=execution)
+        self.assertEqual(view["pending_dirty_case_ids"], [])
+        self.assertEqual(view["dirty_case_resolutions"]["TC-01"]["basis_type"], "timestamp")
+
+    def test_execution_before_change_marker_does_not_clear_pending(self):
+        payload = {"dirty_case_ids": ["TC-01"], "dirty_marked_at": "2026-12-05T10:00:00+00:00"}
+        execution = {"outcomes": {"TC-01": {
+            "status": "PASS", "attempt_ids": ["A-1"],
+            "last_finish_at": "2026-12-05T09:55:00+00:00"}}}
+        view = gv.build(change_impact=payload, execution=execution)
+        self.assertEqual(view["pending_dirty_case_ids"], ["TC-01"])
+        self.assertIn("早于", "；".join(view["dirty_pending_reasons"]["TC-01"]))
+
+    def test_explicit_rerun_done_requires_attempt_id_not_evidence_alone(self):
+        payload = {"dirty_case_ids": ["TC-01", "TC-02"]}
+        dispositions = {
+            "TC-01": {"status": "rerun_done"},
+            "TC-02": {"status": "rerun_done",
+                      "evidence": "runs/TC-02/ledger.jsonl"},
+        }
+        view = gv.build(change_impact=payload, dirty_dispositions=dispositions)
+        self.assertEqual(view["pending_dirty_case_ids"], ["TC-01", "TC-02"])
+        self.assertNotIn("TC-02", view["dirty_case_resolutions"])
+        for cid in ("TC-01", "TC-02"):
+            issues = [issue for issue in view["dirty_disposition_issues"] if cid in issue]
+            self.assertTrue(any("attempt_id" in issue for issue in issues), issues)
+            self.assertTrue(any("attempt_id" in reason
+                                for reason in view["dirty_pending_reasons"][cid]))
+
+    def test_forged_attempt_does_not_close_explicit_rerun_done(self):
+        payload = {"design_hash": "h1", "dirty_case_ids": ["TC-01"]}
+        execution = {"compatible": True, "baseline": {"design_hash": "h1"},
+                     "outcomes": {"TC-01": {
+                         "status": "NOT_RUN", "attempt_ids": [],
+                         "pass_fail_attempt_ids": []}}}
+        dispositions = {"TC-01": {
+            "status": "rerun_done", "attempt_id": "ATT-FAKE",
+            "evidence": "runs/TC-01/ledger.jsonl"}}
+        view = gv.build(change_impact=payload, execution=execution,
+                        dirty_dispositions=dispositions)
+        self.assertEqual(view["pending_dirty_case_ids"], ["TC-01"])
+        self.assertNotIn("TC-01", view["dirty_case_resolutions"])
+        self.assertTrue(any("ATT-FAKE" in issue
+                            for issue in view["dirty_disposition_issues"]))
+        self.assertTrue(any("ATT-FAKE" in reason
+                            for reason in view["dirty_pending_reasons"]["TC-01"]))
+
+    def test_forged_attempt_is_not_masked_by_another_valid_attempt_for_same_case(self):
+        payload = {"design_hash": "h1", "dirty_case_ids": ["TC-01"]}
+        execution = {"compatible": True, "baseline": {"design_hash": "h1"},
+                     "outcomes": {"TC-01": {
+                         "status": "PASS", "attempt_ids": ["ATT-REAL"],
+                         "pass_fail_attempt_ids": ["ATT-REAL"],
+                         "last_pass_fail_status": "PASS",
+                         "last_pass_fail_attempt_id": "ATT-REAL"}}}
+        dispositions = {"TC-01": {
+            "status": "rerun_done", "attempt_id": "ATT-FAKE"}}
+        view = gv.build(change_impact=payload, execution=execution,
+                        dirty_dispositions=dispositions)
+        self.assertEqual(view["pending_dirty_case_ids"], ["TC-01"])
+        self.assertTrue(any("ATT-FAKE" in reason
+                            for reason in view["dirty_pending_reasons"]["TC-01"]))
+
+    def test_attempt_from_other_case_does_not_close_explicit_rerun_done(self):
+        payload = {"design_hash": "h1", "dirty_case_ids": ["TC-01"]}
+        execution = {"compatible": True, "baseline": {"design_hash": "h1"},
+                     "outcomes": {
+                         "TC-01": {"status": "NOT_RUN", "attempt_ids": [],
+                                   "pass_fail_attempt_ids": []},
+                         "TC-02": {"status": "PASS", "attempt_ids": ["ATT-OTHER"],
+                                   "pass_fail_attempt_ids": ["ATT-OTHER"],
+                                   "last_pass_fail_status": "PASS"}}}
+        dispositions = {"TC-01": {
+            "status": "rerun_done", "attempt_id": "ATT-OTHER"}}
+        view = gv.build(change_impact=payload, execution=execution,
+                        dirty_dispositions=dispositions)
+        self.assertEqual(view["pending_dirty_case_ids"], ["TC-01"])
+        self.assertNotIn("TC-01", view["dirty_case_resolutions"])
+        self.assertTrue(any("ATT-OTHER" in issue and "TC-01" in issue
+                            for issue in view["dirty_disposition_issues"]))
+        self.assertTrue(any("ATT-OTHER" in reason
+                            for reason in view["dirty_pending_reasons"]["TC-01"]))
+
+    def test_valid_attempt_closes_explicit_rerun_done_and_keeps_evidence_auxiliary(self):
+        payload = {"design_hash": "h1", "dirty_case_ids": ["TC-01"]}
+        execution = {"compatible": True, "baseline": {"design_hash": "h1"},
+                     "outcomes": {"TC-01": {
+                         "status": "PASS", "attempt_ids": ["ATT-REAL"],
+                         "pass_fail_attempt_ids": ["ATT-REAL"],
+                         "last_pass_fail_status": "PASS",
+                         "last_pass_fail_attempt_id": "ATT-REAL",
+                         "last_pass_fail_at": "2026-12-05T10:05:00+00:00"}}}
+        dispositions = {"TC-01": {
+            "status": "rerun_done", "attempt_id": "ATT-REAL",
+            "evidence": "runs/TC-01/finish.jsonl"}}
+        view = gv.build(change_impact=payload, execution=execution,
+                        dirty_dispositions=dispositions)
+        self.assertEqual(view["pending_dirty_case_ids"], [])
+        resolution = view["dirty_case_resolutions"]["TC-01"]
+        self.assertEqual(resolution["attempt_id"], "ATT-REAL")
+        self.assertEqual(resolution["result"], "PASS")
+        self.assertEqual(resolution["evidence"], "runs/TC-01/finish.jsonl")
+
+    def test_begin_only_attempt_does_not_close_explicit_rerun_done(self):
+        payload = {"design_hash": "h1", "dirty_case_ids": ["TC-01"]}
+        execution = {"compatible": True, "baseline": {"design_hash": "h1"},
+                     "outcomes": {"TC-01": {
+                         "status": "BLOCKED", "attempt_ids": [],
+                         "unfinished_attempts": ["ATT-BEGIN"],
+                         "pass_fail_attempt_ids": []}}}
+        dispositions = {"TC-01": {
+            "status": "rerun_done", "attempt_id": "ATT-BEGIN"}}
+        view = gv.build(change_impact=payload, execution=execution,
+                        dirty_dispositions=dispositions)
+        self.assertEqual(view["pending_dirty_case_ids"], ["TC-01"])
+        self.assertTrue(any("ATT-BEGIN" in issue
+                            for issue in view["dirty_disposition_issues"]))
+
+    def test_legacy_summary_accepts_completed_attempt_with_last_pass_fail_status(self):
+        payload = {"design_hash": "h1", "dirty_case_ids": ["TC-01"]}
+        execution = {"baseline": {"design_hash": "h1"},
+                     "outcomes": {"TC-01": {
+                         "status": "PASS", "attempt_ids": ["ATT-OLD"],
+                         "last_pass_fail_status": "PASS"}}}
+        dispositions = {"TC-01": {
+            "status": "rerun_done", "attempt_id": "ATT-OLD"}}
+        view = gv.build(change_impact=payload, execution=execution,
+                        dirty_dispositions=dispositions)
+        self.assertEqual(view["pending_dirty_case_ids"], [])
+        self.assertEqual(view["dirty_case_resolutions"]["TC-01"]["attempt_id"],
+                         "ATT-OLD")
+
+    def test_valid_attempt_still_requires_matching_design_basis(self):
+        payload = {"design_hash": "changed", "dirty_case_ids": ["TC-01"]}
+        execution = {"baseline": {"design_hash": "old"},
+                     "outcomes": {"TC-01": {
+                         "status": "PASS", "attempt_ids": ["ATT-REAL"],
+                         "pass_fail_attempt_ids": ["ATT-REAL"],
+                         "last_pass_fail_status": "PASS"}}}
+        dispositions = {"TC-01": {
+            "status": "rerun_done", "attempt_id": "ATT-REAL"}}
+        view = gv.build(change_impact=payload, execution=execution,
+                        dirty_dispositions=dispositions)
+        self.assertEqual(view["pending_dirty_case_ids"], ["TC-01"])
+        self.assertTrue(any("不一致" in reason
+                            for reason in view["dirty_pending_reasons"]["TC-01"]))
+
+    def test_valid_attempt_still_requires_post_marker_completion_time(self):
+        payload = {"dirty_case_ids": ["TC-01"],
+                   "dirty_marked_at": "2026-12-05T10:00:00+00:00"}
+        execution = {"outcomes": {"TC-01": {
+            "status": "PASS", "attempt_ids": ["ATT-REAL"],
+            "pass_fail_attempt_ids": ["ATT-REAL"],
+            "last_pass_fail_status": "PASS",
+            "last_pass_fail_at": "2026-12-05T09:55:00+00:00"}}}
+        dispositions = {"TC-01": {
+            "status": "rerun_done", "attempt_id": "ATT-REAL"}}
+        view = gv.build(change_impact=payload, execution=execution,
+                        dirty_dispositions=dispositions)
+        self.assertEqual(view["pending_dirty_case_ids"], ["TC-01"])
+        self.assertTrue(any("早于" in reason
+                            for reason in view["dirty_pending_reasons"]["TC-01"]))
+
+    def test_deferred_without_reason_or_approval_stays_pending(self):
+        payload = {"dirty_case_ids": ["TC-01", "TC-02"]}
+        dispositions = {
+            "TC-01": {"status": "deferred", "reason": "下轮处理"},  # 未批准
+            "TC-02": {"status": "deferred", "approved": True},      # 无原因
+        }
+        view = gv.build(change_impact=payload, dirty_dispositions=dispositions)
+        self.assertEqual(view["pending_dirty_case_ids"], ["TC-01", "TC-02"])
+        self.assertEqual(view["counts"]["unconfirmed"], 2)
+        self.assertTrue(all(e["kind"] == "dirty_case_rerun_pending"
+                            for e in view["unconfirmed"]))
+
+    def test_reasoned_approved_deferral_and_amendment_resolve_pending_only(self):
+        payload = {"dirty_case_ids": ["TC-01", "TC-02", "TC-03"]}
+        dispositions = {
+            "TC-01": {"status": "deferred", "reason": "授权窗口不足",
+                      "approval_status": "approved"},
+            "TC-02": {"status": "amended", "reason": "需求已改，用例同步修订",
+                      "approval": {"status": "approved", "by": "owner"}},
+        }
+        phase_state = {"amendments": [{
+            "id": "AMD-9", "status": "approved", "note": "TC-03 随需求修订",
+            "case_ids": ["TC-03"], "approval": {"by": "owner"}}]}
+        view = gv.build(change_impact=payload, dirty_dispositions=dispositions,
+                        phase_state=phase_state)
+        self.assertEqual(view["pending_dirty_case_ids"], [])
+        self.assertEqual(view["counts"]["unconfirmed"], 0)
+        self.assertEqual(view["dirty_case_resolutions"]["TC-03"]["status"], "amended")
+        self.assertEqual(view["dirty_case_resolutions"]["TC-03"]["amendment_id"], "AMD-9")
+
+    def test_unapproved_phase_amendment_does_not_resolve_and_note_is_not_case_link(self):
+        payload = {"dirty_case_ids": ["TC-01", "TC-02"]}
+        phase_state = {"amendments": [
+            {"id": "AMD-1", "status": "awaiting_approval", "note": "TC-01 延期",
+             "case_ids": ["TC-01"]},
+            {"id": "AMD-2", "status": "approved", "note": "TC-02 延期"},
+        ]}
+        view = gv.build(change_impact=payload, phase_state=phase_state)
+        self.assertEqual(view["pending_dirty_case_ids"], ["TC-01", "TC-02"])
+        self.assertEqual(view["counts"]["unconfirmed"], 2)
+
+    def test_phase_approved_status_with_empty_approval_detail_does_not_close_dirty(self):
+        payload = {"dirty_case_ids": ["TC-01"]}
+        phase_state = {"amendments": [{
+            "id": "AMD-EMPTY", "status": "approved", "reason": "延期",
+            "case_ids": ["TC-01"], "approval": {}}]}
+        view = gv.build(change_impact=payload, phase_state=phase_state)
+        self.assertEqual(view["pending_dirty_case_ids"], ["TC-01"])
+        self.assertEqual(view["counts"]["unconfirmed"], 1)
+
+    def test_missing_execution_ledger_is_disclosed_without_clearing_dirty(self):
+        view = gv.build(change_impact={"dirty_case_ids": ["TC-01"]})
+        self.assertEqual(view["pending_dirty_case_ids"], ["TC-01"])
+        self.assertTrue(any("未提供执行台账" in line for line in view["disclosure"]))
+
+
+class DirtyLedgerIntegrationTests(unittest.TestCase):
+    def test_real_ledger_pass_with_matching_design_hash_closes_only_pending(self):
+        import importlib.util
+        ledger_path = ROOT / "scripts" / "execution_ledger.py"
+        spec = importlib.util.spec_from_file_location("ledger_for_dirty_test", ledger_path)
+        ledger = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ledger)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            workspace = folder / "run"
+            design = json.loads((ROOT / "examples" / "cases-example.json").read_text(encoding="utf-8"))
+            context = {"target_url": "https://example.invalid/test", "environment": "test",
+                       "application_version": "build-1", "feature_flags": {},
+                       "role_scope": ["editor"], "dependency_mode": "sandbox"}
+            evidence = folder / "observations.txt"
+            evidence.write_text("fixture evidence", encoding="utf-8")
+            case_id = design["testcases"][0]["id"]
+            designed_case = next(item for item in design["testcases"] if item["id"] == case_id)
+            assertions = [{"check": item["check"], "actual": "ok", "matched": True}
+                          for item in designed_case["assertions"]]
+            ledger.initialize(workspace, design, context, "ROUND-1", [])
+            ledger.begin(workspace, design, context, "ATT-DIRTY-1", case_id, "rerun dirty case")
+            ledger.finish(workspace, design, context, "ATT-DIRTY-1", "PASS", "none",
+                          [str(evidence)], assertions,
+                          "none", [], "test only")
+            summary = ledger.summarize(workspace, design, context, [])
+            design_hash = summary["baseline"]["design_hash"]
+            impact = {"design_hash": design_hash, "dirty_case_ids": [case_id]}
+            view = gv.build(change_impact=impact, execution=summary)
+            self.assertEqual(view["dirty_case_ids"], [case_id])
+            self.assertEqual(view["pending_dirty_case_ids"], [])
+            self.assertEqual(view["dirty_case_resolutions"][case_id]["status"], "rerun_done")
+            self.assertEqual(view["dirty_case_resolutions"][case_id]["result"], "PASS")
+
+            explicit = gv.build(
+                change_impact=impact, execution=summary,
+                dirty_dispositions={case_id: {
+                    "status": "rerun_done", "attempt_id": "ATT-DIRTY-1",
+                    "evidence": "auxiliary reference only"}})
+            self.assertEqual(explicit["pending_dirty_case_ids"], [])
+            self.assertEqual(
+                explicit["dirty_case_resolutions"][case_id]["attempt_id"], "ATT-DIRTY-1")
+
+            forged = gv.build(
+                change_impact=impact, execution=summary,
+                dirty_dispositions={case_id: {
+                    "status": "rerun_done", "attempt_id": "ATT-FAKE"}})
+            self.assertEqual(forged["pending_dirty_case_ids"], [case_id])
+            self.assertTrue(any("ATT-FAKE" in issue
+                                for issue in forged["dirty_disposition_issues"]))
+
+            changed = gv.build(change_impact={**impact, "design_hash": "different-design"},
+                                execution=summary)
+            self.assertEqual(changed["pending_dirty_case_ids"], [case_id])
+            self.assertTrue(any("不一致" in reason
+                                for reason in changed["dirty_pending_reasons"][case_id]))
 
 
 class AttributionTests(unittest.TestCase):
@@ -200,6 +689,48 @@ class StabilityAndCliTests(unittest.TestCase):
         self.assertEqual(view["counts"]["total"], 0)
         self.assertTrue(any("缺失" in line for line in view["disclosure"]))
 
+    def test_all_sources_missing_is_partial_and_unknown_is_not_zero(self):
+        view = gv.build()
+        self.assertEqual(view.get("coverage_status"), "partial")
+        self.assertEqual(view["counts"]["total"], 0)  # 实际条目数，不伪造缺口
+        self.assertEqual(set(view["missing_sources"]), {
+            "coverage", "state", "exploration", "attack", "change_impact", "cases"})
+        self.assertEqual(view["sources_present"], {
+            name: False for name in (
+                "coverage", "state", "exploration", "attack", "change_impact", "cases")})
+        self.assertTrue(any("未知不等于0" in line for line in view["disclosure"]))
+
+    def test_empty_cases_object_is_present_not_missing(self):
+        view = gv.build(cases={})
+        self.assertTrue(view["sources_present"]["cases"])
+        self.assertNotIn("cases", view["missing_sources"])
+        self.assertEqual(view["counts"]["total"], 0)
+
+    def test_all_six_base_sources_present_is_complete(self):
+        sources = {name: {} for name in (
+            "coverage", "state", "exploration", "attack", "change_impact", "cases")}
+        view = gv.build(**sources)
+        self.assertEqual(view["coverage_status"], "complete")
+        self.assertEqual(view["missing_sources"], [])
+        # oracle_cross/attribution 是可选增强，不影响六类基础来源完整性。
+        self.assertNotIn("oracle_cross", view["sources_present"])
+        self.assertNotIn("attribution", view["sources_present"])
+
+    def test_stale_coverage_design_hash_is_disclosed_not_auto_dirty_or_covered(self):
+        old_hash = "a" * 64
+        new_hash = "b" * 64
+        coverage = {"design_basis": {"id": "DSN-1", "design_hash": old_hash}}
+        impact = {"design_hash": new_hash, "dirty_case_ids": []}
+        view = gv.build(coverage=coverage, change_impact=impact)
+        self.assertEqual(view["stale_design_basis"], ["coverage"])
+        self.assertEqual(view["design_hash_mismatches"][0]["source"], "coverage")
+        self.assertTrue(any("设计哈希不一致" in line for line in view["disclosure"]))
+
+    def test_missing_change_impact_explicitly_asks_for_change_review(self):
+        view = gv.build(cases={})
+        self.assertTrue(any("变更影响" in line and "重算" in line
+                            for line in view["disclosure"]))
+
     def test_cli_workspace_and_emit(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -222,6 +753,33 @@ class StabilityAndCliTests(unittest.TestCase):
 
     def test_cli_no_input_returns_2(self):
         self.assertEqual(gv.main([]), 2)
+
+    def test_cli_reads_execution_and_dirty_dispositions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            impact = root / "impact.json"
+            execution = root / "execution.json"
+            dispositions = root / "dirty.json"
+            out = root / "gap-view.json"
+            impact.write_text(json.dumps({"design_hash": "h1", "dirty_case_ids": ["TC-1"]}),
+                              encoding="utf-8")
+            execution.write_text(json.dumps({
+                "compatible": True, "baseline": {"design_hash": "h1"},
+                "outcomes": {"TC-1": {"status": "PASS", "attempt_ids": ["A-1"]}}}),
+                encoding="utf-8")
+            dispositions.write_text(json.dumps({"TC-OTHER": {
+                "status": "deferred", "reason": "不在本次标脏集合，不应生效"}}),
+                encoding="utf-8")
+            run = subprocess.run([sys.executable, str(SCRIPT), "--change-impact", str(impact),
+                                  "--execution", str(execution),
+                                  "--dirty-dispositions", str(dispositions),
+                                  "--out", str(out)], capture_output=True, text=True,
+                                 encoding="utf-8")
+            self.assertEqual(run.returncode, 0, run.stderr)
+            view = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual(view["pending_dirty_case_ids"], [])
+            self.assertTrue(view["execution_basis"]["provided"])
+            self.assertTrue(view["dirty_dispositions_basis"]["provided"])
 
 
 class DeliveryRegistrationTests(unittest.TestCase):

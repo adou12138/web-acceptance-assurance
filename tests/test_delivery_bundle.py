@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import delivery_bundle as db  # noqa: E402
+import execution_ledger as el  # noqa: E402
 import phase_gate as pg  # noqa: E402
 
 DELIVERY = ROOT / "scripts" / "delivery_bundle.py"
@@ -247,6 +248,119 @@ class BundleBuild(unittest.TestCase):
                          f"真实 dataset 应生成 HTML，实际：{build['html_report']}")
         self.assertTrue(Path(build["html_report"]["path"]).is_file())
 
+    def test_s10_no_csv_is_explicit_not_applicable(self):
+        root, manifest_path = minimal_workspace(self.tmp.name)
+        manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+        self.assertEqual(manifest["s10_binding"]["state"], "not_applicable")
+        self.assertTrue(db.verify(manifest_path)["ok"])
+
+    def test_s10_existing_csv_with_missing_finish_blocks_verify(self):
+        root = Path(self.tmp.name)
+        minimal_workspace(root)
+        (root / "执行结果台账.csv").write_text(
+            "用例ID,状态\nTC-1,PASS\nTC-2,FAIL\n", encoding="utf-8-sig")
+        manifest = db.build(str(root))
+        self.assertEqual(manifest["s10_binding"]["state"], "incomplete")
+        result = db.verify(manifest["manifest_path"])
+        self.assertFalse(result["ok"])
+        self.assertIn("s10_case_finish_missing", [gap["code"] for gap in result["gaps"]])
+
+    def test_s10_not_run_row_is_not_forced_to_have_finish(self):
+        root = Path(self.tmp.name)
+        minimal_workspace(root)
+        (root / "执行结果台账.csv").write_text(
+            "用例ID,状态\nTC-1,PASS\nTC-2,NOT_RUN\n", encoding="utf-8-sig")
+        manifest = db.build(str(root))
+        self.assertEqual(manifest["s10_binding"]["state"], "legacy_id_only")
+        self.assertIn("TC-2", manifest["s10_binding"]["result"]["not_run_ids"])
+
+    def test_s10_missing_events_file_is_unbound_not_silently_verified(self):
+        root = Path(self.tmp.name)
+        minimal_workspace(root)
+        (root / "执行结果台账.csv").write_text(
+            "用例ID,状态\nTC-1,PASS\n", encoding="utf-8-sig")
+        events = root / "ledger-r1" / "events.jsonl"
+        if events.exists():
+            events.unlink()
+        manifest = db.build(str(root))
+        self.assertEqual(manifest["s10_binding"]["state"], "unbound")
+        result = db.verify(manifest["manifest_path"])
+        self.assertIn("s10_ledger_unbound", [gap["code"] for gap in result["gaps"]])
+
+    def test_s10_tampered_event_chain_is_delivery_gap(self):
+        root = Path(self.tmp.name)
+        minimal_workspace(root)
+        event_path = root / "ledger-r1" / "events.jsonl"
+        content = {"kind": "FINISH", "attempt_id": "a1", "case_id": "TC-1",
+                   "status": "PASS", "seq": 1, "previous": None}
+        event = dict(content, digest=el.fingerprint(content))
+        event["case_id"] = "TC-9"
+        event_path.write_text(json.dumps(event), encoding="utf-8")
+        (root / "执行结果台账.csv").write_text(
+            "用例ID,状态\nTC-1,PASS\n", encoding="utf-8-sig")
+        manifest = db.build(str(root))
+        self.assertEqual(manifest["s10_binding"]["state"], "invalid")
+        result = db.verify(manifest["manifest_path"])
+        self.assertIn("s10_ledger_invalid", [gap["code"] for gap in result["gaps"]])
+
+    def test_csv_added_after_packaging_cannot_bypass_s10(self):
+        root = Path(self.tmp.name)
+        minimal_workspace(root)
+        manifest = db.build(str(root))
+        (root / "执行结果台账.csv").write_text(
+            "用例ID,状态\nTC-NOT-FINISHED,PASS\n", encoding="utf-8-sig")
+        result = db.verify(manifest["manifest_path"])
+        codes = [gap["code"] for gap in result["gaps"]]
+        self.assertIn("ledger_csv_unregistered", codes)
+        self.assertIn("s10_case_finish_missing", codes)
+
+    def test_s10_status_mismatch_blocks_delivery(self):
+        """合法链但交付状态与 FINISH 状态不一致：不能只凭 case_id 出现判绑定成功。"""
+        root = Path(self.tmp.name)
+        minimal_workspace(root)
+        content = {"kind": "FINISH", "attempt_id": "a1", "case_id": "TC-1",
+                   "status": "BLOCKED", "seq": 1, "previous": None}
+        event = dict(content, digest=el.fingerprint(content))
+        (root / "ledger-r1" / "events.jsonl").write_text(
+            json.dumps(event), encoding="utf-8")
+        (root / "执行结果台账.csv").write_text(
+            "用例ID,状态\nTC-1,PASS\n", encoding="utf-8-sig")
+        manifest = db.build(str(root))
+        self.assertEqual(manifest["s10_binding"]["state"], "incomplete")
+        result = db.verify(manifest["manifest_path"])
+        self.assertIn("s10_status_mismatch",
+                      [gap["code"] for gap in result["gaps"]])
+
+    def test_dataset_csv_is_bound_to_s10_even_outside_glob(self):
+        """--dataset 指向的结果表不在固定 glob 内，也必须过 S10 并登记摘要。"""
+        root = Path(self.tmp.name)
+        minimal_workspace(root)
+        data = root / "外部数据集.csv"
+        data.write_text("用例ID,状态\nTC-NOT-FINISHED,PASS\n", encoding="utf-8-sig")
+        gate = write_json(root / "exploration-gate.json", {"gate": {"missing_views": []}})
+        build = db.build(str(root), dataset=[f"探索::{data}::{gate}"])
+        self.assertEqual(build["s10_binding"]["state"], "incomplete")
+        self.assertEqual(len(build["dataset_bindings"]), 1)
+        rec = build["dataset_bindings"][0]
+        self.assertEqual(rec["path"], str(data.resolve()))
+        self.assertTrue(rec["sha256"])
+        result = db.verify(build["manifest_path"])
+        self.assertIn("s10_case_finish_missing", [gap["code"] for gap in result["gaps"]])
+
+    def test_dataset_csv_replacement_after_packaging_is_detected(self):
+        """dataset CSV 打包后被换内容：摘要不符要报，且 S10 按新内容重算。"""
+        root = Path(self.tmp.name)
+        minimal_workspace(root)
+        data = root / "外部数据集.csv"
+        data.write_text("用例ID,状态\nTC-1,PASS\n", encoding="utf-8-sig")
+        gate = write_json(root / "exploration-gate.json", {"gate": {"missing_views": []}})
+        build = db.build(str(root), dataset=[f"探索::{data}::{gate}"])
+        data.write_text("用例ID,状态\nTC-1,PASS\nTC-2,FAIL\n", encoding="utf-8-sig")
+        result = db.verify(build["manifest_path"])
+        codes = [gap["code"] for gap in result["gaps"]]
+        self.assertIn("dataset_modified", codes)
+        self.assertIn("s10_case_finish_missing", codes)
+
     def test_standalone_html_always_generated_without_dataset(self):
         """缺 dataset 时完整报告不生成，但自包含门面必须照常生成。"""
         root, manifest_path = minimal_workspace(self.tmp.name)
@@ -330,6 +444,211 @@ class BundleBuild(unittest.TestCase):
         build = db.build(str(root), dataset=[f"功能::{ledger}::{gate}"])
         self.assertEqual(build["html_report"]["state"], "ok",
                          f"传 dataset 即应产完整报告，实际：{build['html_report']}")
+
+class LedgerSummaryRoundBinding(unittest.TestCase):
+    """根 summary 必须绑定唯一轮次；多轮不得把 A 统计配 B FINISH。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.design = json.loads((ROOT / "examples" / "cases-example.json").read_text(encoding="utf-8"))
+        self.context = {"target_url": "https://example.invalid/test", "environment": "test",
+                        "application_version": "build-1", "feature_flags": {},
+                        "role_scope": ["editor"], "dependency_mode": "sandbox"}
+        for name in ("review-result.json", "adversarial-plan.json", "findings.jsonl",
+                     "裁决结果.csv", "验收报告.md", "attack-coverage.csv"):
+            path = self.root / name
+            if path.suffix == ".json":
+                write_json(path, {})
+            else:
+                path.write_text("", encoding="utf-8")
+        (self.root / "cases-ai-theme.json").write_text("{}", encoding="utf-8")
+
+    def make_round(self, round_id, status):
+        run = self.root / "runs" / round_id
+        run.parent.mkdir(parents=True, exist_ok=True)
+        el.initialize(run, self.design, self.context, round_id, [])
+        attempt = "ATT-" + round_id
+        el.begin(run, self.design, self.context, attempt, "TC-NAME-001", "fixture")
+        evidence = self.root / f"{round_id}.txt"
+        evidence.write_text(round_id, encoding="utf-8")
+        assertions = [{"check": "项目重新打开后的名称", "actual": "新名称",
+                       "matched": True, "evidence_verified": True}] if status == "PASS" else []
+        el.finish(run, self.design, self.context, attempt, status, "fixture",
+                  [str(evidence)] if status == "PASS" else [], assertions,
+                  "none" if status == "PASS" else "environment", [], "fixture")
+        summary = el.summarize(run, self.design, self.context)
+        write_json(self.root / "ledger-summary.json", summary)
+        return run, summary
+
+    def test_matching_round_and_baseline_build_and_verify(self):
+        self.make_round("ROUND-A", "PASS")
+        manifest = db.build(str(self.root))
+        self.assertEqual(manifest["missing_required"], [])
+        self.assertTrue(db.verify(manifest["manifest_path"])["ok"])
+
+    def test_summary_round_mismatch_is_gap_at_build_and_verify(self):
+        _, summary = self.make_round("ROUND-A", "PASS")
+        second = self.root / "runs" / "ROUND-B"
+        second.mkdir(parents=True)
+        (second / "events.jsonl").write_text(
+            json.dumps({"kind": "FINISH", "round_id": "ROUND-B", "case_id": "TC-1"}) + "\n",
+            encoding="utf-8")
+        summary["round_id"] = "ROUND-B"
+        write_json(self.root / "ledger-summary.json", summary)
+        manifest = db.build(str(self.root))
+        self.assertIn("summary_round_mismatch",
+                      [g["code"] for g in manifest["ledger_binding"]["gaps"]])
+        result = db.verify(manifest["manifest_path"])
+        self.assertFalse(result["ok"])
+        self.assertTrue(any(g["code"] == "summary_round_mismatch" for g in result["gaps"]))
+
+    def test_design_hash_and_context_mismatch_are_checked(self):
+        _, summary = self.make_round("ROUND-A", "PASS")
+        mutations = (
+            (("baseline", "round_id"), "ROUND-B", "summary_round_mismatch"),
+            (("baseline", "design_hash"), "forged-design", "summary_design_hash_mismatch"),
+            (("baseline", "context_hash"), "forged-context", "summary_context_mismatch"),
+            (("current_context", "application_version"), "build-2", "summary_context_mismatch"),
+        )
+        for path, value, code in mutations:
+            payload = json.loads(json.dumps(summary))
+            target = payload
+            for key in path[:-1]:
+                target = target[key]
+            target[path[-1]] = value
+            write_json(self.root / "ledger-summary.json", payload)
+            result = db.verify(db.build(str(self.root))["manifest_path"])
+            self.assertIn(code, [g["code"] for g in result["gaps"]], path)
+
+    def test_multiple_rounds_without_summary_round_are_unbound(self):
+        self.make_round("ROUND-A", "PASS")
+        second = self.root / "runs" / "ROUND-B"
+        second.mkdir(parents=True)
+        (second / "events.jsonl").write_text(
+            json.dumps({"kind": "FINISH", "round_id": "ROUND-B", "case_id": "TC-1"}) + "\n",
+            encoding="utf-8")
+        summary = json.loads((self.root / "ledger-summary.json").read_text(encoding="utf-8"))
+        summary.pop("round_id")
+        summary["baseline"].pop("round_id")
+        write_json(self.root / "ledger-summary.json", summary)
+        result = db.verify(db.build(str(self.root))["manifest_path"])
+        self.assertIn("summary_round_ambiguous", [g["code"] for g in result["gaps"]])
+
+    def test_multiple_rounds_with_selector_but_no_summary_round_still_unbound(self):
+        self.make_round("ROUND-A", "PASS")
+        self.make_round("ROUND-B", "BLOCKED")
+        summary = json.loads((self.root / "ledger-summary.json").read_text(encoding="utf-8"))
+        summary.pop("round_id")
+        summary["baseline"].pop("round_id")
+        write_json(self.root / "ledger-summary.json", summary)
+        manifest = db.build(str(self.root), round_selector="ROUND-A")
+        self.assertIn("summary_round_missing",
+                      [g["code"] for g in manifest["ledger_binding"]["gaps"]])
+        self.assertFalse(db.verify(manifest["manifest_path"])["ok"])
+
+    def test_events_containing_multiple_round_ids_are_rejected(self):
+        run, _ = self.make_round("ROUND-A", "PASS")
+        with (run / "events.jsonl").open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps({"kind": "FINISH", "round_id": "ROUND-B"}) + "\n")
+        result = db.verify(db.build(str(self.root))["manifest_path"])
+        self.assertIn("summary_round_mismatch", [g["code"] for g in result["gaps"]])
+
+    def test_legacy_summary_does_not_hide_baseline_event_round_conflict(self):
+        run, summary = self.make_round("ROUND-A", "PASS")
+        summary.pop("round_id")
+        summary["baseline"].pop("round_id")
+        write_json(self.root / "ledger-summary.json", summary)
+        with (run / "events.jsonl").open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps({"kind": "FINISH", "round_id": "ROUND-B"}) + "\n")
+        result = db.verify(db.build(str(self.root))["manifest_path"])
+        self.assertIn("summary_round_mismatch", [g["code"] for g in result["gaps"]])
+
+    def test_malformed_root_summary_is_not_treated_as_legacy_empty_summary(self):
+        self.make_round("ROUND-A", "PASS")
+        (self.root / "ledger-summary.json").write_text("{broken", encoding="utf-8")
+        result = db.verify(db.build(str(self.root))["manifest_path"])
+        self.assertIn("summary_unreadable", [g["code"] for g in result["gaps"]])
+
+    def test_multi_round_summary_without_baseline_cannot_claim_binding(self):
+        _, summary_a = self.make_round("ROUND-A", "PASS")
+        self.make_round("ROUND-B", "BLOCKED")
+        summary_a.pop("baseline")
+        write_json(self.root / "ledger-summary.json", summary_a)
+        result = db.verify(db.build(str(self.root))["manifest_path"])
+        self.assertIn("summary_baseline_missing", [g["code"] for g in result["gaps"]])
+
+    def test_duplicate_directories_with_same_round_are_ambiguous(self):
+        run, summary = self.make_round("ROUND-A", "PASS")
+        duplicate = self.root / "runs" / "ROUND-COPY"
+        duplicate.mkdir(parents=True)
+        (duplicate / "events.jsonl").write_text((run / "events.jsonl").read_text(encoding="utf-8"),
+                                                encoding="utf-8")
+        (duplicate / "baseline.json").write_text((run / "baseline.json").read_text(encoding="utf-8"),
+                                                 encoding="utf-8")
+        result = db.verify(db.build(str(self.root))["manifest_path"])
+        self.assertIn("summary_round_ambiguous", [g["code"] for g in result["gaps"]])
+        manifest = json.loads(Path(db.build(str(self.root))["manifest_path"]).read_text(encoding="utf-8"))
+        self.assertNotEqual(len(manifest["ledger_binding"]["ledger_paths"]), 2)
+
+    def test_declared_round_cannot_use_ledger_without_round_identity(self):
+        self.make_round("ROUND-A", "PASS")
+        run = self.root / "runs" / "ROUND-A"
+        baseline = json.loads((run / "baseline.json").read_text(encoding="utf-8"))
+        baseline.pop("round_id")
+        write_json(run / "baseline.json", baseline)
+        events = [json.loads(line) for line in (run / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+        for event in events:
+            event.pop("round_id", None)
+        (run / "events.jsonl").write_text("\n".join(json.dumps(e) for e in events) + "\n",
+                                          encoding="utf-8")
+        result = db.verify(db.build(str(self.root))["manifest_path"])
+        self.assertFalse(result["ok"])
+        self.assertTrue(any(g["code"] in {"summary_round_mismatch", "round_identity_missing"}
+                            for g in result["gaps"]))
+
+    def test_summary_named_round_selects_only_that_round(self):
+        _, summary_a = self.make_round("ROUND-A", "PASS")
+        self.make_round("ROUND-B", "BLOCKED")
+        # make_round 会把 B 的 summary 写到根；恢复为 A 的摘要并明确指定 A。
+        write_json(self.root / "ledger-summary.json", summary_a)
+        manifest = db.build(str(self.root))
+        ledgers = [e for e in manifest["roles"] if e["role"] == "ledger"]
+        self.assertEqual(len(ledgers), 1)
+        self.assertTrue(Path(ledgers[0]["path"]).as_posix().endswith("runs/ROUND-A/events.jsonl"))
+        self.assertEqual(manifest["ledger_binding"]["round_id"], "ROUND-A")
+        self.assertTrue(db.verify(manifest["manifest_path"])["ok"])
+
+    def test_cli_round_selects_only_named_round(self):
+        _, summary_a = self.make_round("ROUND-A", "PASS")
+        self.make_round("ROUND-B", "BLOCKED")
+        write_json(self.root / "ledger-summary.json", summary_a)
+        proc = subprocess.run([sys.executable, str(DELIVERY), "--workspace", str(self.root),
+                               "--round", "ROUND-A"], capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        result = json.loads(proc.stdout)
+        self.assertEqual(result["ledger_binding"]["round_id"], "ROUND-A")
+        self.assertEqual(len(result["ledger_binding"]["ledger_paths"]), 1)
+        self.assertTrue(Path(result["ledger_binding"]["ledger_paths"][0]).as_posix()
+                        .endswith("runs/ROUND-A/events.jsonl"))
+
+    def test_tampering_summary_after_build_is_detected(self):
+        self.make_round("ROUND-A", "PASS")
+        manifest_path = db.build(str(self.root))["manifest_path"]
+        summary_path = self.root / "ledger-summary.json"
+        summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        summary["round_id"] = "ROUND-B"
+        write_json(summary_path, summary)
+        result = db.verify(manifest_path)
+        self.assertFalse(result["ok"])
+        self.assertIn("summary_round_mismatch", [g["code"] for g in result["gaps"]])
+
+    def test_legacy_single_round_summary_without_binding_still_works(self):
+        minimal_workspace(self.root / "legacy")
+        # minimal_workspace 自身即旧字段夹具；上面的调用已完成 build+verify。
+        self.assertTrue((self.root / "legacy" / "final" / "delivery-manifest.json").is_file())
+
 
 class FindingCardNarrative(unittest.TestCase):
     """缺陷卡片的现象/实际合并：只合渲染层，findings 数据契约不动。"""

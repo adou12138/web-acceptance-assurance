@@ -44,7 +44,9 @@ class CoverageMatrixTests(unittest.TestCase):
         cases.setdefault("meta", {})["id"] = "DSN-X"
         cases["meta"]["version"] = "v2"
         matrix = self.matrix(cases)
-        self.assertEqual(matrix["design_basis"], {"id": "DSN-X", "version": "v2"})
+        self.assertEqual(matrix["design_basis"]["id"], "DSN-X")
+        self.assertEqual(matrix["design_basis"]["version"], "v2")
+        self.assertRegex(matrix["design_basis"]["design_hash"], r"^[0-9a-f]{64}$")
 
     def test_l1_gap_when_feature_has_no_l1_case(self):
         cases = copy.deepcopy(self.cases)

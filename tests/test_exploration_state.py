@@ -214,6 +214,58 @@ class ExplorationStateTests(unittest.TestCase):
         self.assertEqual(actions["ordered"][0]["reason"], "异常跟进（与 FAIL 用例同链路）")
         self.assertIn("EXP-F", actions["fail_candidates"])
 
+    def test_fingerprint_accepted_and_history_only_reorders_same_risk(self):
+        self.data["items"] = [
+            self.item("EXP-A", fingerprint="FP-seen"),
+            self.item("EXP-B", fingerprint="FP-new"),
+            self.item("EXP-TRAV-1", fingerprint="FP-seen"),
+            self.item("EXP-SIG-1", fingerprint="FP-seen"),
+        ]
+        report = self.tool.summarize(self.data, seen_fingerprints={"FP-seen"})
+        actions = report["gate"]["next_actions"]
+        self.assertEqual([a["id"] for a in actions["ordered"]],
+                         ["EXP-B", "EXP-A", "EXP-SIG-1", "EXP-TRAV-1"])
+        # 已见指纹的必选遍历/抽样单元仍在队列中，没有被去重或裁剪。
+        self.assertEqual({a["id"] for a in actions["ordered"]},
+                         {"EXP-A", "EXP-B", "EXP-TRAV-1", "EXP-SIG-1"})
+        self.assertEqual(actions["frontier"]["seen_fingerprints"], ["FP-seen"])
+        self.assertEqual(actions["frontier"]["novel_fingerprints"], ["FP-new"])
+
+    def test_history_fingerprints_accepts_bare_next_actions_gate(self):
+        history = {"next_actions": {"frontier": {
+            "seen_fingerprints": ["FP-seen"],
+            "novel_fingerprints": ["FP-novel"],
+            "units_by_fingerprint": {"FP-unit": ["EXP-OLD"]}}}}
+        self.assertEqual(
+            self.tool.history_fingerprints(history),
+            {"FP-seen", "FP-novel", "FP-unit"})
+
+    def test_fingerprint_history_in_exploration_sorts_without_pruning_ready(self):
+        self.data["fingerprint_history"] = ["FP-seen"]
+        self.data["items"] = [
+            self.item("EXP-A", fingerprint="FP-seen"),
+            self.item("EXP-B", fingerprint="FP-new"),
+        ]
+        try:
+            report = self.report()
+        except ValueError as exc:
+            self.fail(f"根级 fingerprint_history 应被接受: {exc}")
+        actions = report["gate"]["next_actions"]
+        self.assertEqual([row["id"] for row in actions["ordered"]],
+                         ["EXP-B", "EXP-A"])
+        self.assertEqual(set(actions["ordered"][i]["id"] for i in range(2)),
+                         set(report["ready"]))
+
+    def test_fingerprint_history_rejects_non_string_entries(self):
+        self.data["fingerprint_history"] = ["FP-ok", {"seen": ["FP-other"]}]
+        with self.assertRaises(ValueError):
+            self.report()
+
+    def test_invalid_fingerprint_rejected(self):
+        self.data["items"][0]["fingerprint"] = 123
+        with self.assertRaises(ValueError):
+            self.report()
+
     def test_next_actions_empty_when_nothing_executable(self):
         """全阻塞时不得虚构下一步：ordered 为空、next_focus 为 None。"""
         self.data["items"] = [self.item("EXP-1", status="BLOCKED", blocked_reason="环境不可用")]
@@ -327,7 +379,17 @@ class ExplorationStateTests(unittest.TestCase):
             self.assertEqual(json.loads(row["attributes"]), self.data["items"][0]["attributes"])
             self.assertEqual(json.loads(row["evidence"])[0]["sha256"], hashlib.sha256(self.evidence.read_bytes()).hexdigest())
             self.assertEqual(row["target_url"], self.data["context"]["target_url"])
+        self.assertIn("fingerprint", rows[0])
         self.assertEqual(report["planned"], 1)
+
+    def test_csv_preserves_machine_fingerprint(self):
+        self.data["items"] = [self.item("EXP-FP", fingerprint="FP-abc123")]
+        output = self.folder / "fingerprint.csv"
+        self.tool.export_csv(self.data, output)
+        with output.open(encoding="utf-8-sig", newline="") as stream:
+            rows = list(csv.DictReader(stream))
+        self.assertTrue(rows)
+        self.assertTrue(all(row["fingerprint"] == "FP-abc123" for row in rows))
 
     def test_csv_formula_like_cells_are_neutralized(self):
         for prefix in ["=", "+", "-", "@", "  =", "\t=", "\r=", "\n="]:

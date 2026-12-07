@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import base64
 import csv
+import hashlib
 import html
 import json
 import subprocess
@@ -56,6 +57,7 @@ CN_SCOPE_STATUS = {"ok": "已通过", "limited": "受限", "missing": "缺失", 
                    "not_enabled": "未启用"}
 CN_ROLE = {"review": "需求评审结论", "cases": "测试用例源文件", "case_views": "测试用例表",
            "adversarial": "对抗测试计划", "ledger": "执行台账", "ledger_summary": "执行统计",
+           "ledger_csv": "执行结果表（S10）",
            "attack_coverage": "攻击覆盖表", "collection": "动作级采集记录",
            "findings": "裁决明细", "verdict": "裁决结果表", "report_md": "验收报告(文字版)",
            "verdict_check": "结论门禁"}
@@ -69,6 +71,7 @@ DELIVERY_ROLES = (
     {"role": "adversarial", "phase": "plan", "label": "对抗计划", "glob": "adversarial-plan.json", "required": True},
     {"role": "ledger", "phase": "execute", "label": "执行台账", "glob": "runs/*/events.jsonl", "required": True},
     {"role": "ledger_summary", "phase": "execute", "label": "执行统计", "glob": "ledger-summary.json", "required": True},
+    {"role": "ledger_csv", "phase": "execute", "label": "执行结果表（S10）", "glob": "*执行结果*.csv", "required": False},
     {"role": "attack_coverage", "phase": "execute", "label": "攻击覆盖", "glob": "attack-coverage.csv", "required": True},
     {"role": "collection", "phase": "execute", "label": "动作级采集记录", "glob": "collection.jsonl", "required": False},
     {"role": "gap_view", "phase": "execute", "label": "发现缺口视图", "glob": "gap-view.json", "required": False},
@@ -84,13 +87,14 @@ DELIVERY_ROLES = (
 ALT_GLOBS = {
     "collection": ("collection-records.jsonl",),
     "ledger": ("ledger-*/events.jsonl",),
+    "ledger_csv": ("ledger-*.csv",),
 }
 # 轮次产物允许落在工作区根、runs/<轮次>/ 或 ledger-<轮次>/；
 # 不递归到隐藏目录，避免把浏览器证据或版本库副本误当交付物。
 SEARCH_PREFIXES = ("", "runs/*", "ledger-*")
 # 只有这些角色属于单轮次产物；计划类与裁决类只认工作区根，避免把旧轮次副本
 # 登记成当前交付。
-RUN_SCOPED_ROLES = {"ledger", "attack_coverage", "collection", "gap_view"}
+RUN_SCOPED_ROLES = {"ledger", "ledger_csv", "attack_coverage", "collection", "gap_view"}
 
 CSV_COLUMNS = ("阶段", "角色", "说明", "格式", "来源路径", "状态")
 
@@ -155,6 +159,202 @@ def _load_lines(path):
         if isinstance(item, dict):  # 只收对象行；测试夹具或噪声里的列表/标量跳过
             out.append(item)
     return out
+
+
+def _read_json_object(path):
+    try:
+        value = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _ledger_round_info(path):
+    """读取轮次目录 baseline 与事件内 round_id；缺字段时不猜目录名。"""
+    path = Path(path)
+    baseline = _read_json_object(path.parent / "baseline.json")
+    event_rounds = sorted({str(event["round_id"]).strip()
+                          for event in _load_lines(path)
+                          if isinstance(event.get("round_id"), str) and event["round_id"].strip()})
+    round_id = None
+    if baseline and isinstance(baseline.get("round_id"), str):
+        round_id = baseline["round_id"].strip()
+    elif len(event_rounds) == 1:
+        round_id = event_rounds[0]
+    return {"path": str(path), "round_id": round_id,
+            "baseline": baseline, "event_rounds": event_rounds}
+
+
+def _binding_gap(code, message, path=None):
+    gap = {"code": code, "role": "ledger_summary", "message": message}
+    if path:
+        gap["path"] = str(path)
+    return gap
+
+
+def bind_ledger_summary(workspace, entries, summary_path=None, requested_round=None):
+    """把唯一根 summary 绑定到所选轮次；绝不把多轮 events 当成同一轮交付。
+
+    summary 的顶层 round_id/baseline.round_id 是声明，轮次 baseline.json 与事件内
+    round_id 是核对源。旧摘要没有这些字段且只有一份台账时保留兼容；多轮时必须
+    由摘要明确指定轮次。--round 只用于收窄候选，不能把无轮次声明的旧摘要洗成
+    已绑定，也不能覆盖 summary 已声明的不同轮次。
+    """
+    root = Path(workspace)
+    if summary_path is None:
+        summary_path = _find_one(root, "ledger-summary.json")
+    summary = _read_json_object(summary_path) if summary_path else None
+    if summary_path and Path(summary_path).is_file() and summary is None:
+        gaps = [_binding_gap("summary_unreadable",
+                             "根 ledger-summary.json 不是可读 JSON 对象，不能视为无绑定旧摘要",
+                             summary_path)]
+    else:
+        gaps = []
+    summary_baseline = summary.get("baseline") if summary else None
+    if summary_baseline is not None and not isinstance(summary_baseline, dict):
+        summary_baseline = {}
+    top_round = (summary or {}).get("round_id")
+    baseline_round = (summary_baseline or {}).get("round_id")
+    declared_round = top_round or baseline_round
+    if top_round and baseline_round and top_round != baseline_round:
+        gaps.append(_binding_gap(
+            "summary_round_mismatch",
+            f"summary 顶层 round_id={top_round} 与 baseline.round_id={baseline_round} 不一致",
+            summary_path))
+    if requested_round and declared_round and requested_round != declared_round:
+        gaps.append(_binding_gap(
+            "round_selector_conflict",
+            f"--round={requested_round} 与 summary 声明轮次 {declared_round} 不一致",
+            summary_path))
+
+    ledger_entries = [e for e in entries
+                      if e.get("role") == "ledger" and e.get("status") == "ok" and e.get("path")]
+    infos = [_ledger_round_info(e["path"]) for e in ledger_entries]
+    selection_round = requested_round or declared_round
+    if requested_round and not declared_round and len(infos) > 1:
+        gaps.append(_binding_gap(
+            "summary_round_missing",
+            "多轮工作区的根 summary 未声明 round_id；--round 只能选择台账，不能证明"
+            "统计与所选轮次同源。请重新生成带 round_id/baseline 的 summary",
+            summary_path))
+    selected = []
+    if infos:
+        if selection_round:
+            matches = [info for info in infos if info["round_id"] == selection_round]
+            if len(matches) == 1:
+                selected = matches
+            elif len(matches) > 1:
+                gaps.append(_binding_gap(
+                    "summary_round_ambiguous",
+                    f"round {selection_round} 对应多份 events/baseline，无法唯一确定统计来源："
+                    + "；".join(info["path"] for info in matches), summary_path))
+            elif len(infos) == 1 and infos[0]["round_id"] is None:
+                gaps.append(_binding_gap(
+                    "round_identity_missing",
+                    f"summary/选择器声明 round {selection_round}，但唯一台账的 baseline 与事件"
+                    "均无 round_id，无法证明同轮；请补齐真实轮次产物或重新生成",
+                    infos[0]["path"]))
+            else:
+                gaps.append(_binding_gap(
+                    "summary_round_mismatch",
+                    f"summary/选择器指定轮次 {selection_round}，但台账轮次为 "
+                    f"{sorted({i['round_id'] for i in infos if i['round_id']}) or '无法确定'}",
+                    summary_path))
+        elif len(infos) == 1:
+            # 旧摘要没有 round 字段且只有一份台账：保持旧单轮工作区可用。
+            selected = infos
+        else:
+            gaps.append(_binding_gap(
+                "summary_round_ambiguous",
+                "发现多份 events，而根 ledger-summary.json 未明确指定 round_id；"
+                "即使目录标为同一轮，也不能替两份 events 选择统计来源。"
+                "请用 execution_ledger.py summary <本轮目录> ... --out ledger-summary.json "
+                "--force 重新生成选定轮次摘要", summary_path))
+
+    selected_paths = {str(Path(info["path"])) for info in selected}
+    if selected:
+        for info in selected:
+            path = info["path"]
+            rb = info["baseline"] or {}
+            expected_round = declared_round or rb.get("round_id")
+            if len(info["event_rounds"]) > 1:
+                gaps.append(_binding_gap(
+                    "summary_round_mismatch",
+                    f"同一 events 文件混入多个 round_id：{info['event_rounds']}", path))
+            elif info["event_rounds"] and expected_round:
+                bad_events = [rid for rid in info["event_rounds"] if rid != expected_round]
+                if bad_events:
+                    gaps.append(_binding_gap(
+                        "summary_round_mismatch",
+                        f"事件 round_id={sorted(bad_events)} 与本轮 {expected_round} 不一致",
+                        path))
+            if rb.get("round_id") and declared_round and rb["round_id"] != declared_round:
+                gaps.append(_binding_gap(
+                    "summary_round_mismatch",
+                    f"轮次 baseline.round_id={rb['round_id']} 与 summary 轮次 {declared_round} 不一致",
+                    path))
+            if len(infos) > 1 and declared_round and summary_baseline is None:
+                gaps.append(_binding_gap(
+                    "summary_baseline_missing",
+                    "多轮工作区的 summary 缺 baseline，无法核对 design_hash/context_hash；"
+                    "请用 execution_ledger.py summary 从所选轮次重新生成", summary_path))
+            if summary_baseline is not None:
+                if not rb:
+                    gaps.append(_binding_gap(
+                        "round_baseline_missing",
+                        "summary 含 baseline，但所选 events 旁缺少可读 baseline.json，无法核对绑定",
+                        path))
+                for field, code in (("design_hash", "summary_design_hash_mismatch"),
+                                    ("context_hash", "summary_context_mismatch"),
+                                    ("context", "summary_context_mismatch")):
+                    if field in rb and (summary_baseline or {}).get(field) != rb[field]:
+                        gaps.append(_binding_gap(
+                            code,
+                            f"summary baseline.{field} 与所选轮次 baseline 不一致",
+                            path))
+            current_context = (summary or {}).get("current_context")
+            if isinstance(current_context, dict) and "context" in rb and current_context != rb["context"]:
+                gaps.append(_binding_gap(
+                    "summary_context_mismatch",
+                    "summary current_context 与所选轮次 baseline.context 不一致", path))
+            elif (isinstance(current_context, dict) and isinstance(summary_baseline, dict)
+                  and "context" in summary_baseline
+                  and current_context != summary_baseline["context"]):
+                gaps.append(_binding_gap(
+                    "summary_context_mismatch",
+                    "summary current_context 与 summary baseline.context 不一致", path))
+
+    # 未选中的轮次不进入 manifest，避免把 A/B 多份 events 全部登记为本次交付。
+    filtered, ledger_written = [], False
+    for entry in entries:
+        if entry.get("role") != "ledger":
+            filtered.append(entry)
+            continue
+        if ledger_written:
+            continue
+        ledger_written = True
+        if selected:
+            filtered.extend(e for e in ledger_entries if str(Path(e["path"])) in selected_paths)
+        elif not infos:
+            filtered.append(entry)
+        else:
+            placeholder = dict(ledger_entries[0])
+            placeholder.update({"path": None, "status": "unbound"})
+            filtered.append(placeholder)
+
+    unique_rounds = sorted({info["round_id"] for info in selected if info["round_id"]})
+    state = "missing" if not infos else ("unbound" if gaps else
+                                        ("bound" if declared_round or requested_round else "legacy"))
+    binding = {
+        "state": state,
+        "summary_path": str(summary_path) if summary_path else None,
+        "declared_round": declared_round,
+        "round_id": (unique_rounds[0] if len(unique_rounds) == 1 else selection_round),
+        "requested_round": requested_round,
+        "ledger_paths": [info["path"] for info in selected],
+        "gaps": gaps,
+    }
+    return {"entries": filtered, "binding": binding}
 
 
 def _esc(value):
@@ -496,8 +696,160 @@ def render_html(workspace, final_dir, title=None, subject=None, notes=None, rend
     return {"state": "ok", "path": str(out)}
 
 
+def _parse_dataset_spec(spec):
+    """渲染器 dataset 形如「标注::CSV::门禁JSON」；形状不符返回 None。"""
+    parts = str(spec or "").split("::")
+    if len(parts) != 3:
+        return None
+    return tuple(part.strip() for part in parts)
+
+
+def _sha256_file(path):
+    try:
+        digest = hashlib.sha256()
+        with Path(path).open("rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+    except OSError:
+        return None
+
+
+def _dataset_bindings(root, dataset):
+    """把 --dataset 里的真实 CSV 登记为交付绑定（路径 + sha256 + 门禁）。
+
+    只登记已落地文件：渲染器自己会披露缺失输入，这里不替它造路径。
+    """
+    bindings, csvs = [], []
+    for spec in dataset or []:
+        parsed = _parse_dataset_spec(spec)
+        if not parsed:
+            continue
+        label, csv_part, gate_part = parsed
+        csv_file = Path(csv_part)
+        if not csv_file.is_absolute():
+            csv_file = root / csv_file
+        try:
+            csv_file = csv_file.resolve()
+        except OSError:
+            continue
+        if not csv_file.is_file():
+            continue
+        bindings.append({"label": label, "path": str(csv_file),
+                         "sha256": _sha256_file(csv_file), "gate": gate_part})
+        if str(csv_file) not in csvs:
+            csvs.append(str(csv_file))
+    return bindings, csvs
+
+
+def _merge_s10_entries(entries, extra_csvs):
+    """S10 输入 = 角色发现到的执行结果表 + 显式 dataset CSV（去重）。"""
+    merged = list(entries)
+    known = {_norm_path(e["path"]) for e in entries
+             if e.get("role") == "ledger_csv" and e.get("path")}
+    for path in extra_csvs or []:
+        if _norm_path(path) in known:
+            continue
+        known.add(_norm_path(path))
+        merged.append({"role": "ledger_csv", "phase": "execute", "label": "dataset CSV",
+                       "path": path, "format": ".csv", "status": "ok", "required": False})
+    return merged
+
+
+def _norm_path(value):
+    try:
+        return str(Path(str(value)).resolve()).lower()
+    except (OSError, ValueError):
+        return str(value or "").strip().lower()
+
+
+def _s10_binding(root, entries, ledger_binding):
+    """存在执行结果 CSV 时强制做 S10；无 CSV 明确 not_applicable。
+
+    只检查本轮唯一选中的 events，不在多轮歧义时随便拿一份。verify 会重算，
+    因此打包后替换 CSV/台账不能靠改 manifest 状态绕过。
+    """
+    csv_entries = [e for e in entries if e.get("role") == "ledger_csv" and e.get("path")]
+    if not csv_entries:
+        return {"state": "not_applicable", "reason": "未发现执行结果 CSV；未要求为此另造重复表格",
+                "csv_paths": [], "result": None}
+    try:
+        import delivery_ledger_binding as s10
+    except ImportError:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "delivery_ledger_binding", Path(__file__).with_name("delivery_ledger_binding.py"))
+        s10 = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(s10)
+    ledger_paths = list((ledger_binding or {}).get("ledger_paths") or [])
+    if len(ledger_paths) != 1:
+        return {"state": "unbound", "csv_paths": [e["path"] for e in csv_entries],
+                "result": None,
+                "message": "存在执行结果 CSV，但本轮 events 未唯一绑定；先解决 ledger_binding 轮次歧义"}
+    results = []
+    all_missing, all_mismatched, any_error, all_chain = [], [], False, True
+    for entry in csv_entries:
+        result = s10.check(entry["path"], ledger_paths[0])
+        results.append({"csv_path": entry["path"], **result})
+        all_missing.extend(result.get("missing") or [])
+        all_mismatched.extend(result.get("status_mismatched") or [])
+        any_error = any_error or bool(result.get("error") or result.get("ledger_errors"))
+        all_chain = all_chain and bool(result.get("chain_verified"))
+    if any_error:
+        state = "invalid"
+    elif all_missing or all_mismatched:
+        state = "incomplete"
+    elif all_chain:
+        state = "verified_chain"
+    else:
+        state = "legacy_id_only"
+    return {"state": state, "csv_paths": [e["path"] for e in csv_entries],
+            "ledger_path": ledger_paths[0], "result": results[0] if len(results) == 1 else None,
+            "results": results,
+            "missing": sorted(set(all_missing)),
+            "status_mismatched": all_mismatched,
+            "evidence_reverified": False}
+
+
+def _s10_gaps(s10):
+    if not isinstance(s10, dict) or s10.get("state") in (None, "not_applicable"):
+        return []
+    state = s10.get("state")
+    if state == "verified_chain":
+        return []
+    if state == "unbound":
+        return [{"code": "s10_ledger_unbound", "role": "ledger_csv",
+                 "message": s10.get("message") or "S10 无法唯一确定本轮执行台账"}]
+    gaps = []
+    for item in s10.get("results") or ([] if s10.get("result") is None else [s10["result"]]):
+        csv_path = item.get("csv_path")
+        if item.get("error") or item.get("ledger_errors"):
+            gaps.append({"code": "s10_ledger_invalid", "role": "ledger_csv",
+                         "path": csv_path,
+                         "message": item.get("error") or "；".join(item.get("ledger_errors") or [])})
+        missing = item.get("missing")
+        if missing:
+            gaps.append({"code": "s10_case_finish_missing", "role": "ledger_csv",
+                         "path": csv_path,
+                         "message": "非 NOT_RUN 交付行缺少对应用例 FINISH：" + "、".join(missing[:20])})
+        elif state == "legacy_id_only" and not item.get("error"):
+            gaps.append({"code": "s10_chain_unverified", "role": "ledger_csv",
+                         "path": csv_path,
+                         "message": "S10 仅完成 case_id 出现性绑定；旧/无链 events 未通过事件链验真，"
+                                    "结论上限待核实。证据哈希与统计仍以 ledger-summary 为准"})
+        mismatched = item.get("status_mismatched")
+        if mismatched:
+            detail = "、".join(
+                f"{m['case_id']}(交付 {m['delivery']} / 台账 {m['ledger']})"
+                for m in mismatched[:20])
+            gaps.append({"code": "s10_status_mismatch", "role": "ledger_csv",
+                         "path": csv_path,
+                         "message": "交付状态与台账 FINISH 状态不一致：" + detail})
+    return gaps
+
+
 def build(workspace, out_dir=None, title=None, subject=None, notes=None, renderer=None,
-          dataset=None, explore_report=False):
+          dataset=None, explore_report=False, round_selector=None):
     """总装三阶段产物，返回 manifest；缺必需产物时照出清单并如实标缺口。
 
     默认只产三个文件：`最终交付.html`（唯一人读入口）、`交付清单.csv`（表格）、
@@ -510,7 +862,9 @@ def build(workspace, out_dir=None, title=None, subject=None, notes=None, rendere
     final = Path(out_dir).resolve() if out_dir else root / "final"
     final.mkdir(parents=True, exist_ok=True)
 
-    entries = discover(root)
+    discovered = discover(root)
+    bound = bind_ledger_summary(root, discovered, requested_round=round_selector)
+    entries = bound["entries"]
     # 传了 dataset 就是明确要完整报告：不能因为没有 --explore-report 把参数静默丢掉。
     if explore_report or dataset:
         html = render_html(root, final, title=title, subject=subject, notes=notes,
@@ -522,12 +876,20 @@ def build(workspace, out_dir=None, title=None, subject=None, notes=None, rendere
     csv_path = final / "交付清单.csv"
     missing = [item["role"] for item in entries
                if item["required"] and item["status"] != "ok"]
+    # dataset CSV 可能不在固定 glob 内；显式登记的同样要过 S10，manifest 记摘要，
+    # verify 才能发现打包后被替换的内容。
+    dataset_bindings, dataset_csvs = _dataset_bindings(root, dataset)
+    s10 = _s10_binding(root, _merge_s10_entries(entries, dataset_csvs),
+                       bound["binding"])
     manifest = {
         "schema": MANIFEST_SCHEMA,
         "workspace": str(root),
         "final_dir": str(final),
         "built_at": _now(),
         "roles": entries,
+        "dataset_bindings": dataset_bindings,
+        "ledger_binding": bound["binding"],
+        "s10_binding": s10,
         "missing_required": missing,
         "html_report": html,
         "csv_index": str(csv_path),
@@ -593,6 +955,60 @@ def verify(manifest_path):
         if required and role not in seen:
             gaps.append({"code": "required_absent", "role": role,
                          "message": f"交付清单缺少必需角色条目：{role}"})
+
+    # 轮次绑定必须在 verify 时重算：summary 或 events 在打包后被调换，也不能
+    # 仅凭 manifest 中旧路径仍存在就判 ok。重新发现全部轮次，避免新增的 B 轮
+    # 在 A 摘要未声明时被漏掉；旧 manifest 无绑定块时不做选择漂移比较。
+    recorded_binding = payload.get("ledger_binding")
+    requested_round = (recorded_binding or {}).get("requested_round")
+    fresh_bound = bind_ledger_summary(root, discover(root), requested_round=requested_round)
+    gaps.extend(fresh_bound["binding"]["gaps"])
+    # CSV 是可选角色，但 verify 必须重新发现：打包后新增/换入的执行结果表不能
+    # 因为不在旧 manifest.roles 中就绕过 S10。
+    current_entries = discover(root)
+    current_csvs = [e for e in current_entries if e.get("role") == "ledger_csv"]
+    recorded_csvs = {e.get("path") for e in payload.get("roles") or []
+                     if e.get("role") == "ledger_csv"}
+    for entry in current_csvs:
+        if entry.get("path") not in recorded_csvs:
+            gaps.append({"code": "ledger_csv_unregistered", "role": "ledger_csv",
+                         "path": entry.get("path"),
+                         "message": "打包后新增或更换了执行结果 CSV；须重新总装以登记并核验 S10"})
+    # dataset CSV 不在固定 glob 内：按打包时登记的路径复查存在性与摘要，
+    # 再和当前 glob 结果一起重算 S10，替换内容不能只靠改 manifest 蒙混。
+    recorded_datasets = payload.get("dataset_bindings") or []
+    dataset_paths_now = []
+    for item in recorded_datasets:
+        path = item.get("path")
+        if not path or not Path(path).is_file():
+            gaps.append({"code": "dataset_gone", "role": "ledger_csv",
+                         "message": f"打包时登记的 dataset CSV 已不存在：{path}"})
+            continue
+        if item.get("sha256") and _sha256_file(path) != item.get("sha256"):
+            gaps.append({"code": "dataset_modified", "role": "ledger_csv",
+                         "message": f"dataset CSV 内容在打包后被替换：{path}"})
+        dataset_paths_now.append(path)
+    fresh_s10 = _s10_binding(root, _merge_s10_entries(current_csvs, dataset_paths_now),
+                             fresh_bound["binding"])
+    gaps.extend(_s10_gaps(fresh_s10))
+    recorded_s10 = payload.get("s10_binding")
+    if isinstance(recorded_s10, dict) and recorded_s10.get("state") not in (None, fresh_s10.get("state")):
+        gaps.append({"code": "s10_state_changed", "role": "ledger_csv",
+                     "message": f"S10 当前状态 {fresh_s10.get('state')} 与打包时 "
+                                f"{recorded_s10.get('state')} 不一致"})
+    if isinstance(recorded_binding, dict) and recorded_binding:
+        old_paths = set(recorded_binding.get("ledger_paths") or [])
+        new_paths = set(fresh_bound["binding"]["ledger_paths"])
+        old_round = recorded_binding.get("round_id")
+        new_round = fresh_bound["binding"].get("round_id")
+        if old_paths and new_paths and old_paths != new_paths:
+            gaps.append({"code": "summary_selection_changed", "role": "ledger_summary",
+                         "message": f"summary 当前绑定轮次 {new_round}（{sorted(new_paths)}）"
+                                    f"与打包时 {old_round}（{sorted(old_paths)}）不一致"})
+        elif old_round and new_round and old_round != new_round:
+            gaps.append({"code": "summary_round_mismatch", "role": "ledger_summary",
+                         "message": f"summary 当前轮次 {new_round} 与打包时 {old_round} 不一致"})
+
     html = payload.get("html_report") or {}
     html_path = html.get("path")
     notices = []
@@ -633,6 +1049,8 @@ def verify(manifest_path):
 def main(argv=None):
     parser = argparse.ArgumentParser(description="三阶段统一交付总装")
     parser.add_argument("--workspace", help="任务工作区（含三阶段产物）")
+    parser.add_argument("--round", dest="round_selector",
+                        help="限定本轮 round_id；summary 已声明其他轮次时仍判 mismatch，不能覆盖事实源")
     parser.add_argument("--out", help="统一交付目录，默认 <workspace>/final")
     parser.add_argument("--title", help="HTML 报告标题")
     parser.add_argument("--subject", help="HTML 报告副标题")
@@ -662,10 +1080,12 @@ def main(argv=None):
         parser.error("build 模式必须提供 --workspace")
     manifest = build(args.workspace, out_dir=args.out, title=args.title,
                      subject=args.subject, notes=args.note, renderer=args.renderer,
-                     dataset=args.dataset, explore_report=args.explore_report)
+                     dataset=args.dataset, explore_report=args.explore_report,
+                     round_selector=args.round_selector)
     result = verify(manifest["manifest_path"])
     print(json.dumps({"manifest": manifest["manifest_path"],
                       "csv_index": manifest["csv_index"],
+                      "ledger_binding": manifest["ledger_binding"],
                       "standalone_html": manifest.get("standalone_html"),
                       "html_report": manifest["html_report"],
                       "missing_required": manifest["missing_required"],

@@ -83,6 +83,127 @@ class ObservationBridgeTests(unittest.TestCase):
             self.assertTrue(Path(row["evidence_paths"][0]).is_absolute())
         self.assertEqual(report["gate"]["verdict_ceiling"], "待核实")
 
+    def test_attack_surface_produces_machine_fingerprint_accepted_by_schema(self):
+        payload = observation([{"code": "broken-image", "evidence": {"index": 2}}])
+        payload["coverage"] = {"totalNodes": 1, "scannedNodes": 1, "truncated": False}
+        payload["attackSurface"] = {
+            "controls": [{"selector": "#save", "tag": "button", "name": "保存"}],
+            "constraints": [], "status_words": [], "ids": [], "list_params": [],
+            "links": {"edges": [], "shared_apis": []},
+            "storage": {"local": [{"key": "token", "length": 12}], "session": []},
+        }
+        self.source = self.write("fingerprint.json", payload)
+        output = self.folder / "fingerprint-draft.json"
+        result = self.run_cli(*self.standard("--output", output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = json.loads(output.read_text(encoding="utf-8"))
+        self.assertTrue(data["items"][0]["fingerprint"].startswith("FP-"))
+        report = self.store.summarize(data, seen_fingerprints=set())
+        self.assertEqual(report["gate"]["next_actions"]["frontier"]["novel_fingerprints"],
+                         [data["items"][0]["fingerprint"]])
+
+    def test_truncated_inventory_is_persisted_as_gap_and_never_complete_fingerprint(self):
+        payload = observation([{"code": "broken-image", "evidence": {"index": 2}}])
+        payload["coverage"] = {"totalNodes": 100, "scannedNodes": 20, "truncated": True}
+        payload["attackSurface"] = {
+            "status": "incomplete",
+            "controls": [{"selector": "#save", "tag": "button", "name": "保存"}],
+            "constraints": [], "status_words": [], "ids": [], "list_params": [],
+            "links": {"edges": [], "shared_apis": []}, "storage": {},
+        }
+        self.source = self.write("truncated.json", payload)
+        output = self.folder / "truncated-draft.json"
+        result = self.run_cli(*self.standard("--output", output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = json.loads(output.read_text(encoding="utf-8"))
+        self.assertEqual(data["fingerprint_status"], "collected_embedded")
+        completeness = next(item for item in data["items"] if item["id"] == "OBS-inventory-completeness")
+        self.assertIn("truncated", completeness["action"])
+        self.assertIn("100", completeness["action"])
+        self.assertIn("20", completeness["action"])
+        self.assertNotIn("fingerprint", completeness)
+        self.store.summarize(data)
+        gate = json.loads(result.stdout)["gate"]
+        self.assertFalse(gate["inventory_coverage_complete"])
+        self.assertEqual(gate["inventory_completeness"]["state"], "truncated")
+        self.assertIn("truncated_inventory", [gap["code"] for gap in gate["inventory_gaps"]])
+        self.assertTrue(any("截断" in line for line in gate["disclosure"]))
+
+    def test_top_level_coverage_truncation_without_attack_surface_is_not_lost(self):
+        payload = observation([{"code": "broken-image", "evidence": {"index": 2}}])
+        payload.pop("attackSurface", None)
+        payload["coverage"] = {"totalNodes": 80, "scannedNodes": 10, "truncated": True}
+        self.source = self.write("coverage-only-truncated.json", payload)
+        output = self.folder / "coverage-only-truncated-draft.json"
+        result = self.run_cli(*self.standard("--output", output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = json.loads(output.read_text(encoding="utf-8"))
+        self.assertIn("OBS-inventory-completeness", [item["id"] for item in data["items"]])
+        gate = json.loads(result.stdout)["gate"]
+        self.assertEqual(gate["inventory_completeness"]["state"], "truncated")
+        self.assertFalse(gate["inventory_coverage_complete"])
+
+    def test_truncation_with_zero_findings_still_creates_gap_item(self):
+        payload = observation([])
+        payload["coverage"] = {"totalNodes": 100, "scannedNodes": 20, "truncated": True}
+        payload["attackSurface"] = {"status": "incomplete", "controls": []}
+        self.source = self.write("truncated-empty.json", payload)
+        output = self.folder / "truncated-empty-draft.json"
+        result = self.run_cli(*self.standard("--output", output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = json.loads(output.read_text(encoding="utf-8"))
+        self.assertEqual([item["id"] for item in data["items"]], ["OBS-inventory-completeness"])
+        self.assertEqual(data["fingerprint_status"], "not_collected")
+        self.store.summarize(data)
+        gate = json.loads(result.stdout)["gate"]
+        self.assertIn("truncated_inventory", [gap["code"] for gap in gate["inventory_gaps"]])
+
+    def test_missing_total_marks_inventory_unknown_not_complete(self):
+        payload = observation([{"code": "broken-image", "evidence": {"index": 2}}])
+        payload["coverage"] = {"totalNodes": None, "scannedNodes": None, "truncated": False}
+        payload["attackSurface"] = {"controls": [{"selector": "#save", "tag": "button"}]}
+        self.source = self.write("unknown-inventory.json", payload)
+        output = self.folder / "unknown-draft.json"
+        result = self.run_cli(*self.standard("--output", output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = json.loads(output.read_text(encoding="utf-8"))
+        self.assertEqual(data["fingerprint_status"], "collected_embedded")
+        self.store.summarize(data)
+        gate = json.loads(result.stdout)["gate"]
+        self.assertEqual(gate["inventory_completeness"]["state"], "unknown")
+        self.assertFalse(gate["inventory_coverage_complete"])
+        self.assertIn("unknown_inventory_total", [gap["code"] for gap in gate["inventory_gaps"]])
+
+    def test_not_collected_attack_surface_does_not_create_fake_empty_fingerprint(self):
+        payload = observation([{"code": "unnamed-control", "evidence": {"index": 1}}])
+        payload["attackSurface"] = {"status": "not-collected", "controls": []}
+        self.source = self.write("obs-no-fp.json", payload)
+        output = self.folder / "draft-no-fp.json"
+        result = self.run_cli(*self.standard("--output", output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = json.loads(output.read_text(encoding="utf-8"))
+        self.assertEqual(data["fingerprint_status"], "not_collected")
+        self.assertTrue(all("fingerprint" not in item for item in data["items"]))
+        report = self.store.summarize(data)
+        self.assertEqual(report["gate"]["fingerprint_status"], "not_collected")
+        self.assertTrue(any("frontier 为空不代表" in line
+                            for line in report["gate"]["disclosure"]))
+
+    def test_existing_history_report_is_auto_loaded_but_observation_is_not_history(self):
+        self.source = self.write("obs-current.json", observation([
+            {"code": "unnamed-control", "evidence": {"index": 1}}]))
+        history = {"gate": {"next_actions": {"frontier": {
+            "units_by_fingerprint": {"FP-old": ["EXP-OLD"]}}}}}
+        self.write("exploration-summary-old.json", history)
+        output = self.folder / "draft-new.json"
+        result = self.run_cli(*self.standard("--output", output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        stdout = json.loads(result.stdout)
+        self.assertIn(str((self.folder / "exploration-summary-old.json").resolve()),
+                      stdout["history_files"])
+        self.assertNotIn(str(self.source.resolve()), stdout["history_files"])
+        self.assertEqual(stdout["history_skipped"][0]["reason"], "not_exploration_report")
+
     def test_duplicate_findings_keep_unique_ids_and_original_evidence(self):
         self.source = self.write("dup.json", observation([
             {"code": "text-clipping", "evidence": {"index": 1, "tag": "span"}},

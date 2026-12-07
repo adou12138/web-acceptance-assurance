@@ -22,10 +22,13 @@ python scripts/eval_cases.py \
   --save-baseline docs/evals-baseline/samples/requirement-sample-desensitized-baseline.json
 ```
 
-基线文件同时固定了**输入指纹**（用例文件 sha256）与**工具版本**：
-换一份用例来比时，输出会标 `comparable=false` 并说明「指纹不同（换题了）」——
-指标口径可能已变，这时不得把差异当退化判定。旧格式基线（如 `fixture-12.json`）
-仍可读，但不含条目级摘要，差异定位不可用。
+基线记录**整文件输入指纹**、**题目身份**（`meta + requirements` 的规范化 sha256）
+与**工具版本**。跨题、题目身份缺失、schema 或评分口径不一致时输出
+`comparable=false`、`incomparable_reasons` 与原因，退出码为 `3`；此时 `degraded={}`，
+原始差异只列入 `unconfirmed_differences`，不得当作退化（可比基线的真实退化仍为 `1`，
+用法/输入错误为 `2`）。旧 v2 基线没有题目身份时，仅在整文件 sha256 精确匹配时兼容；
+更早的 `fixture-12.json` 等顶层指标基线仍可读，但缺条目级摘要，且非精确同文件输入
+会因无法证明同题而返回 `3 / unknown`，需评审后重存基线才能继续跨版本比较。
 
 ## 真实需求样本的接入规范
 

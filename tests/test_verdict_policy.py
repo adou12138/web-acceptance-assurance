@@ -104,8 +104,9 @@ class VerdictPolicyRegistryTests(PhaseGateTestBase):
                 self.assertTrue(policy["remedy"], f"{code} 缺 remedy（半死字段）")
 
     def test_block_modes_match_plan(self):
-        """block 档与方案 B1 表逐条一致：阶段未完成/未批范围变更/交接未消费。"""
+        """block 档逐条登记：阶段/范围/交接，以及本轮确认的需求未决项。"""
         self.assertEqual({code for code, p in REASON_POLICY.items()
                           if p["mode"] == "block"},
                          {"phase_not_done", "amendment_unapproved",
-                          "handoff_unconsumed"})
+                          "handoff_unconsumed", "open_questions_unresolved",
+                          "open_questions_unreadable"})

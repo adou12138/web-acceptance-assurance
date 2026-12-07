@@ -160,6 +160,46 @@ class TestAggregate(unittest.TestCase):
             p = run_batch("aggregate", "--workdir", tmp, "--cases", str(CASES_12))
             self.assertEqual(p.returncode, 1)
 
+    def test_aggregate_preserves_open_question_inventory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            review = write_json(tmp, "review.json", load(REVIEW_PASS))
+            run_batch("plan", "--review", str(review), "--workdir", tmp, "--task-id", "T-AGG-Q")
+            run_batch("start", "--workdir", tmp, "--unit", "M01")
+            cases_path = Path(tmp) / "cases-with-questions.json"
+            payload = load(CASES_12)
+            payload["open_questions"] = [
+                {"issue_id": "B-01", "status": "blocking", "question": "保留期？"},
+                {"issue_id": "P-01", "status": "pending", "question": "导出上限？"}]
+            cases_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            p = run_batch("finish", "--workdir", tmp, "--unit", "M01",
+                          "--cases", str(cases_path), "--gate", "pass")
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            p = run_batch("aggregate", "--workdir", tmp, "--cases", str(cases_path))
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            report = json.loads((Path(tmp) / "aggregate-report.json").read_text(encoding="utf-8"))
+            self.assertEqual(report["open_questions"]["total"], 2)
+            self.assertEqual(report["open_questions"]["blocking"], 1)
+            self.assertEqual(report["open_questions"]["pending"], 1)
+            self.assertEqual(report["open_questions"]["ids"], ["B-01", "P-01"])
+
+    def test_aggregate_invalid_open_questions_is_reported_not_dropped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            review = write_json(tmp, "review.json", load(REVIEW_PASS))
+            run_batch("plan", "--review", str(review), "--workdir", tmp, "--task-id", "T-AGG-BADQ")
+            run_batch("start", "--workdir", tmp, "--unit", "M01")
+            cases_path = Path(tmp) / "cases-bad-questions.json"
+            payload = load(CASES_12)
+            payload["open_questions"] = {"B-01": "错误结构"}
+            cases_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            p = run_batch("finish", "--workdir", tmp, "--unit", "M01",
+                          "--cases", str(cases_path), "--gate", "pass")
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            p = run_batch("aggregate", "--workdir", tmp, "--cases", str(cases_path))
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            report = json.loads((Path(tmp) / "aggregate-report.json").read_text(encoding="utf-8"))
+            self.assertFalse(report["open_questions"]["valid"])
+            self.assertTrue(report["open_questions"]["issues"])
+
     def test_aggregate_pass(self):
         with tempfile.TemporaryDirectory() as tmp:
             review = write_json(tmp, "review.json", load(REVIEW_PASS))

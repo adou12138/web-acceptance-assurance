@@ -25,8 +25,10 @@
 import argparse
 import hashlib
 import json
+import re
 import shutil
 import sys
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -35,6 +37,12 @@ PROTOCOL = ROOT / "docs" / "evals-baseline" / "detection-protocol.md"
 SEVERITIES = ("blocker", "major", "normal")
 FINDING_FIELDS = ("id", "title", "observed", "severity", "evidence")
 ANSWER_MARKERS = ("hidden_answers", "legit_near_misses", "match_all", "match_any")
+# v1.63：评分器代码与协议文档分开留痕。只哈希协议文档无法发现匹配算法变化；
+# 缺省 scorer_sha256 的历史结果必须视为旧口径，不能与新分数直接混算。
+SCORER_VERSION = "blind-eval/2.0"
+_CLAUSE_BOUNDARY_RE = re.compile(r"[，。；,;！!？?\n]")
+_NEGATION_RE = re.compile(r"(?:并未|并非|不曾|没有|未能|未|没|无法|无|不)"
+                          r"[^，。；,;！!？?\n]{0,8}$")
 
 
 def _now():
@@ -124,21 +132,63 @@ def prepare(fixture_path, out_dir, run_id=None, budget_min=30):
     return {"run_dir": str(out), "spec": spec, "run": run}
 
 
-def verify_run(run_dir, fixture=None, redact_ids=False):
-    """检查执行目录是否泄漏答案，并核对执行方声明；返回问题清单（空=通过）。
+def _is_evaluator_artifact(path, relative_path):
+    """按路径角色 *和* 结构识别评测产物，避免 scores/ 成为泄漏绕过目录。"""
+    relative = Path(relative_path)
+    parts = [part.lower() for part in relative.parts]
+    name = parts[-1]
+    in_scores = "scores" in parts[:-1]
+    in_adjudications = "adjudications" in parts[:-1]
+    root_score = len(parts) == 1 and name == "score.json"
+    root_adjudication = len(parts) == 1 and name == "adjudication.json"
+    if not (root_score or root_adjudication or in_scores or in_adjudications):
+        return False
+    if path.suffix.lower() != ".json":
+        return False
+    try:
+        payload = _read_json(path)
+    except (OSError, ValueError, json.JSONDecodeError):
+        return False
+    if not isinstance(payload, dict):
+        return False
+    if root_adjudication or in_adjudications:
+        return isinstance(payload.get("adjudications"), list)
+    if root_score or in_scores:
+        return any(key in payload for key in (
+            "answer_matches", "matched_answers", "detected_answers",
+            "unmatched_findings", "near_miss_hits", "scorer_version",
+            "fixture_sha256"))
+    return False
 
-    `redact_ids=True` 时，泄漏报告只给**命中数量与文件位置**，不写答案 ID 本身。
-    原因：这份清单要进归档，而常规去敏归档不得含答案 ID——把 ID 写进问题描述
-    再脱敏，等于让脱敏只做了一半（正文干净、诊断语里还漏着）。
+
+def _executor_text(path):
+    """读取可文本化的执行方产物；明显二进制（截图等）不做无意义全文解码。"""
+    raw = path.read_bytes()
+    if b"\x00" in raw[:4096]:
+        return ""
+    return raw.decode("utf-8-sig", errors="ignore")
+
+
+def verify_run(run_dir, fixture=None, redact_ids=False, require_manifest=True,
+               answer_ids=None):
+    """检查执行方可见产物是否泄漏答案，并核对执行声明；返回问题清单。
+
+    评测者的 score/adjudication（含同名子目录）不是执行方文件，整体排除扫描；
+    其余文件包括 findings、笔记、日志与未知扩展名仍须检查。`require_manifest`
+    对“只有结果文件”的汇总目录可关闭；真实 prepare 目录默认仍要求 spec/run。
+
+    `redact_ids=True` 时只给命中数量与位置，不把答案 ID 写进诊断，避免去敏
+    归档的泄漏清单本身再次泄漏答案 ID。
     """
     run_dir = Path(run_dir)
     issues = []
     spec_path = run_dir / "spec.json"
     run_path = run_dir / "run.json"
-    if not spec_path.is_file():
-        issues.append("缺 spec.json")
-    if not run_path.is_file():
-        issues.append("缺 run.json")
+    if require_manifest:
+        if not spec_path.is_file():
+            issues.append("缺 spec.json")
+        if not run_path.is_file():
+            issues.append("缺 run.json")
     if run_path.is_file():
         run = _read_json(run_path)
         if run.get("executor_saw_answers") is not False:
@@ -148,44 +198,200 @@ def verify_run(run_dir, fixture=None, redact_ids=False):
         for marker in ANSWER_MARKERS:
             if marker in spec_text:
                 issues.append(f"spec.json 含答案字段标记：{marker}")
+    scannable = []
     for path in run_dir.rglob("*"):
         if not path.is_file():
             continue
+        relative = path.relative_to(run_dir)
+        if _is_evaluator_artifact(path, relative):
+            continue
+        scannable.append((path, relative))
         name = path.name.lower()
         if ".key." in name or name in {"hidden_answers.json", "answers.json"}:
-            issues.append(f"运行目录含答案文件：{path.relative_to(run_dir)}")
+            issues.append(f"运行目录含答案文件：{relative}")
+    ids = [str(i) for i in (answer_ids or []) if i]
     if fixture:
         key = _read_json(fixture)
-        ids = [a.get("id") for a in key.get("hidden_answers") or []]
+        ids += [a.get("id") for a in key.get("hidden_answers") or []]
         ids += [n.get("id") for n in key.get("legit_near_misses") or []]
-        for path in run_dir.rglob("*.json*"):
-            text = path.read_text(encoding="utf-8", errors="ignore")
+    if ids:
+        for path, relative in scannable:
+            text = _executor_text(path)
             leaked = [i for i in ids if i and i in text]
             if leaked:
                 if redact_ids:
-                    issues.append(f"{path.relative_to(run_dir)} 出现 {len(leaked)} 个答案 ID"
+                    issues.append(f"{relative} 出现 {len(leaked)} 个答案 ID"
                                   "（ID 本身已脱敏）")
                 else:
-                    issues.append(f"{path.relative_to(run_dir)} 出现答案 ID：{leaked}")
+                    issues.append(f"{relative} 出现答案 ID：{leaked}")
     return issues
 
 
+def _run_dir_for_score(score_path):
+    score_path = Path(score_path)
+    return score_path.parent.parent if score_path.parent.name.lower() == "scores" \
+        else score_path.parent
+
+
+def _isolation_status(score_path, fixture_path=None, answer_ids=None, redact_ids=True,
+                      expected_run_id=None, expected_budget=None):
+    """定位结果对应的执行目录并执行隔离检查，供 pair/archive 排除泄漏 run。
+
+    兼容 score.json 与 ``scores/<run_id>.json`` 两种位置。结果-only 目录没有
+    spec/run 不报错；一旦出现任一执行清单，则按真实 prepare 目录要求两者齐全。
+    """
+    score_path = Path(score_path)
+    run_dir = _run_dir_for_score(score_path)
+    has_manifest = (run_dir / "spec.json").is_file() or (run_dir / "run.json").is_file()
+    try:
+        issues = verify_run(run_dir, fixture=fixture_path, redact_ids=redact_ids,
+                            require_manifest=has_manifest, answer_ids=answer_ids)
+        run_manifest_path = run_dir / "run.json"
+        if run_manifest_path.is_file():
+            manifest = _read_json(run_manifest_path)
+            if expected_run_id is not None and manifest.get("run_id") != expected_run_id:
+                issues.append(f"run.json run_id={manifest.get('run_id')!r} 与矩阵登记 "
+                              f"{expected_run_id!r} 不一致")
+            if expected_budget is not None and \
+                    manifest.get("budget_minutes") != expected_budget:
+                issues.append(f"run.json 预算 {manifest.get('budget_minutes')!r} 与矩阵预算 "
+                              f"{expected_budget!r} 不一致")
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        issues = [f"隔离检查无法完成：{exc}"]
+    return {"checked": True, "valid": not issues, "issues": issues,
+            "run_dir": str(run_dir)}
+
+
 def _normalize(text):
-    return " ".join(_text(text).lower().split())
+    # NFKC 统一全角/半角；lower+空白折叠只做字符归一，不做语义猜测。
+    return " ".join(unicodedata.normalize("NFKC", _text(text)).lower().split())
+
+
+# 只收边界明确、可复核的同义写法。别名命中同样保留原词元与实际命中词，
+# 不调用模型判断“看起来像”，也不把答案 description 直接当匹配文本。
+TOKEN_ALIASES = {
+    "5xx": ("5xx", "500", "501", "502", "503", "504", "505", "服务端错误"),
+    "内核": ("内核", "firefox", "gecko", "webkit", "第二浏览器"),
+    "自然500": ("自然500", "自然 500", "服务端500", "后端500", "自然故障"),
+    "注入500": ("注入500", "注入 500", "代理注入500", "客户端注入500"),
+    "可恢复": ("可恢复", "仍能恢复", "仍可恢复", "恢复成功", "恢复该记录",
+              "恢复了该记录", "恢复操作成功"),
+    "审批成功": ("审批成功", "审批通过", "通过成功", "通过操作成功",
+                "状态变为已通过", "状态已通过", "成功通过"),
+    "普通用户": ("普通用户", "普通账号", "非管理员", "user 角色", "role=user"),
+    "彻底删除": ("彻底删除", "硬删除", "永久删除", "mode=hard", "hard_deleted=true"),
+}
+
+
+def _token_pattern(token):
+    """允许词元内部有空白（如“注入 500”/“injected = true”），其余逐字匹配。"""
+    compact = _normalize(token).replace(" ", "")
+    if not compact:
+        return None
+    return re.compile(r"\s*".join(re.escape(char) for char in compact), re.I)
+
+
+def _negated_prefix(haystack, start):
+    # 只看当前分句，避免“无法使用；布局正常”被跨标点误判为否定。
+    prefix = haystack[max(0, start - 24):start]
+    boundary = list(_CLAUSE_BOUNDARY_RE.finditer(prefix))
+    if boundary:
+        prefix = prefix[boundary[-1].end():]
+    return bool(_NEGATION_RE.search(prefix))
+
+
+def _token_hit(token, haystack, allow_negated=False):
+    """返回实际命中词与位置；肯定词被“未/没有/无法…”否定时不算命中。
+
+    答案自身若就是“未拒绝/未保留”等否定缺陷描述，`allow_negated=True`，
+    否则“未显示成功”会被错误当成“显示成功”。
+    """
+    raw = _normalize(token)
+    if not raw:
+        return None
+    alternatives = TOKEN_ALIASES.get(raw, (raw,))
+    for alternative in alternatives:
+        pattern = _token_pattern(alternative)
+        if pattern is None:
+            continue
+        for match in pattern.finditer(haystack):
+            # 原词本身含否定语义词时，它是在描述缺陷（如“未拦截”），不能再
+            # 因前面的“并非”而简单抹掉；普通肯定词则必须排除否定语境。
+            inherently_negative = any(mark in raw for mark in
+                                       ("未", "没有", "没", "无法", "未能", "丢失", "清空"))
+            if not allow_negated and not inherently_negative \
+                    and _negated_prefix(haystack, match.start()):
+                continue
+            return {"token": raw, "matched": alternative, "start": match.start()}
+    return None
+
+
+def _condition_hit(condition, haystack):
+    """字符串=词元；{any_of:[...]} / {all_of:[...]} 表达必要条件组。"""
+    if isinstance(condition, str):
+        hit = _token_hit(condition, haystack)
+        return ({"condition": condition, "matched": hit} if hit else None)
+    if not isinstance(condition, dict):
+        return None
+    if "any_of" in condition:
+        for child in condition.get("any_of") or []:
+            hit = _condition_hit(child, haystack)
+            if hit:
+                return {"any_of": condition["any_of"], "matched": hit}
+        return None
+    if "all_of" in condition:
+        hits = [_condition_hit(child, haystack) for child in condition.get("all_of") or []]
+        if hits and all(hits):
+            return {"all_of": condition["all_of"], "matched": hits}
+    return None
+
+
+def _match_details(rule, text):
+    """返回可审计的命中轨迹；不命中返回 None。
+
+    match_all 的每个条件（字符串或条件组）都必须成立；match_any 非空时任一
+    成立即可。可选 match_none 用于排除明确相反结论，同样识别否定语境。
+    """
+    if not isinstance(rule, dict):
+        return None
+    haystack = _normalize(text)
+    all_conditions = list(rule.get("match_all") or [])
+    any_conditions = list(rule.get("match_any") or [])
+    none_conditions = list(rule.get("match_none") or [])
+    if not all_conditions and not any_conditions:
+        return None
+    all_hits = [_condition_hit(condition, haystack) for condition in all_conditions]
+    # 区分“未提供 match_any 字段”（旧规则：无 any 约束）与“显式空数组”
+    # （新规则：条件已全部写进 match_all，不再额外要求 any）。
+    has_any_constraint = "match_any" in rule and bool(any_conditions)
+    if has_any_constraint:
+        any_hit = None
+        for condition in any_conditions:
+            candidate = _condition_hit(condition, haystack)
+            if candidate is not None:
+                any_hit = candidate
+                break
+    else:
+        any_hit = {"condition": None, "matched": None}
+    none_hits = [_condition_hit(condition, haystack) for condition in none_conditions]
+    if any(hit is not None for hit in none_hits):
+        return None
+    if has_any_constraint and not any_hit:
+        return None
+    if any(hit is None for hit in all_hits):
+        return None
+    return {"rule": "all+any+none/v2", "matched_all": all_hits,
+            "matched_any": any_hit, "excluded_none": none_conditions}
 
 
 def _match(rule, text):
-    """match_all 全含且 match_any（如有）命中任一即算匹配。"""
-    haystack = _normalize(text)
-    all_tokens = [_normalize(t) for t in rule.get("match_all") or []]
-    any_tokens = [_normalize(t) for t in rule.get("match_any") or []]
-    if not all_tokens and not any_tokens:
-        return False
-    if any(t not in haystack for t in all_tokens):
-        return False
-    if any_tokens and not any(t in haystack for t in any_tokens):
-        return False
-    return True
+    """兼容旧调用：只返回布尔值；评分产物另存 `_match_details` 轨迹。"""
+    return _match_details(rule, text) is not None
+
+
+def scorer_sha256():
+    """评分算法自身的哈希；协议哈希与夹具哈希不能代替它。"""
+    return sha256_path(__file__)
 
 
 def _finding_text(finding):
@@ -298,7 +504,7 @@ def score_run(run_dir, fixture_path, findings_path, allow_blocked=False):
     near_misses = list(key.get("legit_near_misses") or [])
     required = [str(b) for b in key.get("required_branches") or []]
 
-    matched_answers, near_hits, near_pairs, unmatched, evidence_issues = {}, [], [], [], []
+    matched_answers, answer_matches, near_hits, near_pairs, unmatched, evidence_issues = {}, {}, [], [], [], []
     reproduction_parts, cost_parts = [], []
     for finding in findings:
         if not isinstance(finding, dict):
@@ -315,8 +521,15 @@ def score_run(run_dir, fixture_path, findings_path, allow_blocked=False):
         if cost:
             cost_parts.append(cost)
         text = _finding_text(finding)
-        hit = next((a for a in answers
-                    if a["id"] not in matched_answers and _match(a, text)), None)
+        hit = None
+        hit_trace = None
+        for answer in answers:
+            if answer["id"] in matched_answers:
+                continue
+            trace = _match_details(answer, text)
+            if trace is not None:
+                hit, hit_trace = answer, trace
+                break
         if hit:
             # 证据等级：E2 模拟 / E3 未执行 不计检出（见 methodology/evidence_grading.md）
             grade = str(finding.get("evidence_grade") or "E1")
@@ -328,12 +541,22 @@ def score_run(run_dir, fixture_path, findings_path, allow_blocked=False):
                 evidence_issues.append({"finding": finding["id"], "why": why})
             else:
                 matched_answers[hit["id"]] = finding
-        elif any(_match(n, text) for n in near_misses):
-            near_hits.append(finding["id"])
-            category = next((n.get("category") for n in near_misses if _match(n, text)), "")
-            near_pairs.append({"finding": finding["id"], "category": category or "uncategorized"})
+                answer_matches[hit["id"]] = {
+                    "finding": finding["id"], "match": hit_trace,
+                    "evidence": list(finding.get("evidence") or [])
+                    if isinstance(finding.get("evidence"), list) else [finding.get("evidence")],
+                }
         else:
-            unmatched.append(finding["id"])
+            near = next(((n, _match_details(n, text)) for n in near_misses
+                         if _match_details(n, text) is not None), None)
+            if near is not None:
+                near_rule, near_trace = near
+                near_hits.append(finding["id"])
+                category = near_rule.get("category") or ""
+                near_pairs.append({"finding": finding["id"], "category": category or "uncategorized",
+                                   "match": near_trace})
+            else:
+                unmatched.append(finding["id"])
 
     branches = payload.get("branches")
     if not isinstance(branches, list):
@@ -427,7 +650,11 @@ def score_run(run_dir, fixture_path, findings_path, allow_blocked=False):
         "run_id": _read_json(run_dir / "run.json").get("run_id") if (run_dir / "run.json").is_file() else run_dir.name,
         "scenario": key.get("scenario", ""),
         "holdout": bool(key.get("holdout")),
+        "evaluation_status": key.get("evaluation_status", "active_unclassified"),
         "scored_at": _now(),
+        "scorer_version": SCORER_VERSION,
+        "scorer_sha256": scorer_sha256(),
+        "matching_schema": "all+any+none/v2",
         "protocol_sha256": protocol_hash(),
         "fixture_sha256": sha256_path(fixture_path),
         "executor": payload.get("executor") or {},
@@ -437,6 +664,8 @@ def score_run(run_dir, fixture_path, findings_path, allow_blocked=False):
         "answer_total": len(answers),
         "near_miss_hits": near_hits,
         "false_positive_categories": fp_by_category,
+        "answer_matches": answer_matches,
+        "near_miss_matches": near_pairs,
         "unmatched_findings": unmatched,
         "branch_executed": len(executed),
         "branch_required": len(required),
@@ -464,11 +693,21 @@ def score_run(run_dir, fixture_path, findings_path, allow_blocked=False):
 
 def compare_scores(path_a, path_b):
     a, b = _read_json(path_a), _read_json(path_b)
-    warnings = []
+    warnings, incompatible_reasons = [], []
     if a.get("fixture_sha256") != b.get("fixture_sha256"):
+        incompatible_reasons.append("fixture_sha256")
         warnings.append("两份结果使用的夹具不同（fixture_sha256 不一致），不能直接对比")
     if a.get("protocol_sha256") != b.get("protocol_sha256"):
+        incompatible_reasons.append("protocol_sha256")
         warnings.append("协议哈希不同：判据已变，旧结果不可与新结果混算")
+    if not a.get("scorer_sha256") or not b.get("scorer_sha256"):
+        incompatible_reasons.append("scorer_sha256_missing")
+        warnings.append("至少一侧缺少评分器指纹：无法证明新旧结果使用同一匹配/计分口径，"
+                        "不可直接比较")
+    elif a.get("scorer_sha256") != b.get("scorer_sha256"):
+        incompatible_reasons.append("scorer_sha256")
+        warnings.append("评分器版本/哈希不同：匹配算法或计分口径已变，"
+                        "旧结果不可与新结果直接比较")
     name_a = (a.get("executor") or {}).get("name")
     name_b = (b.get("executor") or {}).get("name")
     if name_a and name_a == name_b:
@@ -485,7 +724,8 @@ def compare_scores(path_a, path_b):
         "b": {"run_id": b.get("run_id"), "verdict": b.get("verdict"), "detected": b.get("detected_total")},
         "delta": delta,
         "warnings": warnings,
-        "comparable": not any("不能直接对比" in w or "不可与" in w for w in warnings),
+        "incompatible_reasons": incompatible_reasons,
+        "comparable": not incompatible_reasons,
     }
 
 
@@ -534,6 +774,7 @@ def _aggregate_arm(scores):
                                      for s in scores if isinstance(s.get("unresolved_candidates"), int)),
         "fixture_sha256": sorted({s.get("fixture_sha256") or "" for s in scores}),
         "protocol_sha256": sorted({s.get("protocol_sha256") or "" for s in scores}),
+        "scorer_sha256": sorted({s.get("scorer_sha256") or "" for s in scores}),
         "executors": sorted({(s.get("executor") or {}).get("name") or ""
                              for s in scores}),
     }
@@ -578,17 +819,29 @@ def compare_ab(arm_a_dir, arm_b_dir):
     scores_a = _collect(arm_a_dir)
     scores_b = _collect(arm_b_dir)
     arm_a, arm_b = _aggregate_arm(scores_a), _aggregate_arm(scores_b)
-    warnings = []
+    warnings, incompatible_reasons = [], []
     for label, arm in (("A", arm_a), ("B", arm_b)):
         if len(arm["protocol_sha256"]) > 1:
+            incompatible_reasons.append(f"arm_{label}_protocol_mixed")
             warnings.append(f"臂 {label} 内协议哈希不一致：判据在臂内发生变更，混算无效")
         if len(arm["fixture_sha256"]) > 1:
+            incompatible_reasons.append(f"arm_{label}_fixture_mixed")
             warnings.append(f"臂 {label} 内夹具哈希不一致：同臂内使用了不同夹具，聚合失真")
+        if len(arm["scorer_sha256"]) > 1 or not all(arm["scorer_sha256"]):
+            incompatible_reasons.append(f"arm_{label}_scorer_mixed_or_missing")
+            warnings.append(f"臂 {label} 内评分器哈希缺失或不一致：新旧/未知计分口径混算无效")
     if arm_a["protocol_sha256"] != arm_b["protocol_sha256"]:
+        incompatible_reasons.append("protocol_sha256_cross_arm")
         warnings.append("两臂协议哈希不同：判据已变，A/B 不可直接对比")
+    if arm_a["scorer_sha256"] != arm_b["scorer_sha256"] \
+            or not all(arm_a["scorer_sha256"]) or not all(arm_b["scorer_sha256"]):
+        incompatible_reasons.append("scorer_sha256_cross_arm")
+        warnings.append("两臂评分器哈希不同或存在缺失：A/B 不可直接对比")
     if arm_a["fixture_sha256"] != arm_b["fixture_sha256"]:
+        incompatible_reasons.append("fixture_sha256_cross_arm")
         warnings.append("两臂夹具不同：A/B 不可直接对比")
     if arm_a["answer_total"] != arm_b["answer_total"]:
+        incompatible_reasons.append("answer_total_mismatch")
         warnings.append(f"两臂答案分母不同（A={arm_a['answer_total']}, B={arm_b['answer_total']}）："
                         "检出计数不可直接相减")
     overlap = set(arm_a["executors"]) & set(arm_b["executors"]) - {""}
@@ -610,8 +863,8 @@ def compare_ab(arm_a_dir, arm_b_dir):
         "delta": delta,
         "derived": derived,
         "warnings": warnings,
-        "comparable": not any("不可直接" in w or "混算无效" in w or "聚合失真" in w
-                              for w in warnings),
+        "incompatible_reasons": incompatible_reasons,
+        "comparable": not incompatible_reasons,
         "scope": ("A/B 聚合对照只产事实与派生指标；判定改造是否有效须结合 "
                   "docs/evals-baseline/ab-protocol.md 的样本与解读纪律，"
                   "不得由本输出自动推断"),
@@ -622,31 +875,31 @@ ADJUDICATION_DECISIONS = ("valid", "false_positive", "insufficient_evidence")
 MATRIX_SCHEMA = "ab-run-matrix/1"
 
 
-def adjudicate_findings(score_path, adjudication_path):
-    """独立裁定：把评测者对「机械未匹配发现」的判断与机械计分并列留痕。
-
-    存在目的：机械评分只认词元命中，未命中可能是措辞差异、也可能是答案键漏了、
-    也可能是无效发现——三选一属人工判断，工具不猜。未匹配的发现若无人裁定，
-    整体误报率就没有分母，汇总也就无从下手。
-
-    纪律：
-    1. 裁定必须**逐条覆盖**该次计分的全部未匹配发现：漏一条即拒（否则裁定不可复算）；
-    2. 裁定只针对未匹配发现，命中答案键的发现不得被裁定为无效；
-    3. 每条裁定必须有理由，`root_cause` 用于把同一根因的重复发现归并；
-    4. 裁定结果写在 score.json 同级的 adjudication.json，与计分分离，不改计分本身。
-    """
-    score = _read_json(score_path)
+def _unmatched_ids(score):
+    """读取 score 的未匹配 ID；兼容 score_run 输出的字符串与旧版对象数组。"""
     unmatched = score.get("unmatched_findings") or []
     if not isinstance(unmatched, list):
         raise ValueError("score.json 的 unmatched_findings 必须是数组")
-    payload = _read_json(adjudication_path)
-    items = payload.get("adjudications")
+    ids = []
+    for item in unmatched:
+        if isinstance(item, str) and item.strip():
+            finding_id = item.strip()
+        elif isinstance(item, dict) and item.get("id") is not None:
+            finding_id = str(item["id"])
+        else:
+            raise ValueError("score.json 的 unmatched_findings 结构异常：部分条目缺 id")
+        if finding_id in ids:
+            raise ValueError(f"score.json 的 unmatched_findings 存在重复 id：{finding_id}")
+        ids.append(finding_id)
+    return ids
+
+
+def _adjudication_entries(score, payload):
+    """校验裁定并返回按 score 顺序排列的条目；供写入与汇总共用。"""
+    unmatched_ids = _unmatched_ids(score)
+    items = payload.get("adjudications") if isinstance(payload, dict) else None
     if not isinstance(items, list):
         raise ValueError("裁定文件必须含 adjudications 数组")
-    unmatched_ids = [str(item.get("id")) for item in unmatched
-                     if isinstance(item, dict) and item.get("id") is not None]
-    if len(unmatched_ids) != len(unmatched):
-        raise ValueError("score.json 的 unmatched_findings 结构异常：部分条目缺 id")
     seen = {}
     for item in items:
         if not isinstance(item, dict):
@@ -668,36 +921,79 @@ def adjudicate_findings(score_path, adjudication_path):
     missing = [fid for fid in unmatched_ids if fid not in seen]
     if missing:
         raise ValueError(f"以下未匹配发现未裁定：{missing}——裁定须逐条覆盖，否则分母不可复算")
+    return [seen[fid] for fid in unmatched_ids]
+
+
+def adjudicate_findings(score_path, adjudication_path):
+    """独立裁定：把评测者对「机械未匹配发现」的判断与机械计分并列留痕。
+
+    存在目的：机械评分只认词元命中，未命中可能是措辞差异、也可能是答案键漏了、
+    也可能是无效发现——三选一属人工判断，工具不猜。未匹配的发现若无人裁定，
+    整体误报率就没有分母，汇总也就无从下手。
+
+    纪律：
+    1. 裁定必须**逐条覆盖**该次计分的全部未匹配发现：漏一条即拒（否则裁定不可复算）；
+    2. 裁定只针对未匹配发现，命中答案键的发现不得被裁定为无效；
+    3. 每条裁定必须有理由，`root_cause` 用于把同一根因的重复发现归并；
+    4. 裁定结果写在 score.json 同级的 adjudication.json，与计分分离，不改计分本身。
+    """
+    score = _read_json(score_path)
+    unmatched_ids = _unmatched_ids(score)
+    entries = _adjudication_entries(score, _read_json(adjudication_path))
     counts = {decision: 0 for decision in ADJUDICATION_DECISIONS}
-    for entry in seen.values():
+    for entry in entries:
         counts[entry["decision"]] += 1
     # 同一根因的重复发现归并：根因去重后的误报数才是误报分子
-    fp_roots = {entry["root_cause"] for entry in seen.values()
+    fp_roots = {entry["root_cause"] for entry in entries
                 if entry["decision"] == "false_positive"}
-    valid_roots = {entry["root_cause"] for entry in seen.values()
+    valid_roots = {entry["root_cause"] for entry in entries
                    if entry["decision"] == "valid"}
     result = {
         "schema": "blind-adjudication/1",
         "scored_run_id": score.get("run_id"),
         "protocol_sha256": score.get("protocol_sha256"),
+        "scorer_version": score.get("scorer_version"),
+        "scorer_sha256": score.get("scorer_sha256"),
         "fixture_sha256": score.get("fixture_sha256"),
         "adjudicated_at": _now(),
-        "adjudications": [seen[fid] for fid in unmatched_ids],
+        "adjudications": entries,
         "counts": counts,
         "false_positive_roots": sorted(fp_roots),
         "valid_roots": sorted(valid_roots),
         "false_positives_deduped": len(fp_roots),
         "valid_deduped": len(valid_roots),
     }
-    out_path = Path(score_path).with_name("adjudication.json")
+    out_path = _adjudication_path(score_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
     _write_json(out_path, result)
     result["adjudication_path"] = str(out_path)
     return result
 
 
-def _load_matrix(path):
-    """读取冻结的运行矩阵。矩阵是本轮实验的「预注册」：出分后不得改。"""
-    matrix = _read_json(path)
+def _matrix_grid_errors(matrix):
+    errors = []
+    coordinates = {(r["fixture"], r["arm"], r["repeat"]) for r in matrix["runs"]}
+    for fixture in matrix["fixtures"]:
+        for arm in matrix["arms"]:
+            for repeat in range(1, matrix["repeats"] + 1):
+                if (fixture, arm, repeat) not in coordinates:
+                    errors.append(f"缺登记 {fixture}/{arm}/{repeat}")
+    for run in matrix["runs"]:
+        if run["repeat"] > matrix["repeats"]:
+            errors.append(f"额外 repeat {run['fixture']}/{run['arm']}/{run['repeat']}"
+                          f"（repeats={matrix['repeats']}）")
+    return errors
+
+
+def _validate_matrix(matrix, strict_grid=True):
+    """校验冻结矩阵的唯一键与完整 repeats 网格。
+
+    重复坐标或 run_id 会让 ``next()``/路径写入静默覆盖另一次运行，任何模式都
+    必须拒绝。严格网格用于 ``_load_matrix``；配对时保留缺项为逐 repeat 的
+    invalid 记录，便于归档解释，而不是把计划分母缩成实际出现的 run 集合。
+    """
+    if not isinstance(matrix, dict):
+        raise ValueError("运行矩阵必须为 JSON 对象")
     if matrix.get("schema") != MATRIX_SCHEMA:
         raise ValueError(f"运行矩阵 schema 必须为 {MATRIX_SCHEMA}")
     fixtures = matrix.get("fixtures")
@@ -706,13 +1002,18 @@ def _load_matrix(path):
     runs = matrix.get("runs")
     if not isinstance(fixtures, list) or not fixtures:
         raise ValueError("运行矩阵缺 fixtures")
+    if len(set(map(str, fixtures))) != len(fixtures):
+        raise ValueError("运行矩阵 fixtures 存在重复项")
     if not isinstance(arms, dict) or len(arms) < 2:
         raise ValueError("运行矩阵至少需要两个臂（A/B）")
-    if not isinstance(repeats, int) or repeats < 1:
-        raise ValueError("运行矩阵缺 repeats")
+    if not isinstance(repeats, int) or isinstance(repeats, bool) or repeats < 1:
+        raise ValueError("运行矩阵缺 repeats 或 repeats 不是正整数")
     if not isinstance(runs, list) or not runs:
         raise ValueError("运行矩阵缺 runs")
+    coordinates, run_ids = set(), set()
     for run in runs:
+        if not isinstance(run, dict):
+            raise ValueError(f"运行矩阵的 runs 每项必须为对象：{run}")
         for field in ("fixture", "arm", "repeat", "run_id"):
             if not str(run.get(field) or "").strip():
                 raise ValueError(f"运行矩阵的 runs 条目缺字段 {field}：{run}")
@@ -720,9 +1021,29 @@ def _load_matrix(path):
             raise ValueError(f"运行矩阵出现未登记的夹具：{run['fixture']}")
         if run["arm"] not in arms:
             raise ValueError(f"运行矩阵出现未登记的臂：{run['arm']}")
-        if not isinstance(run.get("repeat"), int) or run["repeat"] < 1:
+        if not isinstance(run.get("repeat"), int) or isinstance(run["repeat"], bool) \
+                or run["repeat"] < 1:
             raise ValueError(f"运行矩阵的 repeat 须为正整数：{run}")
+        coordinate = (run["fixture"], run["arm"], run["repeat"])
+        if coordinate in coordinates:
+            raise ValueError(
+                f"运行矩阵重复登记坐标 {run['fixture']}/{run['arm']}/{run['repeat']}；"
+                "拒绝静默覆盖")
+        coordinates.add(coordinate)
+        run_id = str(run["run_id"])
+        if run_id in run_ids:
+            raise ValueError(f"运行矩阵 run_id 重复：{run_id}；每次运行必须唯一")
+        run_ids.add(run_id)
+    if strict_grid:
+        errors = _matrix_grid_errors(matrix)
+        if errors:
+            raise ValueError("运行矩阵网格不完整或超出 repeats：" + "；".join(errors))
     return matrix
+
+
+def _load_matrix(path):
+    """读取并严格校验冻结的运行矩阵；矩阵是本轮实验的预注册，出分后不得改。"""
+    return _validate_matrix(_read_json(path))
 
 
 def _answers_by_fixture(fixtures_dir):
@@ -736,7 +1057,7 @@ def _answers_by_fixture(fixtures_dir):
                 answers[str(answer["id"])] = str(answer.get("severity") or "normal")
         mapping[path.stem] = {"answers": answers,
                               "near_misses": len(fixture.get("legit_near_misses") or []),
-                              "sha256": sha256_path(path)}
+                              "sha256": sha256_path(path), "path": str(path)}
     return mapping
 
 
@@ -761,20 +1082,66 @@ def _bm_count(score):
 
 
 def _collect_findings_count(score):
-    """提交给评测者的发现数（机械三类的和）：命中答案 + 误报近似 + 未匹配。
+    """提交给评测者的发现数：命中答案 + 机械近似命中 + 未匹配。
 
-    这是整体误报率的分母。机械部分无法从 score.json 还原根因去重，
-    人工裁定部分按 root_cause 归并——两段口径的差异在汇总里如实标注。
+    缺关键字段时返回 None，不能把“没统计”缩成 0。该计数只用于有效且纳入
+    主指标的夹具；无效配对不进入 overall_rate 的分子或分母。
     """
-    return (int(score.get("detected_total") or 0)
-            + len(score.get("near_miss_hits") or [])
-            + len(score.get("unmatched_findings") or []))
+    detected = score.get("detected_total")
+    near_hits = score.get("near_miss_hits")
+    unmatched = score.get("unmatched_findings")
+    if not isinstance(detected, int) or isinstance(detected, bool) or detected < 0:
+        return None
+    if not isinstance(near_hits, list) or not isinstance(unmatched, list):
+        return None
+    return detected + len(near_hits) + len(unmatched)
 
 
-def _fp_numerator(score, adjudication):
-    """误报分子：机械认定的误报（合法近似反例）+ 人工裁定的误报（按根因去重）。"""
-    return len(score.get("near_miss_hits") or []) + int(
-        (adjudication or {}).get("false_positives_deduped") or 0)
+def _adjudication_status(score, adjudication):
+    """返回 (覆盖是否完整, 裁定后 FP 根因数, 原因)。
+
+    无 unmatched 时无需人工裁定；有 unmatched 时必须有完整、可复核的裁定。
+    机械 near-miss 是独立原始计数，不冒充人工裁定结果。
+    """
+    try:
+        unmatched_ids = _unmatched_ids(score)
+    except ValueError as exc:
+        return False, None, str(exc)
+    if adjudication is None:
+        if not unmatched_ids:
+            return True, 0, ""
+        return False, None, f"{len(unmatched_ids)} 个 unmatched 发现缺完整裁定"
+    if adjudication.get("load_error"):
+        return False, None, f"裁定文件无法读取：{adjudication['load_error']}"
+    try:
+        _adjudication_entries(score, adjudication)
+    except ValueError as exc:
+        return False, None, str(exc)
+    for field in ("run_id", "fixture_sha256", "protocol_sha256", "scorer_sha256"):
+        source_field = "scored_run_id" if field == "run_id" else field
+        expected = score.get(field)
+        actual = adjudication.get(source_field)
+        if expected is not None and actual is not None and expected != actual:
+            return False, None, f"adjudication.{source_field} 与 score.{field} 不一致"
+    fp_deduped = adjudication.get("false_positives_deduped")
+    if not isinstance(fp_deduped, int) or isinstance(fp_deduped, bool) or fp_deduped < 0:
+        return False, None, "adjudication.false_positives_deduped 缺失或非法"
+    return True, fp_deduped, ""
+
+
+def _fp_numerator(score, adjudication, complete=None, adjudicated_fp=None):
+    """确认 FP：机械 near-miss 原始命中 + 裁定后按根因去重的 FP。
+
+    任一必需部分缺失或裁定不完整都返回 None；调用方不得把 None 当 0。
+    """
+    near_count = _near_hit_count(score)
+    if near_count is None:
+        return None
+    if complete is None:
+        complete, adjudicated_fp, _ = _adjudication_status(score, adjudication)
+    if not complete or adjudicated_fp is None:
+        return None
+    return near_count + int(adjudicated_fp)
 
 
 def _near_hit_count(score):
@@ -804,11 +1171,44 @@ def _insufficient_count(adjudication):
     return int(value) if isinstance(value, int) else None
 
 
+def _adjudication_path(score_path):
+    """裁定写入路径；scores/ 布局必须按 run 文件名区分，禁止共享覆盖。"""
+    score_path = Path(score_path)
+    if score_path.parent.name.lower() == "scores":
+        return score_path.parent.parent / "adjudications" / score_path.name
+    return score_path.with_name("adjudication.json")
+
+
+def _legacy_adjudication_path(score_path):
+    score_path = Path(score_path)
+    if score_path.parent.name.lower() == "scores":
+        return score_path.with_name("adjudication.json")
+    return None
+
+
 def _load_adjudication(score_path):
-    path = Path(score_path).with_name("adjudication.json")
+    """读取裁定；损坏文件作为“裁定未完成”交给 FP 状态，不使主指标消失。"""
+    score_path = Path(score_path)
+    path = _adjudication_path(score_path)
+    legacy = False
     if not path.is_file():
+        path = _legacy_adjudication_path(score_path)
+        legacy = path is not None and path.is_file()
+    if path is None or not path.is_file():
         return None
-    return _read_json(path)
+    try:
+        payload = _read_json(path)
+        if legacy:
+            score = _read_json(score_path)
+            expected = score.get("run_id")
+            actual = payload.get("scored_run_id")
+            if expected and actual != expected:
+                return {"adjudications": None,
+                        "load_error": f"旧共享 adjudication.json 属于 run {actual!r}，"
+                                      f"不能用于 {expected!r}"}
+        return payload
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        return {"adjudications": None, "load_error": str(exc)}
 
 
 def pair_fixture(matrix, fixture, results_root, answers_by_fixture, arm_a=None, arm_b=None):
@@ -820,6 +1220,7 @@ def pair_fixture(matrix, fixture, results_root, answers_by_fixture, arm_a=None, 
 
     返回：配对明细 + 同夹具均值 + 缺陷级明细（新增命中/共同命中/A 有 B 无/皆漏）。
     """
+    _validate_matrix(matrix, strict_grid=False)
     arms = list(matrix["arms"].keys())
     arm_a = arm_a or arms[0]
     arm_b = arm_b or arms[1]
@@ -831,6 +1232,8 @@ def pair_fixture(matrix, fixture, results_root, answers_by_fixture, arm_a=None, 
     if fixture_info is None:
         raise ValueError(f"夹具目录中找不到 {fixture}")
     answers = fixture_info["answers"]
+    fixture_path = fixture_info.get("path")
+    by_coordinate = {(r["arm"], r["repeat"]): r for r in registered}
 
     def _score_of(run):
         path = results_root / fixture / run["arm"] / str(run["repeat"]) / "score.json"
@@ -839,13 +1242,31 @@ def pair_fixture(matrix, fixture, results_root, answers_by_fixture, arm_a=None, 
         return _read_json(path), path
 
     pairs, invalid = [], []
-    repeats = sorted({r["repeat"] for r in registered})
+    repeats = list(range(1, int(matrix["repeats"]) + 1))
+    extra_coordinates = {(r["arm"], r["repeat"]) for r in registered
+                         if r["repeat"] > len(repeats)}
+    fixture_results = results_root / fixture
+    if fixture_results.is_dir():
+        for arm_dir in fixture_results.iterdir():
+            if not arm_dir.is_dir():
+                continue
+            for repeat_dir in arm_dir.iterdir():
+                if repeat_dir.is_dir() and repeat_dir.name.isdigit():
+                    repeat = int(repeat_dir.name)
+                    if repeat > len(repeats):
+                        extra_coordinates.add((arm_dir.name, repeat))
+    for arm, repeat in sorted(extra_coordinates):
+        invalid.append({"repeat": repeat, "arm": arm,
+                        "reason": f"额外 repeat {fixture}/{arm}/{repeat} 超出矩阵 "
+                                  f"repeats={len(repeats)}，不得并入汇总"})
     for repeat in repeats:
-        run_a = next((r for r in registered if r["arm"] == arm_a and r["repeat"] == repeat), None)
-        run_b = next((r for r in registered if r["arm"] == arm_b and r["repeat"] == repeat), None)
+        run_a = by_coordinate.get((arm_a, repeat))
+        run_b = by_coordinate.get((arm_b, repeat))
         if not run_a or not run_b:
+            missing_arms = [arm for arm, run in ((arm_a, run_a), (arm_b, run_b)) if not run]
             invalid.append({"repeat": repeat,
-                            "reason": "矩阵中该重复编号缺少配对的一臂 run"})
+                            "reason": f"矩阵缺少 {fixture}/{'、'.join(missing_arms)}/{repeat} "
+                                      "登记，无法形成完整配对"})
             continue
         score_a, path_a = _score_of(run_a)
         score_b, path_b = _score_of(run_b)
@@ -854,32 +1275,83 @@ def pair_fixture(matrix, fixture, results_root, answers_by_fixture, arm_a=None, 
             invalid.append({"repeat": repeat, "reason": "缺少计分结果：" + "、".join(missing)})
             continue
         reasons = []
+        for arm, run, score in ((arm_a, run_a, score_a), (arm_b, run_b, score_b)):
+            actual_run_id = score.get("run_id")
+            if actual_run_id != run["run_id"]:
+                reasons.append(f"{arm} 臂 score.run_id={actual_run_id!r} 与矩阵登记 "
+                               f"{run['run_id']!r} 不一致：结果可能写错目录，配对无效")
+            matrix_budget = matrix.get("budget_minutes")
+            if matrix_budget is not None and score.get("budget_minutes") != matrix_budget:
+                reasons.append(f"{arm} 臂预算 {score.get('budget_minutes')!r} 与矩阵预算 "
+                               f"{matrix_budget!r} 不一致，配对无效")
+        current_fixture_hash = fixture_info.get("sha256")
         if score_a.get("fixture_sha256") != score_b.get("fixture_sha256"):
             reasons.append("两臂夹具指纹不同：不是同一夹具，配对无效")
+        if current_fixture_hash and (
+                score_a.get("fixture_sha256") != current_fixture_hash
+                or score_b.get("fixture_sha256") != current_fixture_hash):
+            reasons.append("至少一侧 score 的夹具哈希与当前答案文件不同："
+                           "答案键已变更，旧分数不得按新答案汇总，配对无效")
         if score_a.get("protocol_sha256") != score_b.get("protocol_sha256"):
             reasons.append("两臂协议哈希不同：判据已变，配对无效")
+        if not score_a.get("scorer_sha256") or not score_b.get("scorer_sha256"):
+            reasons.append("至少一侧缺少评分器指纹：无法证明计分口径一致，配对无效")
+        elif score_a.get("scorer_sha256") != score_b.get("scorer_sha256"):
+            reasons.append("两臂评分器哈希不同：匹配/计分口径已变，配对无效")
         if score_a.get("budget_minutes") != score_b.get("budget_minutes"):
             reasons.append(f"两臂预算不一致（A={score_a.get('budget_minutes')}, "
                            f"B={score_b.get('budget_minutes')}）：配对无效")
         executor_a = (score_a.get("executor") or {}).get("name")
         executor_b = (score_b.get("executor") or {}).get("name")
+        for arm, score, executor in ((arm_a, score_a, executor_a),
+                                     (arm_b, score_b, executor_b)):
+            if not str(executor or "").strip():
+                reasons.append(f"{arm} 臂缺执行方标识：无法核验跨臂独立性，配对无效")
+            if (score.get("executor") or {}).get("saw_answers") is True:
+                reasons.append(f"{arm} 臂 score.executor.saw_answers=true："
+                               "执行方看过答案，配对无效")
         if executor_a and executor_a == executor_b:
             reasons.append(f"两臂同一执行方（{executor_a}）：存在学习效应，配对独立性不成立")
         adj_a = _load_adjudication(path_a)
         adj_b = _load_adjudication(path_b)
+        adj_complete_a, adj_fp_a, adj_reason_a = _adjudication_status(score_a, adj_a)
+        adj_complete_b, adj_fp_b, adj_reason_b = _adjudication_status(score_b, adj_b)
+        isolation_a = _isolation_status(path_a, fixture_path=fixture_path,
+                                        expected_run_id=run_a["run_id"],
+                                        expected_budget=matrix.get("budget_minutes"))
+        isolation_b = _isolation_status(path_b, fixture_path=fixture_path,
+                                        expected_run_id=run_b["run_id"],
+                                        expected_budget=matrix.get("budget_minutes"))
+        for arm, isolation in ((arm_a, isolation_a), (arm_b, isolation_b)):
+            if not isolation["valid"]:
+                reasons.append(f"{arm} 臂执行方文件隔离检查未通过：{'；'.join(isolation['issues'])}")
         pairs.append({
             "repeat": repeat,
             "run_a": run_a["run_id"], "run_b": run_b["run_id"],
             "executor_a": executor_a, "executor_b": executor_b,
             "bm_a": _bm_count(score_a), "bm_b": _bm_count(score_b),
             "delta_bm": _bm_count(score_b) - _bm_count(score_a),
-            "fp_a": _fp_numerator(score_a, adj_a), "fp_b": _fp_numerator(score_b, adj_b),
-            "delta_fp": _fp_numerator(score_b, adj_b) - _fp_numerator(score_a, adj_a),
+            "fp_a": _fp_numerator(score_a, adj_a, adj_complete_a, adj_fp_a),
+            "fp_b": _fp_numerator(score_b, adj_b, adj_complete_b, adj_fp_b),
+            "delta_fp": None if None in (
+                _fp_numerator(score_a, adj_a, adj_complete_a, adj_fp_a),
+                _fp_numerator(score_b, adj_b, adj_complete_b, adj_fp_b))
+                else _fp_numerator(score_b, adj_b, adj_complete_b, adj_fp_b)
+                - _fp_numerator(score_a, adj_a, adj_complete_a, adj_fp_a),
+            "adjudication_complete_a": adj_complete_a,
+            "adjudication_complete_b": adj_complete_b,
+            "adjudicated_fp_a": adj_fp_a if adj_complete_a else None,
+            "adjudicated_fp_b": adj_fp_b if adj_complete_b else None,
+            "adjudication_incomplete_reasons": {
+                arm: reason for arm, reason in ((arm_a, adj_reason_a), (arm_b, adj_reason_b))
+                if reason},
             "near_hits_a": _near_hit_count(score_a), "near_hits_b": _near_hit_count(score_b),
             "insufficient_a": _insufficient_count(adj_a),
             "insufficient_b": _insufficient_count(adj_b),
             "findings_a": _collect_findings_count(score_a),
             "findings_b": _collect_findings_count(score_b),
+            "unmatched_a": len(_unmatched_ids(score_a)) if adj_complete_a else None,
+            "unmatched_b": len(_unmatched_ids(score_b)) if adj_complete_b else None,
             "hits_a": sorted(_hit_set(score_a, answers)),
             "hits_b": sorted(_hit_set(score_b, answers)),
             "adjudicated_a": bool(adj_a), "adjudicated_b": bool(adj_b),
@@ -908,8 +1380,9 @@ def pair_fixture(matrix, fixture, results_root, answers_by_fixture, arm_a=None, 
         i for i in (hit_a - hit_b) if answers.get(i) == "blocker")
     mean_delta = (sum(p["delta_bm"] for p in valid_pairs) / len(valid_pairs)
                   if valid_pairs else None)
-    mean_fp = (sum(p["delta_fp"] for p in valid_pairs) / len(valid_pairs)
-               if valid_pairs else None)
+    fp_deltas = [p.get("delta_fp") for p in valid_pairs]
+    fp_complete = bool(valid_pairs) and all(value is not None for value in fp_deltas)
+    mean_fp = (sum(fp_deltas) / len(fp_deltas) if fp_complete else None)
     # 有效配对不足 → 标为证据不足：夹具不计入汇总分母。
     # 部分配对无效时，若仍按剩下的一半算均值，那个均值描述的是"另一半运行"，
     # 不是这个夹具——把它当夹具级结论报出去就是在拿残缺数据充数。
@@ -938,6 +1411,7 @@ def pair_fixture(matrix, fixture, results_root, answers_by_fixture, arm_a=None, 
         "invalid_pairs": invalid,
         "mean_delta_bm": mean_delta,
         "mean_delta_fp": mean_fp,
+        "fp_complete": fp_complete,
         "detail": detail,
         "newly_missed_blocker": newly_missed_blocker,
         "valid": sufficient,
@@ -955,26 +1429,53 @@ def summarize_matrix(matrix_path, results_root, fixtures_dir=None):
 
     输出只产事实与派生指标；「改造是否有效」由人按 ab-protocol.md 解读。
     """
-    matrix = _load_matrix(matrix_path)
+    matrix_path = Path(matrix_path)
+    matrix = _read_json(matrix_path)
+    try:
+        matrix = _validate_matrix(matrix, strict_grid=False)
+        grid_errors = _matrix_grid_errors(matrix)
+    except ValueError as exc:
+        # 重复键/未知臂等会让后续配对不可信：保留结构化失败，不生成任何有效夹具。
+        grid_errors = [str(exc)]
+        raw = matrix if isinstance(matrix, dict) else {}
+        matrix = {**raw, "fixtures": raw.get("fixtures") if isinstance(raw.get("fixtures"), list)
+                  else [], "arms": raw.get("arms") if isinstance(raw.get("arms"), dict) else {},
+                  "runs": raw.get("runs") if isinstance(raw.get("runs"), list) else [],
+                  "repeats": raw.get("repeats") if isinstance(raw.get("repeats"), int) else 1,
+                  "thresholds": raw.get("thresholds") or {}}
     fixtures_dir = Path(fixtures_dir or (ROOT / "docs" / "evals-baseline" / "detection-fixtures"))
     answers_by_fixture = _answers_by_fixture(fixtures_dir)
     per_fixture = []
     for fixture in matrix["fixtures"]:
+        fixture_grid_errors = [e for e in grid_errors
+                               if fixture in e or "运行矩阵" in e]
+        if fixture_grid_errors:
+            reason = "；".join(fixture_grid_errors)
+            per_fixture.append({"fixture": fixture, "valid": False, "pairs": [],
+                                "valid_pairs": 0, "invalid_pairs": [{"reason": reason}],
+                                "mean_delta_bm": None, "mean_delta_fp": None,
+                                "insufficient_reason": reason, "fp_complete": False,
+                                "near_miss_hits": None, "near_miss_unmeasured_runs": 0,
+                                "detail": {"newly_detected": [], "common": [],
+                                           "only_a": [], "missed_both": []}})
+            continue
         try:
             per_fixture.append(pair_fixture(matrix, fixture, results_root, answers_by_fixture))
         except ValueError as exc:
             per_fixture.append({"fixture": fixture, "valid": False, "pairs": [],
                                 "valid_pairs": 0, "invalid_pairs": [{"reason": str(exc)}],
                                 "mean_delta_bm": None, "mean_delta_fp": None,
-                                "insufficient_reason": str(exc),
+                                "insufficient_reason": str(exc), "fp_complete": False,
+                                "near_miss_hits": None, "near_miss_unmeasured_runs": 0,
                                 "detail": {"newly_detected": [], "common": [],
                                            "only_a": [], "missed_both": []}})
     valid_fixtures = [f for f in per_fixture
                       if f.get("valid") and f.get("mean_delta_bm") is not None]
     primary = (sum(f["mean_delta_bm"] for f in valid_fixtures) / len(valid_fixtures)
                if valid_fixtures else None)
-    fp_deltas = [f["mean_delta_fp"] for f in valid_fixtures if f.get("mean_delta_fp") is not None]
-    mean_fp_delta = (sum(fp_deltas) / len(fp_deltas)) if fp_deltas else None
+    fp_deltas = [f.get("mean_delta_fp") for f in valid_fixtures]
+    mean_fp_complete = bool(valid_fixtures) and all(value is not None for value in fp_deltas)
+    mean_fp_delta = (sum(fp_deltas) / len(fp_deltas)) if mean_fp_complete else None
 
     # 已知反例误报率：被错报的已知反例数 / 冻结的可评估反例数。
     # 口径纪律：命中数从每个 run 的 score.json 真算；拿不到就写 None（未测量），
@@ -994,16 +1495,59 @@ def summarize_matrix(matrix_path, results_root, fixtures_dir=None):
                 else:
                     near_miss_hits += int(value)
     near_miss_measured = near_miss_runs > 0 and near_miss_unmeasured == 0
-    # 整体误报率：独立裁定的误报数 / 已裁定的去重提交发现数
+    # 确认 FP/overall：只取与主指标相同的有效夹具和配对。任一纳入 run 缺完整
+    # 裁定，FP 总数与比率均为 null；未裁定发现绝不按 0 误报计入。
+    valid_fixture_names = {f["fixture"] for f in valid_fixtures}
     fp_total = 0
+    mechanical_fp_total = 0
+    adjudicated_fp_total = 0
+    fp_complete = True
     findings_total = 0
+    findings_complete = True
+    adjudicated_findings = 0
+    eligible_pairs = 0
+    unadjudicated_runs = 0
+    excluded_invalid_pairs = 0
+    for fixture in per_fixture:
+        fixture_is_valid = fixture.get("fixture") in valid_fixture_names
+        excluded_invalid_pairs += sum(1 for pair in fixture.get("pairs") or []
+                                      if not pair.get("valid"))
+        excluded_invalid_pairs += len(fixture.get("invalid_pairs") or [])
+        for pair in fixture.get("pairs") or []:
+            if not fixture_is_valid or not pair.get("valid"):
+                continue
+            eligible_pairs += 1
+            for fp_key, findings_key, complete_key, near_key, adj_fp_key, unmatched_key in (
+                    ("fp_a", "findings_a", "adjudication_complete_a",
+                     "near_hits_a", "adjudicated_fp_a", "unmatched_a"),
+                    ("fp_b", "findings_b", "adjudication_complete_b",
+                     "near_hits_b", "adjudicated_fp_b", "unmatched_b")):
+                fp_value = pair.get(fp_key)
+                if fp_value is None:
+                    fp_complete = False
+                else:
+                    fp_total += int(fp_value)
+                near_value = pair.get(near_key)
+                adj_fp_value = pair.get(adj_fp_key)
+                if near_value is not None:
+                    mechanical_fp_total += int(near_value)
+                if adj_fp_value is not None:
+                    adjudicated_fp_total += int(adj_fp_value)
+                findings_value = pair.get(findings_key)
+                if findings_value is None:
+                    findings_complete = False
+                else:
+                    findings_total += int(findings_value)
+                if pair.get(complete_key):
+                    adjudicated_findings += int(pair.get(unmatched_key) or 0)
+                else:
+                    unadjudicated_runs += 1
+
     insufficient = 0
     insufficient_measured_runs = 0
     insufficient_unmeasured_runs = 0
     for fixture in per_fixture:
         for pair in fixture.get("pairs") or []:
-            fp_total += pair["fp_a"] + pair["fp_b"]
-            findings_total += pair["findings_a"] + pair["findings_b"]
             for key in ("insufficient_a", "insufficient_b"):
                 value = pair.get(key)
                 if value is None:
@@ -1013,6 +1557,18 @@ def summarize_matrix(matrix_path, results_root, fixtures_dir=None):
                     insufficient += int(value)
     insufficient_measured = (insufficient_measured_runs > 0
                              and insufficient_unmeasured_runs == 0)
+    overall_measured = bool(eligible_pairs) and fp_complete and findings_complete \
+        and findings_total > 0
+    overall_rate = (round(fp_total / findings_total, 4) if overall_measured else None)
+    if not eligible_pairs:
+        overall_reason = "无进入主指标的有效配对，确认误报率无法统计"
+    elif not fp_complete:
+        overall_reason = (f"{unadjudicated_runs} 个有效 run 缺完整裁定或 near-miss 计数，"
+                          "未裁定发现不得按 0 误报，FP 总数与 overall_rate 置 null")
+    elif not findings_complete:
+        overall_reason = "部分 score 缺检出/near-miss/unmatched 字段，提交发现分母不完整"
+    elif findings_total == 0:
+        overall_reason = "有效人群提交发现数为 0，overall_rate 分母为 0，不适用"
 
     # 未测量的派生指标逐条列出，与 0 明确区分（首屏可据此解释分母为何缺项）。
     not_measured = []
@@ -1027,6 +1583,14 @@ def summarize_matrix(matrix_path, results_root, fixtures_dir=None):
     if not near_miss_total:
         not_measured.append({"field": "known_near_miss_rate",
                              "reason": "夹具未冻结已知反例（分母为 0），该比率不适用"})
+    if not overall_measured:
+        not_measured.append({"field": "overall_rate", "reason": overall_reason})
+        if not fp_complete or not eligible_pairs:
+            not_measured.append({"field": "false_positives", "reason": overall_reason})
+        if not mean_fp_complete:
+            not_measured.append({
+                "field": "mean_delta",
+                "reason": "有效夹具人群存在缺裁定/缺 near-miss 的配对，误报差值不做部分汇总"})
     if not insufficient_measured:
         not_measured.append({
             "field": "insufficient_evidence",
@@ -1096,9 +1660,21 @@ def summarize_matrix(matrix_path, results_root, fixtures_dir=None):
         },
         "false_positive": {
             "mean_delta": mean_fp_delta,
-            "false_positives": fp_total,
-            "submitted_findings": findings_total,
-            "overall_rate": (round(fp_total / findings_total, 4) if findings_total else None),
+            "mean_delta_measured": mean_fp_complete,
+            "false_positives": fp_total if fp_complete and eligible_pairs else None,
+            "false_positives_measured": fp_complete and bool(eligible_pairs),
+            "mechanical_near_miss_hits": (mechanical_fp_total
+                                          if fp_complete and eligible_pairs else None),
+            "adjudicated_false_positives": (adjudicated_fp_total
+                                            if fp_complete and eligible_pairs else None),
+            "submitted_findings": findings_total if findings_complete else None,
+            "adjudicated_findings": adjudicated_findings,
+            "overall_rate": overall_rate,
+            "overall_measured": overall_measured,
+            "overall_eligible_pairs": eligible_pairs,
+            "overall_unadjudicated_runs": unadjudicated_runs,
+            "overall_excluded_invalid_pairs": excluded_invalid_pairs,
+            "overall_population": "与主指标相同的有效夹具/配对；无效配对和证据不足夹具排除",
             "known_near_miss_rate": (round(near_miss_hits / near_miss_total, 4)
                                      if near_miss_measured and near_miss_total else None),
             "known_near_miss_denominator": near_miss_total,
@@ -1109,9 +1685,12 @@ def summarize_matrix(matrix_path, results_root, fixtures_dir=None):
             "insufficient_measured": insufficient_measured,
             "insufficient_unmeasured_runs": insufficient_unmeasured_runs,
             "not_measured": not_measured,
-            "denominator_note": "机械部分未做根因去重（无法从 score.json 还原），"
-                                "人工裁定部分按 root_cause 归并；"
-                                "取值为 null 表示该项未测量，不是 0",
+            "denominator_note": "overall_rate 的分母是同一有效人群的全部提交发现，"
+                                "分子为机械 near-miss 原始命中加裁定后按 root_cause "
+                                "去重的 FP；adjudicated_findings 是其中已完成裁定的"
+                                "unmatched 相关发现子集。缺完整裁定时 FP 总数、"
+                                "overall_rate 与 mean_delta 为 null；"
+                                "known_near_miss_* 保留机械原始计数，不与裁定后 FP 混同",
         },
         "invalid_pairs": invalid_pairs,
         "newly_missed_blocker": newly_missed_blocker,
@@ -1197,7 +1776,7 @@ def archive_run(matrix_path, results_root, out_dir, fixtures_dir=None, sanitized
     不含答案 ID，只留汇总事实、去敏明细、可复算 CSV 与协议副本。
     完整件（含答案 ID 与原始计分）留在受限区。
     """
-    matrix = _load_matrix(matrix_path)
+    matrix = _validate_matrix(_read_json(matrix_path), strict_grid=False)
     results_root = Path(results_root)
     out_dir = Path(out_dir)
     if out_dir.exists() and any(out_dir.iterdir()):
@@ -1227,17 +1806,23 @@ def archive_run(matrix_path, results_root, out_dir, fixtures_dir=None, sanitized
         target = out_dir / "scores" / f"{run['fixture']}__{run['arm']}__{run['repeat']}.json"
         if not sanitized:
             shutil.copy2(score_path, target)
-            adjudication = score_path.with_name("adjudication.json")
+            adjudication = _adjudication_path(score_path)
+            if not adjudication.is_file():
+                legacy = _legacy_adjudication_path(score_path)
+                if legacy is not None and legacy.is_file() \
+                        and not (_load_adjudication(score_path) or {}).get("load_error"):
+                    adjudication = legacy
             if adjudication.is_file():
                 shutil.copy2(adjudication,
                              out_dir / "adjudications" / target.name)
-        issues = []
         fixture_path = fixtures_dir / f"{run['fixture']}.json"
-        if fixture_path.is_file():
-            issues = verify_run(score_path.parent, fixture_path, redact_ids=sanitized)
+        status = _isolation_status(score_path,
+                                   fixture_path=fixture_path if fixture_path.is_file() else None,
+                                   redact_ids=sanitized)
         isolation.append({"run_id": run["run_id"], "fixture": run["fixture"],
                           "arm": run["arm"], "repeat": run["repeat"],
-                          "checked": True, "issues": issues,
+                          "checked": True, "issues": status["issues"],
+                          "valid": status["valid"],
                           "executor_saw_answers": (score.get("executor") or {}).get("saw_answers")})
     (out_dir / "isolation" / "isolation-checks.json").write_text(
         json.dumps(isolation, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -1351,7 +1936,9 @@ def main(argv=None):
             print(json.dumps(adjudicate_findings(args.score, args.adjudication),
                              ensure_ascii=False, indent=2))
         elif args.command == "pair":
-            matrix = _load_matrix(args.matrix)
+            # 缺网格是实验有效性问题，应在 JSON 的 invalid_pairs 中解释；
+            # 重复键/未知臂等不可配对结构仍由 _validate_matrix 拒绝。
+            matrix = _validate_matrix(_read_json(args.matrix), strict_grid=False)
             fixtures_dir = Path(args.fixtures_dir or (ROOT / "docs" / "evals-baseline" / "detection-fixtures"))
             print(json.dumps(pair_fixture(matrix, args.fixture, args.results,
                                           _answers_by_fixture(fixtures_dir)),

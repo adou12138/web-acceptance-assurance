@@ -29,7 +29,7 @@
 | testcases | 非空用例数组，字段见下表 |
 | diagrams | 按需数组：id/scenario_ids/mermaid；源码无代码围栏；脚本只检查基本字段，不能证明图可渲染或语义正确 |
 | applicability | 按需对象：键限于 functional/security/performance/accessibility/compatibility/visual/reliability/usability/content，每项含 state 与 reason；缺类或状态非法产生告警/错误 |
-| decisions / open_questions | 按需记录拆解、分类、范围、图和评审决定，以及待澄清问题；由人或专家分析，脚本不代判 |
+| decisions / open_questions | 按需记录拆解、分类、范围、图和评审决定，以及待澄清问题；由人或专家分析，脚本不代判。评审桥接产生的 `blocking/pending` 项保留正文、来源、责任、下一步及 `unresolved=true`，AC 以 `open_question_ids` 回链；`gap_view.py` 将未解决项列入 `unconfirmed`，无显式需求引用时标 `requirement_unlinked=true`，不自动转成断言、产品缺陷或 req_issue 候选。只有显式解决状态才关闭披露；状态互相矛盾时保留并标 `resolution_conflict` |
 
 ID 跨所有节点全局唯一，引用按 ID；名称修改不影响关联。每个 REQ 至少一个必选 AC；每个 AC 至少一个必要 TC，必选 AC 的必要 TC 必须 required=true。AC.case_ids 与必要 TC.acceptance_ids 保持反向关系；TC可关联多个AC和FP，但AC的需求必须在关联FP的需求范围内。补充非必选TC可关联AC而不进入必要组合。必要组合不能测试失败后临时修改以获得通过。
 

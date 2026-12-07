@@ -5,7 +5,8 @@
 建一个台账然后照旧手写交付物，存在性检查毫无判别力。真正的绑定判据是集合
 包含关系：交付 CSV 的每条执行记录必须能在台账 events.jsonl 里找到对应 FINISH。
 
-只读检查，不改任何文件；--enforce 时缺失则退出码 1（供收尾脚本门禁）。
+只读检查，不改任何文件；--enforce 时缺失或交付/台账状态不一致则退出码 1
+（供收尾脚本门禁）。
 
 用法：
     python scripts/delivery_ledger_binding.py --delivery <执行结果.csv> \
@@ -22,59 +23,172 @@ import sys
 from pathlib import Path
 
 ID_COLUMNS = ("用例ID", "case_id", "id")
+STATUS_COLUMNS = ("执行状态", "状态", "status", "verdict")
+NOT_RUN_STATUSES = {"NOT_RUN", "未执行", "未运行"}
+STATUS_ALIASES = {"通过": "PASS", "成功": "PASS", "失败": "FAIL",
+                  "阻塞": "BLOCKED", "已阻塞": "BLOCKED",
+                  "跳过": "SKIPPED", "已跳过": "SKIPPED",
+                  "未执行": "NOT_RUN", "未运行": "NOT_RUN"}
+
+
+def _normalize_status(value):
+    text = str(value or "").strip().upper()
+    return STATUS_ALIASES.get(text, text) or None
 
 
 def _delivered_ids(csv_path):
+    rows, error = _delivered_rows(csv_path)
+    if error:
+        return [], error
+    return [row["case_id"] for row in rows], None
+
+
+def _delivered_rows(csv_path):
     with open(csv_path, encoding="utf-8-sig", newline="") as fh:
-        rows = list(csv.DictReader(fh))
-    if not rows:
+        raw_rows = list(csv.DictReader(fh))
+    if not raw_rows:
         return [], "empty"
-    columns = list(rows[0].keys())
+    columns = list(raw_rows[0].keys())
     id_col = next((c for c in ID_COLUMNS if c in columns), None)
     if id_col is None:
         return [], f"no_id_column（现有列：{columns[:8]}）"
-    ids = [str(r.get(id_col) or "").strip() for r in rows]
-    return [i for i in ids if i], None
+    status_col = next((c for c in STATUS_COLUMNS if c in columns), None)
+    rows = []
+    for raw in raw_rows:
+        case_id = str(raw.get(id_col) or "").strip()
+        if not case_id:
+            continue
+        status = _normalize_status(raw.get(status_col)) if status_col else None
+        rows.append({"case_id": case_id, "status": status})
+    return rows, None
+
+
+def _ledger_path(ledger_path):
+    path = Path(ledger_path)
+    return path / "events.jsonl" if path.is_dir() else path
 
 
 def _ledger_finish_ids(ledger_path):
-    path = Path(ledger_path)
-    if path.is_dir():
-        path = path / "events.jsonl"
+    ids, error, _ = _read_finish_events(ledger_path)
+    return ids, error
+
+
+def _read_finish_events(ledger_path):
+    """返回 (finish_ids, fatal_error, details)。
+
+    完整链有效时 chain_verified=true；无 digest/seq/previous 的旧最小事件只允许
+    做 case_id 出现性绑定。只要出现链字段或坏行，就必须通过正式 read_events 校验，
+    不能因校验失败而降级为旧格式，从而绕开篡改检测。
+    """
+    path = _ledger_path(ledger_path)
     if not path.is_file():
-        return None, f"ledger not found: {path}"
-    ids = set()
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if not line.strip():
-            continue
+        return None, f"ledger not found: {path}", {"chain_verified": False}
+    try:
+        raw_events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()
+                      if line.strip()]
+    except (json.JSONDecodeError, OSError) as exc:
+        return None, f"ledger JSON 解析失败：{exc}", {
+            "chain_verified": False, "ledger_errors": [str(exc)]}
+    if any(not isinstance(event, dict) for event in raw_events):
+        return None, "ledger 存在非对象事件", {"chain_verified": False}
+    chained = [event for event in raw_events
+               if any(key in event for key in ("digest", "seq", "previous"))]
+    details = {"chain_verified": False, "ledger_errors": []}
+    if chained:
         try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
+            import execution_ledger as el
+        except ImportError:  # 支持从其他工作目录按文件路径加载
+            import importlib.util
+            spec = importlib.util.spec_from_file_location(
+                "execution_ledger", Path(__file__).with_name("execution_ledger.py"))
+            el = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(el)
+        try:
+            events = el.read_events(path)
+        except Exception as exc:
+            details["ledger_errors"] = [str(exc)]
+            return None, f"ledger 事件链校验失败：{exc}", details
+        details["chain_verified"] = True
+        raw_events = events
+    ids, finish_status = set(), {}
+    for event in raw_events:
+        if event.get("kind") != "FINISH" or not event.get("case_id"):
             continue
-        if event.get("kind") == "FINISH" and event.get("case_id"):
-            ids.add(str(event["case_id"]).strip())
-    return ids, None
+        case_id = str(event["case_id"]).strip()
+        ids.add(case_id)
+        # 同一用例多次 FINISH 时以最后一次为准；交付表记录的是最终状态。
+        finish_status[case_id] = _normalize_status(event.get("status"))
+    details["finish_status"] = finish_status
+    return ids, None, details
 
 
 def check(delivery_csv, ledger):
-    """返回 {missing, delivered_count, ledger_finish_count, verdict_ceiling_suggestion}。"""
-    ids, id_err = _delivered_ids(delivery_csv)
+    """检查交付行的 case_id 是否有 FINISH；不重算执行统计或证据文件。
+
+    NOT_RUN 是如实登记的未执行状态，不要求伪造 FINISH；BLOCKED/SKIPPED/PASS/FAIL
+    以及状态未知的行仍要求完成事件。链校验只覆盖 events.jsonl 的 digest/seq/previous，
+    evidence_reverified 恒为 false，证据完整性以 execution_ledger summary 为准。
+    """
+    rows, id_err = _delivered_rows(delivery_csv)
     if id_err:
         return {"error": f"delivery 解析失败：{id_err}", "missing": None,
+                "chain_verified": False, "evidence_reverified": False,
                 "verdict_ceiling_suggestion": "待核实"}
-    finish_ids, led_err = _ledger_finish_ids(ledger)
+    finish_ids, led_err, details = _read_finish_events(ledger)
     if led_err:
-        return {"error": led_err, "missing": None,
+        return {"error": led_err, "missing": None, **details,
+                "evidence_reverified": False,
                 "verdict_ceiling_suggestion": "待核实"}
-    missing = sorted({i for i in ids if i not in finish_ids})
+    not_run = sorted({row["case_id"] for row in rows
+                      if row["status"] in NOT_RUN_STATUSES})
+    required = sorted({row["case_id"] for row in rows
+                       if row["status"] not in NOT_RUN_STATUSES})
+    missing = sorted({case_id for case_id in required if case_id not in finish_ids})
+    finish_status = details.get("finish_status") or {}
+    status_mismatched, status_unverified = [], []
+    for row in rows:
+        case_id, status = row["case_id"], row["status"]
+        if status in NOT_RUN_STATUSES or case_id in missing or not status:
+            continue
+        ledger_status = finish_status.get(case_id)
+        if not ledger_status:
+            # 旧 FINISH 没有状态字段：不能证明状态一致，但也无法证明造假。
+            status_unverified.append(case_id)
+        elif status != ledger_status:
+            status_mismatched.append({"case_id": case_id,
+                                      "delivery": status, "ledger": ledger_status})
+    chain_verified = bool(details["chain_verified"])
+    needs_ceiling = bool(missing or not chain_verified
+                         or (chain_verified and status_mismatched))
+    if missing:
+        note = ("交付记录未绑定台账：以下非 NOT_RUN 用例在台账 events 中没有对应 FINISH——"
+                "属「未走台账门禁」形态，报告须明写并压结论上限")
+    elif status_mismatched:
+        pairs = "、".join(f"{i['case_id']} 交付 {i['delivery']} / 台账 {i['ledger']}"
+                          for i in status_mismatched[:10])
+        note = ("交付状态与台账 FINISH 状态不一致，不能声称交付表已绑定执行结果："
+                + pairs)
+    elif not chain_verified:
+        note = ("仅完成 case_id 出现性绑定：旧/最小事件没有可校验的 digest/seq/previous 链，"
+                "不能据此声称执行台账已验真；须以正式 execution_ledger 生成的 summary 为准")
+    else:
+        note = ("事件 digest/seq/previous 链有效，且需完成的交付行均有 FINISH；"
+                "本工具未重算证据哈希、断言或 summary 统计")
     return {
         "missing": missing,
-        "delivered_count": len(ids),
+        "delivered_count": len(rows),
+        "required_finish_ids": required,
+        "not_run_ids": not_run,
+        "status_mismatched": status_mismatched,
+        "status_unverified": sorted(set(status_unverified)),
         "ledger_finish_count": len(finish_ids),
-        "verdict_ceiling_suggestion": "待核实" if missing else None,
-        "note": ("交付记录未绑定台账：以下用例在台账 events 中没有对应 FINISH——"
-                 "属「未走台账门禁」形态，报告须明写并压结论上限" if missing else
-                 "交付记录与台账 FINISH 一一对应"),
+        **details,
+        "binding_mode": "event_chain_and_case_id" if chain_verified else "case_id_presence_only",
+        "status_checked": bool(chain_verified and not status_unverified),
+        "evidence_reverified": False,
+        "evidence_boundary": "未重算证据文件哈希/断言/执行统计；以 ledger-summary 的 evidence_issues 与 outcomes 为准",
+        "verdict_ceiling_suggestion": "待核实" if needs_ceiling else None,
+        "note": note,
     }
 
 
@@ -91,7 +205,8 @@ def main(argv=None):
     if args.out:
         Path(args.out).write_text(json.dumps(result, ensure_ascii=False, indent=1) + "\n",
                                   encoding="utf-8")
-    if args.enforce and (result.get("missing") or result.get("error")):
+    if args.enforce and (result.get("missing") or result.get("error")
+                         or result.get("status_mismatched")):
         return 1
     return 0
 

@@ -1038,6 +1038,27 @@ class TamperResistanceTests(PhaseGateTestBase):
             self.pg.load(self.state_path)
         self.assertIn("不可信", str(ctx.exception))
 
+    def test_removing_digest_does_not_launder_phase_tampering(self):
+        self.pg.save(self.state_path, self.state)
+        data = json.loads(self.state_path.read_text(encoding="utf-8"))
+        data["phases"]["plan"]["status"] = "done"
+        data["phases"]["plan"]["approval"] = {
+            "by": "forged", "verified": True, "via": "tampered", "at": "2026-01-01T00:00:00Z"}
+        data.pop("digest", None)
+        self.state_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        with self.assertRaises(ValueError) as ctx:
+            self.pg.load(self.state_path)
+        self.assertIn("摘要", str(ctx.exception))
+
+    def test_missing_digest_is_rejected_even_without_tampering(self):
+        self.pg.save(self.state_path, self.state)
+        data = json.loads(self.state_path.read_text(encoding="utf-8"))
+        data.pop("digest", None)
+        self.state_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        ok, reason = self.pg.verify_chain(data)
+        self.assertFalse(ok)
+        self.assertIn("摘要", reason)
+
     def test_hand_edited_history_entry_is_detected(self):
         self.pg.save(self.state_path, self.state)
         data = json.loads(self.state_path.read_text(encoding="utf-8"))
@@ -1202,6 +1223,127 @@ class HandoffArtifactValidation(PhaseGateTestBase):
         self.assertEqual(self.state["phases"]["execute"]["status"], "awaiting_approval")
         self.assertEqual(len(self.state["phases"]["execute"]["artifacts"]), 3)
 
+    def test_unresolved_blocking_question_blocks_execute_handoff(self):
+        review = Path(self.artifacts[0])
+        review.write_text(json.dumps({"blocking": [
+            {"issue_id": "B-01", "question": "删除后保留多久？"}]}), encoding="utf-8")
+        self.complete_plan()
+        with self.assertRaises(ValueError) as ctx:
+            self.pg.submit(self.state, "execute", session="SESS-1", artifacts=self.artifacts)
+        self.assertIn("B-01", str(ctx.exception))
+        self.assertIn("blocking", str(ctx.exception))
+
+    def test_pending_question_does_not_block_handoff_but_is_disclosed(self):
+        review = Path(self.artifacts[0])
+        review.write_text(json.dumps({"pending": [
+            {"issue_id": "P-01", "question": "导出上限待确认"}]}), encoding="utf-8")
+        self.complete_plan()
+        self.pg.submit(self.state, "execute", session="SESS-1", artifacts=self.artifacts)
+        self.assertEqual(self.state["phases"]["execute"]["status"], "awaiting_approval")
+        check = self.pg.check_verdict(self.state)
+        self.assertTrue(any(w["code"] == "open_questions_pending"
+                            for w in check["warnings"]))
+
+    def test_resolved_or_approved_blocking_question_can_proceed(self):
+        review = Path(self.artifacts[0])
+        review.write_text(json.dumps({"blocking": [
+            {"issue_id": "B-01", "question": "保留期？", "status": "resolved",
+             "unresolved": False},
+            {"issue_id": "B-02", "question": "是否允许跨区？"}]}), encoding="utf-8")
+        self.state["amendments"].append({
+            "id": "AMD-Q1", "phase": "plan", "kind": "scope_change",
+            "status": "approved", "note": "批准缩小范围",
+            "reason": "跨区本期不做，已确认",
+            "open_question_ids": ["B-02"],
+            "approval": {"by": "product-owner", "at": "2026-12-06T00:00:00+00:00"}})
+        self.complete_plan()
+        self.pg.submit(self.state, "execute", session="SESS-1", artifacts=self.artifacts)
+        self.assertEqual(self.state["phases"]["execute"]["status"], "awaiting_approval")
+
+    def test_adversarial_plan_blocking_field_is_not_requirement_question(self):
+        plan = Path(self.artifacts[2])
+        plan.write_text(json.dumps({"risks": [], "blocking": [
+            {"issue_id": "ADV-1", "question": "对抗计划自身的阻断标记，不是需求问题"}]}),
+            encoding="utf-8")
+        self.complete_plan()
+        self.pg.submit(self.state, "execute", session="SESS-1", artifacts=self.artifacts)
+        self.assertEqual(self.state["phases"]["execute"]["status"], "awaiting_approval")
+
+    def test_malformed_or_missing_question_source_is_not_treated_as_clear(self):
+        review = Path(self.artifacts[0])
+        review.write_text("{broken", encoding="utf-8")
+        self.complete_plan()
+        with self.assertRaises(ValueError) as ctx:
+            self.pg.submit(self.state, "execute", session="SESS-1", artifacts=self.artifacts)
+        self.assertIn("未决问题来源不可读", str(ctx.exception))
+
+    def test_agent_cannot_approve_away_blocking_question(self):
+        review = Path(self.artifacts[0])
+        review.write_text(json.dumps({"blocking": [
+            {"issue_id": "B-AGENT", "question": "Agent 不得自批"}]}), encoding="utf-8")
+        self.state["amendments"].append({
+            "id": "AMD-AGENT-Q", "status": "approved", "kind": "scope_change",
+            "reason": "自行批准", "open_question_ids": ["B-AGENT"],
+            "approval": {"by": "executor", "at": "2026-12-06T00:00:00+00:00"}})
+        self.complete_plan()
+        with self.assertRaises(ValueError) as ctx:
+            self.pg.submit(self.state, "execute", session="SESS-1", artifacts=self.artifacts)
+        self.assertIn("B-AGENT", str(ctx.exception))
+
+    def _two_review_files(self):
+        """两份评审文件使用同一题号但指向不同问题。"""
+        first = Path(self.artifacts[0])
+        second = self.folder / "review-extra.json"
+        first.write_text(json.dumps({"blocking": [
+            {"issue_id": "B-01", "question": "删除后保留多久？"}]}), encoding="utf-8")
+        second.write_text(json.dumps({"blocking": [
+            {"issue_id": "B-01", "question": "另一个模块的 B-01"}]}), encoding="utf-8")
+        return first, second
+
+    def test_unscoped_approval_is_ambiguous_across_review_files(self):
+        first, second = self._two_review_files()
+        result = self.pg._collect_open_questions(
+            [str(first), str(second)], {"B-01": None})
+        self.assertEqual(len(result["blocking"]), 2)
+        self.assertEqual(len(result["ambiguous_approvals"]), 2)
+        self.state["amendments"].append({
+            "id": "AMD-Q1", "kind": "scope_change", "status": "approved",
+            "reason": "批准 B-01", "open_question_ids": ["B-01"],
+            "approval": {"by": "product-owner", "at": "2026-12-06T00:00:00+00:00"}})
+        self.complete_plan()
+        with self.assertRaises(ValueError) as ctx:
+            self.pg.submit(self.state, "execute", session="SESS-1",
+                           artifacts=self.artifacts + [str(self.folder / "review-extra.json")])
+        self.assertIn("歧义", str(ctx.exception))
+
+    def test_source_scoped_approval_only_lifts_named_file(self):
+        first, second = self._two_review_files()
+        approved = {"B-01": {self.pg._norm_source(first)}}
+        result = self.pg._collect_open_questions([str(first), str(second)], approved)
+        self.assertEqual([item["source"] for item in result["blocking"]], [str(second)])
+        self.assertEqual(result["ambiguous_approvals"], [])
+        # 带来源的批准经 state 端到端生效：只解除被点名文件里的 B-01
+        self.state["amendments"].append({
+            "id": "AMD-Q2", "kind": "scope_change", "status": "approved",
+            "reason": "仅批准第一份评审的 B-01", "open_question_ids": ["B-01"],
+            "source_path": str(first),
+            "approval": {"by": "product-owner", "at": "2026-12-06T00:00:00+00:00"}})
+        scoped = self.pg._approved_question_ids(self.state)
+        self.assertEqual(scoped, {"B-01": {self.pg._norm_source(first)}})
+
+    def test_final_verdict_rereads_cases_and_blocks_new_unresolved_blocking(self):
+        self.complete_plan()
+        self.pg.submit(self.state, "execute", session="SESS-1", artifacts=self.artifacts)
+        cases = Path(self.artifacts[1])
+        cases.write_text(json.dumps({"open_questions": [
+            {"issue_id": "B-NEW", "status": "blocking", "question": "放行后新增的阻断问题"}]}),
+            encoding="utf-8")
+        check = self.pg.check_verdict(self.state)
+        self.assertFalse(check["verdict_allowed"])
+        self.assertIn("open_questions_unresolved",
+                      [item["code"] for item in check["limitations"]])
+        self.assertIn("B-NEW", "；".join(check["blocking_reasons"]))
+
 
 class AssumptionAndRegressionGate(PhaseGateTestBase):
     """风险假设必须逐条证伪，回归影响面必须被评估——两者缺一即压上限。
@@ -1288,6 +1430,17 @@ class AssumptionAndRegressionGate(PhaseGateTestBase):
         self.assertIsNone(check["phase_ceiling"])
         self.assertEqual(check["blocking_reasons"], [])
         self.assertEqual(check["limitations"], [])
+
+    def test_delivery_manifest_is_reread_at_final_verdict(self):
+        """交付登记后文件被换掉：结算必须按当前磁盘重跑 verify，不能只读旧 state。"""
+        self.finish_all()
+        check = self.check()
+        self.assertNotIn("delivery_incomplete",
+                         [item["code"] for item in check["limitations"]])
+        manifest = Path(self.state["phases"]["adjudicate"]["delivery"]["path"])
+        self.assertTrue(manifest.is_file())
+        manifest.unlink()
+        self.assert_downgraded(self.check(), "delivery_incomplete")
 
 
 class ExplorationGateWiringTests(PhaseGateTestBase):

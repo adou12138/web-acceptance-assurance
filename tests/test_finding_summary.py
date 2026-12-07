@@ -80,6 +80,50 @@ class Minimization(unittest.TestCase):
         self.assertNotEqual(cand["minimization"], "verified_minimal")
         self.assertIn("EVT-1", cand["clusters"][0]["samples"])  # 首败不撤销
 
+    def test_verified_then_reduce_failed_cannot_remain_minimal(self):
+        events = [
+            event("EVT-1", "FIND-1", reproduced=True, minimization="verified_minimal",
+                  minimization_evidence=["EVT-1"]),
+            event("EVT-2", "FIND-1", reproduced=False, minimization="reduce_failed"),
+        ]
+        cand = fs.summarize(events, [])["candidates"][0]
+        self.assertEqual(cand["minimization"], "reduce_failed")
+        self.assertEqual(cand["minimization_status_event_id"], "EVT-2")
+        self.assertEqual(cand["minimization_reduce_failed_events"], ["EVT-2"])
+        self.assertEqual(cand["clusters"][0]["samples"], ["EVT-1", "EVT-2"])
+
+    def test_reduce_failed_then_new_valid_verification_recovers(self):
+        events = [
+            event("EVT-1", "FIND-1", reproduced=True, minimization="reduce_failed"),
+            event("EVT-2", "FIND-1", reproduced=True, minimization="verified_minimal",
+                  minimization_evidence=["EVT-2"]),
+        ]
+        cand = fs.summarize(events, [])["candidates"][0]
+        self.assertEqual(cand["minimization"], "verified_minimal")
+        self.assertEqual(cand["minimization_status_event_id"], "EVT-2")
+        self.assertEqual(cand["minimization_reduce_failed_events"], ["EVT-1"])
+
+    def test_latest_status_wins_even_after_recovery(self):
+        events = [
+            event("EVT-1", "FIND-1", reproduced=True, minimization="verified_minimal",
+                  minimization_evidence=["EVT-1"]),
+            event("EVT-2", "FIND-1", reproduced=False, minimization="reduce_failed"),
+            event("EVT-3", "FIND-1", reproduced=True, minimization="verified_minimal",
+                  minimization_evidence=["EVT-3"]),
+            event("EVT-4", "FIND-1", reproduced=False, minimization="reduce_failed"),
+        ]
+        cand = fs.summarize(events, [])["candidates"][0]
+        self.assertEqual(cand["minimization"], "reduce_failed")
+        self.assertEqual(cand["minimization_status_event_id"], "EVT-4")
+        self.assertEqual(cand["minimization_reduce_failed_events"], ["EVT-2", "EVT-4"])
+        recovered = fs.summarize(events + [
+            event("EVT-5", "FIND-1", reproduced=True, minimization="verified_minimal",
+                  minimization_evidence=["EVT-5"])
+        ], [])["candidates"][0]
+        self.assertEqual(recovered["minimization"], "verified_minimal")
+        self.assertEqual(recovered["minimization_status_event_id"], "EVT-5")
+        self.assertEqual(recovered["minimization_reduce_failed_events"], ["EVT-2", "EVT-4"])
+
 
 class ReviewOrdering(unittest.TestCase):
     def test_last_review_wins(self):

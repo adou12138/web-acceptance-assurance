@@ -17,11 +17,14 @@
 
 ## 探索清单工具
 
-`scripts/exploration_state.py` 标准库实现，测试为 `tests/test_exploration_state.py`。API为`summarize(data)`和`export_csv(data, output)`；CLI：
+`scripts/exploration_state.py` 标准库实现，测试为 `tests/test_exploration_state.py`。API 为 `summarize(data, seen_fingerprints=None)`、`history_fingerprints(reports)` 和 `export_csv(data, output, seen_fingerprints=None)`；CLI：
 
 ```bash
-python scripts/exploration_state.py <本轮exploration.json> --output <新的检查视图.csv>
+python scripts/exploration_state.py <本轮exploration.json> --output <新的检查视图.csv> \
+  [--history-report <历史摘要.json> ...]
 ```
+
+`items[].fingerprint` 是可选的稳定页面状态 ID；根级 `fingerprint_status` 可取 `collected_embedded`/`collected_external`/`not_collected`，可选 `fingerprint_history` 是显式指纹字符串数组。历史指纹只用于 `gate.next_actions.ordered` 的同风险新颖度排序和 `frontier` 披露，**不会把条目标成已执行、已覆盖或已裁定，也不会从 ready 集合删除**。未提供历史时不虚构“已见”；未采集攻击面时不得生成空状态指纹，gate 会明确提示 frontier 为空不代表没有新状态。`exploration_runner.py` 的 plan 与 loop 均接受可重复的 `--history-report <显式历史摘要/gate/指纹 JSON>`，与根级历史合并；只读取显式路径，不自动扫描目录。批次执行器消费 ordered 顺序，但校验其 ID 集合与完整 ready 集合一致，禁止借排序裁剪单元。
 
 使用绝对路径或以专家包根为当前目录；输出父目录必须存在，拒绝覆盖。退出码0仅表示校验/导出完成，2表示数据或工具错误，不是网站质量门禁。
 
@@ -77,6 +80,8 @@ python scripts/exploration_state.py <本轮exploration.json> --output <新的检
 
 ## 控件遍历条目（EXP-TRAV-）
 
+`control_traversal.py` 对账时，缺少非空 `action` 的记录进入 `invalid_observations`（`action_missing` 缺口），不创建 observed 条目、不计入 `coverage_rate`，也不凭空 effect 生成 no-effect 线索。`--evidence-root <目录>` 可选：提供后相对路径相对 root 解析且必须是真实文件，缺失进入 `evidence_missing` 缺口；不提供时旧 CLI 不因相对路径失败，路径只列入 `evidence_unverified`，不得声称文件已核实。攻击面来源的清单另保留 `coverage_rate=已有效触碰/已列出控件`、`coverage_scope=listed_controls_only`；截断或缺少总量分别出 `truncated_inventory`/`unknown_inventory_total`，`full_inventory_coverage_rate` 仅在显式提供可信 `controls_total` 时可算。旧 `--inventory` 无采集元数据时为 `unspecified`，不追溯新增完整性缺口。
+
 控件遍历是对本次需求触达的每个页面/弹窗做一次系统性控件清点（输入项、按钮、开关、链接、下拉），逐个记录可交互性与当前态，ID 使用 `EXP-TRAV-` 前缀以便门禁识别。属性用 `functional+visual+usability` 组合（遍历同时服务功能可用性、界面样式与交互易用性三个视角）。每个产出技术结论的批次，清单中必须至少有一条已记录（非 NOT_RUN）的遍历条目：没有时 `gate.traversal_recorded` 为假，`verdict_ceiling` 上限为待核实；仍为 NOT_RUN 的遍历条目数单列在 `gate.traversal_pending`。确无控件可遍历（如纯接口批次）时写一条 SKIPPED 遍历条目并给出原因，不静默缺席。遍历条目是观察记录，不替代逐控件断言用例，也不把“清点过”当作“测过”。
 
 ## 键盘遍历条目（EXP-KBD-）
@@ -116,7 +121,7 @@ CSV派生“界面样式”“交互易用性”“基础无障碍”“功能�
 - **`lead`（只含 `suspicion`/`basis`/`where` 三键）**进入候选复核；**`blind_spot`**（数组）进入限制披露——如导航前未能安装观察钩子时，如实写明"初始加载异常未采集"，不得声称覆盖。
 - **触发方式声明（v1.56 S5）**：执行记录可带 `driver ∈ {ui_user_path, page_internal_fn, replay_or_stub}`。自动化驱动但走 UI 路径的记 `ui_user_path`，**可以**计通过；`page_internal_fn`（直调页面内部函数，如 sarLoad()）/`replay_or_stub`（重放或桩补全页面行为）不是用户可达路径，其观察**不得计 PASS**——落账时强制：这两类 + PASS 必须附非空 `driver_justified`（为何该观察可作通过证据），否则拒绝；门禁侧对绕径记录出披露 notice。
 - `observed.network[].status:500` 这类取值是**可观测事实**，不是裁决字段；但 `severity`/`verdict`/`conclusion`/`classification`/`root_cause` 等裁决字段**不得出现在记录的任何嵌套层**（含 `observed`/`lead` 的值内部）——`scan_collection_records` **迭代遍历完整子树**（`judgement_key_nested`；不做深度截断，对象身份去重只防循环引用；12 层深嵌套与循环引用用例已锁定），只扫顶层绕不过去（测试 `test_nested_severity_in_observed_is_rejected` 锁定）。
-- `collected` 状态必须有非空 `evidence_paths`（`no_evidence` 违规）；DOM/截图路径与 `observed.dom/screenshot` 重复是允许的，但 `evidence_paths` 仍须显式列出（校验器读这一项）。
+- `collected` 状态必须有非空 `evidence_paths`（`no_evidence` 违规）；DOM/截图路径与 `observed.dom/screenshot` 重复是允许的，但 `evidence_paths` 仍须显式列出（校验器读这一项）。`observation_to_lead.py` 新增可选 `--action-type`、`--target-ref`、`--before`、`--after`；CLI 的后两者为 JSON **对象字符串**（`convert` 也接受字典），可含 `page_url`/`role`/`client_state`，转换器不额外校验其内部键。四者缺失任一仍保留已采集事实与候选，但 `collection_state=partial`（`scan-collection` 不接受 `incomplete`），并在 `missing_fields` 与 `blind_spot` 披露；补齐后才可为 `collected`。旧调用不传这些参数不会被拒绝，但产物不再冒充完整动作链。`collection_notice` 固定说明空结果仅代表本动作窗口已返回事实，不等于无异常或全页面覆盖。
 - 「网络失败→是否缺陷」不在采集层判定，交裁决阶段；预期校验失败（4xx 表单校验、取消请求、轮询）保留为观察，不自动升级为缺陷；5xx/未捕获异常可作高优先级候选，仍需裁决核 `observed_*`。
 - 动作前安装观察钩子（复用 `skills/figma-ui-parity/scripts/node/run_journeys.cjs` 的 `page.addInitScript` 前置注入），避免把交互前的异常计入动作后观察；无法前置安装时记 `blind_spot`。
 - 观察钩子采集带**增量游标**（`__vpObs.lastRead`，`collect` 返回 `sinceLastRead`/`cursor`）：台账与 OBS-ACT- 记录只对 `sinceLastRead` 入账，重复采集同一事件不重复计数——游标随页面生命周期归零，跨页应逐动作采集而非跨页累积（spike 001 实证，见 `docs/spikes/001-action-observation-window/README.md`）。
@@ -134,10 +139,15 @@ CSV派生“界面样式”“交互易用性”“基础无障碍”“功能�
 
 ```bash
 python scripts/observation_bridge.py <观察.json> --target-url <同源URL> --application-version <版本> \
-  --environment <环境> --requirement <REQ> --output <新的清单草稿.json>
+  --environment <环境> --requirement <REQ> --output <新的清单草稿.json> \
+  [--attack-surface <独立攻击面.json>] [--history-report <历史摘要.json> ...] [--no-auto-history]
 ```
 
-映射按finding code固定属性与风险：`unnamed-control`为无障碍+易用性高风险；`horizontal-overflow`、`missing-body`、`blank-content`、`occluded-control`为高风险；`text-clipping`、`broken-image`、`image-aspect-distortion`、`placeholder-link`为中风险。所有条目状态为NOT_RUN、观察为空、证据指向观察文件绝对路径，必须由专家复核后回填。
+观察结果内嵌 `attackSurface` 或显式提供 `--attack-surface` 时，桥接用 `state_fingerprint.fingerprint()` 派生条目指纹；`status=not-collected` 不生成假的空状态指纹。默认还会读取输出目录内结构可确认的既有探索摘要/gate JSON，汇总历史指纹；非探索 JSON 会列入 `history_skipped`，不会被猜作历史。可用 `--no-auto-history` 关闭自动发现，显式 `--history-report` 始终追加。
+
+攻击面完整性读取观察器真实的顶层 `coverage.totalNodes/scannedNodes/truncated`，并兼容独立攻击面内的 `coverage`/`scan`、`totalElements`/`scannedElements`。`truncated=true` 或扫描量小于总量时，桥接追加 `OBS-inventory-completeness` NOT_RUN 项（计数在 `action` 与 `observation.inventory_completeness` JSON 中），gate 输出 `inventory_completeness`、`inventory_gaps=truncated_inventory`、`inventory_coverage_complete=false` 与 disclosure；缺任一波及总量/扫描量的字段为 `unknown_inventory_total`，不得标 complete。`fingerprint_status` 仍只表示指纹来源，不是完整性位；缺口项不带指纹。这里的 totalNodes 是 **DOM 节点数而非控件总数**，`controls_total` 未提供时不得计算全控件覆盖率，也不修复或宣称修复 DOM 采集边界。
+
+映射按finding code固定属性与风险：`unnamed-control`为无障碍+易用性高风险；`horizontal-overflow`、`missing-body`、`blank-content`、`occluded-control`为高风险；`text-clipping`、`broken-image`、`image-aspect-distortion`、`placeholder-link`为中风险。所有条目状态为NOT_RUN，finding/性能条目的观察为空、证据指向观察文件绝对路径，必须由专家复核后回填；`OBS-inventory-completeness` 仅在采集不完整/未知时出现，其 observation 是机器可读缺口元数据，不是执行结论。
 
 未映射的code直接报错而不是丢弃；观察状态为blocked或page.url与target-url不同源时拒绝生成；生成后先调用`exploration_state.summarize`自检字段、同源与门禁，通过后才独占新建文件。桥接只减少手工转写，不代表候选已证实，也不自动执行或重放。
 
@@ -267,6 +277,12 @@ HTML是阅读视图，不是数据源：台账CSV与采集JSON仍是唯一事实
 
 若路径、截图、浏览器、账号或性能通道受阻，仍完成可做部分，但受影响模块保持BLOCKED/NOT_RUN或候选待核实；单元测试、VM入口、结构注册成功均不能替代真实浏览器采集或专家独立盲测。工具退化时如实交付范围，不自动安装依赖或改配置。
 
+
+## 循环队列与停机口径
+
+`exploration_runner.py` 的 `queue_state` 从当前清单逐条派生：所有 `BLOCKED`、有 `blocked_reason` 的 `NOT_RUN`，以及未获明确豁免的 `SKIPPED` 都进入 `blocked_ids`，同一 ID 与通道阻塞合并去重；`PASS/FAIL` 不计入。`SKIPPED` 不因状态名自动视为豁免：只有该条目的**每个属性**都被带理由的对应 `view_scope` 覆盖，或被 `attribute_rulings` 明确裁为 `not_applicable`，才转入单独的 `skipped_exempt_ids`；其余仍阻塞。完整有效的 `acknowledged_unexplored` 与字段不全的承认项保持原义，副作用待核对仍优先触发安全停机。
+
+`ready=0` 时机械停机码为 `queue_empty`；只要仍有阻塞、有效承认或承认字段不全，`convergence=false`。因此唯一 `BLOCKED` 项不会被误报为收敛，也不会被当成连续零新增执行。台账增量的历史重放签名、case×surf、证据哈希与输入变体基线只取水位线前 `PASS/FAIL` 的有效完成记录；`BLOCKED/SKIPPED` 不形成这些基线，但 `prior_ids`、seq 水位线与 `blocked_not_counted` 统计不变。
 
 ## 诚实记录的出口：`acknowledged_unexplored` 与 `falsify_action`
 

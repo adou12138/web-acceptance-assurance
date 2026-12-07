@@ -156,7 +156,7 @@
 | `scripts/state_matrix.py` | 角色×状态×数据条件的未覆盖格点、某个取值一次都没被行使 | 格点内怎么打；组合爆炸时的优先级 |
 | `scripts/control_traversal.py` | 没被碰过的控件、"点了没反应"候选 | 是死控件还是异步完成——须人工复核 |
 | `scripts/copy_consistency.py` | 未替换占位符、运行时原始值、重复标点/赘字、术语偏离、同角色近义异写 | 语义歧义、信息缺失、说服力 |
-| `scripts/assertion_mutation.py` | 断言在注入已知故障后仍通过（假绿） | 断言是否覆盖了该覆盖的东西 |
+| `scripts/assertion_mutation.py` | 断言在注入已知故障后仍通过（假绿）；可用 `--design/--attack-surface/--ledger/--plan` 从 `case_id→path_type`、`surf_id→risk`、FINISH/ADV→`oracle_source` 机械富化抽样权重 | 断言是否覆盖了该覆盖的东西；关联缺失时不能猜风险，权重为 1 并披露 unresolved；权重只影响抽样顺序，不删除未抽中断言、不改 required 池、默认采样率或 0.8 杀伤阈值 |
 | `scripts/pairwise.py` / `coverage_matrix.py` / `change_impact.py` | 参数组合抽样、需求-用例覆盖矩阵、变更影响面候选 | 业务优先级与真实风险排序 |
 
 原则：**先问"这份能力能让我发现哪类原本发现不了的问题"，答不上来就不要加**。上轮加了 14 条门禁、0 条检测能力，检出数没变——那是加锁，不是变强。

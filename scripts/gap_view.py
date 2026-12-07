@@ -17,7 +17,8 @@
 
 req_issue 机械汇入（增量1-1）：applicability 中裁定为 deferred/insufficient_evidence
 且原因属"需求未定义"类时，生成**需求问题候选**（``--emit-req-issues`` 落盘）。
-候选只是"需求评审待确认事项"，不判产品缺陷——两账不混。
+候选只是"需求评审待确认事项"，不判产品缺陷——两账不混。候选按显式需求引用聚合；
+无引用项标 ``requirement_unlinked=true`` 并单独分组，不猜测需求关联、不删除事实。
 
 用法：
     python scripts/gap_view.py --workspace <dir> [--out gap-view.json]
@@ -36,8 +37,11 @@ import json
 import sys
 from pathlib import Path
 
-SCHEMA_VERSION = "1.0"
-TOOL_VERSION = "gap_view/1.0"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import amendment_class as _AMD
+
+SCHEMA_VERSION = "1.1"
+TOOL_VERSION = "gap_view/1.1"
 
 # 缺产物时在 workspace 中查找的默认文件名（与既有单源产物同名，不另造）
 DEFAULT_FILES = {
@@ -112,17 +116,102 @@ def _state_entries(matrix):
     if not matrix:
         return []
     out = []
+    reported_pending = set()
     for cell in matrix.get("uncovered_cells") or []:
-        out.append(_entry("uncovered", "state", "cell_uncovered", cell.get("cell_id"),
-                          "状态格点未执行且未豁免", values=cell.get("values")))
+        if cell.get("exclusion_pending"):
+            reported_pending.add(str(cell.get("cell_id") or ""))
+            out.append(_entry("unconfirmed", "state", "cell_exclusion_pending_approval",
+                              cell.get("cell_id"),
+                              "排除理由已登记但缺少有效人工批准，不能直接记 not_applicable",
+                              values=cell.get("values")))
+        else:
+            out.append(_entry("uncovered", "state", "cell_uncovered", cell.get("cell_id"),
+                              "状态格点未执行且未豁免", values=cell.get("values")))
+    for index, cell in enumerate(matrix.get("pending_exclusions") or []):
+        if not isinstance(cell, dict):
+            continue
+        raw_cell_id = str(cell.get("cell_id") or "").strip()
+        if raw_cell_id and raw_cell_id in reported_pending:
+            continue
+        if raw_cell_id:
+            reported_pending.add(raw_cell_id)
+            target = raw_cell_id
+        else:
+            target = f"missing-pending-id#{index}"
+        out.append(_entry(
+            "unconfirmed", "state", "cell_exclusion_pending_approval", target,
+            cell.get("reason") or "排除理由已登记但缺少有效人工批准",
+            values=cell.get("values"), approved_by=cell.get("approved_by"),
+            approval_ref=cell.get("approval_ref"),
+            pending_reason=cell.get("pending_reason"),
+            duplicate_exclusion_conflict="duplicate_exclusion_conflict"
+                                          in str(cell.get("pending_reason") or ""),
+            exclusion_records=cell.get("records")))
+    for index, issue in enumerate(matrix.get("evidence_issues") or []):
+        if not isinstance(issue, dict):
+            issue = {"reason": str(issue)}
+        cell_id = str(issue.get("cell") or "").strip() or f"missing-evidence-cell#{index}"
+        out.append(_entry(
+            "unconfirmed", "state", "cell_execution_evidence_invalid", cell_id,
+            "格点执行证据无法与正式 ledger summary 的 case/attempt 完成名单对应；"
+            "该格点仍只算自报执行，不得声称台账已验证",
+            evidence_issue=issue))
+    for gap in matrix.get("gaps") or []:
+        if isinstance(gap, dict) and gap.get("code") == "execution_summary_incompatible":
+            out.append(_entry(
+                "unconfirmed", "state", "execution_summary_incompatible",
+                "ledger-summary", gap.get("message") or "执行 summary 不可比/不兼容",
+                evidence_issue=gap))
     for gap in matrix.get("value_gaps") or []:
         out.append(_entry("uncovered", "state", "value_never_exercised",
                           f"{gap.get('dimension')}={gap.get('value')}",
                           "该取值从未出现在已覆盖/已豁免格点"))
+    exclusion_groups = {}
+    missing_id_rows = []
     for cell in matrix.get("excluded_cells") or []:
-        out.append(_entry("not_applicable", "state", "cell_excluded", cell.get("cell_id"),
-                          cell.get("reason") or "", values=cell.get("values")))
+        if not isinstance(cell, dict):
+            continue
+        cell_id = str(cell.get("cell_id") or "").strip()
+        if cell_id:
+            exclusion_groups.setdefault(cell_id, []).append(cell)
+        else:
+            missing_id_rows.append(cell)
+    for index, cell in enumerate(missing_id_rows):
+        out.append(_entry(
+            "unconfirmed", "state", "cell_exclusion_invalid",
+            f"missing-excluded-id#{index}", cell.get("reason") or "排除条目缺少 cell_id",
+            exclusion_records=[cell], pending_reason="排除条目缺少 cell_id，不能归入真实格点"))
+    for cell_id, cells in exclusion_groups.items():
+        valid = []
+        for cell in cells:
+            approver = str(cell.get("approved_by") or "").strip()
+            if approver and approver.lower() not in AGENT_APPROVERS and _AMD.explicit_approval(cell):
+                valid.append(cell)
+        conflict = len(cells) > 1 and 0 < len(valid) < len(cells)
+        if len(valid) == len(cells):
+            cell = cells[0]
+            out.append(_entry("not_applicable", "state", "cell_excluded", cell_id,
+                              cell.get("reason") or "", values=cell.get("values"),
+                              approved_by=cell.get("approved_by"), approval_ref=cell.get("approval_ref"),
+                              approval_status="approved"))
+        else:
+            # 兼容旧产物：旧版只有 reason，不能因文件已生成就视为人工批准。
+            out.append(_entry(
+                "unconfirmed", "state", "cell_exclusion_pending_approval", cell_id,
+                cell.get("reason") or "排除理由已登记，但缺少有效人工批准",
+                values=cell.get("values"), approved_by=cell.get("approved_by"),
+                approval_ref=cell.get("approval_ref"),
+                duplicate_exclusion_conflict=conflict, exclusion_records=cells,
+                pending_reason=(
+                    "duplicate_exclusion_conflict: 同一格点的批准记录不一致"
+                    if conflict else
+                    "缺少非 Agent 的 approved_by 或显式批准状态；"
+                    "须补 approved=true/approval_status=approved 或恢复执行")))
     return out
+
+
+AGENT_APPROVERS = {"agent", "assistant", "bot", "system", "ai", "expert",
+                   "executor", "砺衡", "助手", "智能体"}
 
 
 def _exploration_entries(gate_payload):
@@ -156,22 +245,487 @@ def _attack_entries(payload):
     return out
 
 
-def _change_impact_entries(payload):
-    """change_impact 的 dirty 待重跑与"影响需求无用例"。
+BASE_SOURCE_NAMES = ("coverage", "state", "exploration", "attack",
+                     "change_impact", "cases")
+OPTIONAL_ENHANCEMENT_NAMES = ("attribution", "oracle_cross")
+DIRTY_HISTORY_NOTE = (
+    "这里只关闭本次 dirty 重跑/处置待办；原始 dirty_case_ids、首败/缺陷历史"
+    "仍以原变更产物、执行台账和缺陷台账为准，未被删除、覆盖或改判。")
 
-    两条口径（与 gate/台账既有语义一致，不新增规则）：
-    - dirty 只是标记 + 既有 rerun_candidate 义务输入，重跑 PASS 不覆盖未闭环首败；
-    - 同签名重跑按 iteration_delta 规则计重放、不计新增，标脏不是刷增量通道。
+
+def _dirty_ids(payload):
+    if not isinstance(payload, dict):
+        return []
+    values = payload.get("dirty_case_ids") or []
+    if isinstance(values, str):
+        return [values]
+    if isinstance(values, (list, tuple, set)):
+        return [str(cid) for cid in values]
+    return []
+
+
+def _dirty_reason(value):
+    return value.strip() if isinstance(value, str) and value.strip() else ""
+
+
+def _dirty_approved(record):
+    """只认显式批准状态；deferred/amended 的顶层 status 本身不是批准。"""
+    return _AMD.explicit_approval(record)
+
+
+def _case_links(record):
+    """只读显式 case 关联，绝不从 note 自然语言猜 case_id。"""
+    if not isinstance(record, dict):
+        return set()
+    values = set()
+    if record.get("case_id") is not None:
+        values.add(str(record["case_id"]))
+    for field in ("case_ids", "linked_case_ids", "dirty_case_ids"):
+        raw = record.get(field)
+        if isinstance(raw, str):
+            values.add(raw)
+        elif isinstance(raw, (list, tuple, set)):
+            values.update(str(cid) for cid in raw)
+    return values
+
+
+def _hash_token(value):
+    if not isinstance(value, str):
+        return ""
+    value = value.strip().lower()
+    return value[7:] if value.startswith("sha256:") else value
+
+
+def _execution_version_basis(execution, impact):
+    if execution is None:
+        return False, "未提供执行台账 outcomes"
+    if not isinstance(execution, dict):
+        return False, "执行台账必须为对象"
+    if execution.get("compatible") is False:
+        return False, "执行台账明确标记 compatible=false，不能认定为同版重跑"
+    expected = _hash_token((impact or {}).get("design_hash"))
+    baseline = execution.get("baseline")
+    actual = _hash_token(baseline.get("design_hash") if isinstance(baseline, dict) else None)
+    if not expected:
+        return False, "change_impact 缺少 design_hash，无法建立变更后版本依据"
+    if not actual:
+        return False, "执行台账 baseline.design_hash 缺失，无法核对版本"
+    if expected != actual:
+        return False, "执行台账 design_hash 与本次标脏设计不一致，不能认定为变更后重跑"
+    compatibility = "compatible=true，且" if execution.get("compatible") is True else ""
+    return True, compatibility + "台账与标脏 design_hash 一致（精确设计版本依据；" \
+        "compatible 字段缺省时不推断 context 兼容）"
+
+
+def _parse_iso_datetime(value):
+    """只接受带时区的 ISO 时间；naive 时间无法安全比较先后。"""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return None
+    return parsed.astimezone(datetime.timezone.utc)
+
+
+def _outcome_rerun_basis(outcome, impact, execution, version_ok, version_reason,
+                         confirmed_attempt=False):
+    """确认某次 PASS/FAIL 发生在标脏之后。
+
+    优先使用精确 design_hash；没有哈希时，也接受显式 dirty_marked_at 与
+    last_pass_fail_at/last_finish_at 的严格先后证据。缺任一时间、时区不明、
+    时间相等或更早均不认可。返回 (ok, result, basis_type, detail)。
+    confirmed_attempt 只用于已核验 pass_fail_attempt_ids 的显式处置：名单本身
+    已证明 PASS/FAIL 完成，即使 case 因其他重试仍为 BLOCKED 也可进入时间校验。
+    """
+    if not isinstance(outcome, dict):
+        return False, None, "", "缺少该用例的 execution.outcomes 条目"
+    result = str(outcome.get("last_pass_fail_status") or "").upper()
+    if result not in {"PASS", "FAIL"}:
+        result = str(outcome.get("status") or "").upper()
+    if result not in {"PASS", "FAIL"} and not confirmed_attempt:
+        return False, None, "", "没有可确认的有效 PASS/FAIL 完成尝试"
+    if version_ok:
+        return True, result if result in {"PASS", "FAIL"} else None, "design_hash", version_reason
+
+    if isinstance(execution, dict) and execution.get("compatible") is False:
+        return False, result, "", "执行台账明确标记 compatible=false，不能作为同版重跑证据"
+    expected_hash = _hash_token((impact or {}).get("design_hash"))
+    baseline = execution.get("baseline") if isinstance(execution, dict) else None
+    actual_hash = _hash_token(baseline.get("design_hash") if isinstance(baseline, dict) else None)
+    if expected_hash and actual_hash and expected_hash != actual_hash:
+        return False, result, "", "台账 design_hash 与本次标脏设计明确不一致，时间戳不能推翻版本冲突"
+    marked_raw = (impact or {}).get("dirty_marked_at")
+    finished_raw = outcome.get("last_pass_fail_at") or outcome.get("last_finish_at")
+    marked = _parse_iso_datetime(marked_raw)
+    finished = _parse_iso_datetime(finished_raw)
+    if not marked_raw:
+        return False, result, "", version_reason + "；且未提供 dirty_marked_at 时间依据"
+    if marked is None:
+        return False, result, "", "dirty_marked_at 缺失、非法或缺少时区，无法比较先后"
+    if finished_raw is None:
+        return False, result, "", version_reason + "；且 outcomes 缺少完成时间"
+    if finished is None:
+        return False, result, "", "执行完成时间非法或缺少时区，无法比较先后"
+    if finished <= marked:
+        relation = "早于或等于" if finished < marked else "等于"
+        return False, result, "", (
+            f"重跑完成时间{relation} dirty_marked_at，不能认定发生在本次变更之后")
+    return True, result, "timestamp", (
+        "执行完成时间晚于 dirty_marked_at（显式 ISO 时间依据；不据此推断设计内容相同）")
+
+
+def _attempt_ids(value):
+    if isinstance(value, str) and value.strip():
+        return [value.strip()]
+    if isinstance(value, (list, tuple, set)):
+        return [str(item).strip() for item in value
+                if isinstance(item, (str, int)) and str(item).strip()]
+    return []
+
+
+def _attempt_result(outcome, attempt_id):
+    """核验指定 attempt 是否属于该 case 的 PASS/FAIL 完成记录。
+
+    返回 (ok, result|None, detail)。新 summary 的 pass_fail_attempt_ids 是
+    权威名单；旧 summary 没有该字段时，attempt_ids 代表已 FINISH 的 ID，再结合
+    last_pass_fail_status/status 兼容判断，unfinished_attempts 中的 ID 不认可。
+    """
+    if not attempt_id:
+        return False, None, "rerun_done 缺少可核验 attempt_id；evidence 只能作为辅助引用"
+    if not isinstance(outcome, dict):
+        return False, None, (f"attempt_id {attempt_id} 在当前 execution/outcomes 的该用例中"
+                             "没有可核验的 PASS/FAIL 完成记录")
+
+    last_status = str(outcome.get("last_pass_fail_status") or "").upper()
+    if last_status not in {"PASS", "FAIL"}:
+        last_status = ""
+    last_id = _dirty_reason(outcome.get("last_pass_fail_attempt_id"))
+
+    if "pass_fail_attempt_ids" in outcome:
+        pass_fail_ids = _attempt_ids(outcome.get("pass_fail_attempt_ids"))
+        if attempt_id not in pass_fail_ids:
+            return False, None, (f"attempt_id {attempt_id} 不在该用例的有效 "
+                                 "pass_fail_attempt_ids 中（可能伪造、属于其他 case、"
+                                 "只有 BEGIN，或未形成有效 PASS/FAIL FINISH）")
+        result = last_status if last_id in {"", attempt_id, pass_fail_ids[-1]} else None
+        return True, result or None, "execution summary 的有效 PASS/FAIL 名单包含该 attempt"
+
+    completed_ids = _attempt_ids(outcome.get("attempt_ids"))
+    unfinished_ids = _attempt_ids(outcome.get("unfinished_attempts"))
+    if attempt_id in unfinished_ids or attempt_id not in completed_ids:
+        return False, None, (f"attempt_id {attempt_id} 不在该用例已完成 attempt_ids 中，"
+                             "或仍在 unfinished_attempts 中（伪造、属于其他 case、"
+                             "只有 BEGIN 或未完成的 ID 均不认可）")
+    result = last_status or str(outcome.get("status") or "").upper()
+    if result not in {"PASS", "FAIL"}:
+        return False, None, (f"attempt_id {attempt_id} 没有可确认的 PASS/FAIL 完成状态；"
+                             "BLOCKED/SKIPPED/BEGIN 不能关闭 rerun_done")
+    return True, result, "旧 summary 兼容模式：已完成 attempt_ids + 用例末 PASS/FAIL 状态"
+
+
+def _explicit_dirty_disposition(cid, dispositions, outcome=None, impact=None,
+                                execution=None, version_ok=False, version_reason=""):
+    """返回 (resolution|None, problems)。无效延期/修订不得静默消项。"""
+    if dispositions is None:
+        return None, []
+    if not isinstance(dispositions, dict):
+        return None, ["dirty_dispositions 必须为 case_id→对象 映射"]
+    raw = dispositions.get(cid)
+    if raw is None:
+        return None, []
+    if not isinstance(raw, dict):
+        return None, ["显式处置必须为对象"]
+    status = raw.get("status")
+    if status == "rerun_done":
+        attempt_id = _dirty_reason(raw.get("attempt_id") or raw.get("rerun_attempt_id"))
+        evidence = raw.get("evidence")
+        attempt_ok, attempt_result, attempt_reason = _attempt_result(outcome, attempt_id)
+        if not attempt_ok:
+            return None, [attempt_reason + "，不能凭自报状态或 evidence 字符串关闭 dirty 待办"]
+        rerun_ok, result, basis_type, rerun_reason = _outcome_rerun_basis(
+            outcome, impact, execution, version_ok, version_reason,
+            confirmed_attempt=True)
+        if not rerun_ok:
+            return None, [f"attempt_id {attempt_id} 已完成，但时间/版本依据不足：{rerun_reason}"]
+        return {
+            "status": "rerun_done", "source": "dirty_dispositions",
+            "attempt_id": attempt_id, "result": result,
+            "basis_type": basis_type, "basis": rerun_reason,
+            "evidence": evidence,
+            "reason": _dirty_reason(raw.get("reason") or raw.get("note")),
+            "history_note": DIRTY_HISTORY_NOTE,
+        }, []
+    if status not in {"deferred", "amended"}:
+        return None, [f"显式处置 status={status!r} 无效（须为 rerun_done/deferred/amended）"]
+    reason = _dirty_reason(raw.get("reason") or raw.get("note"))
+    approved = _dirty_approved(raw)
+    problems = []
+    if not reason:
+        problems.append(f"{status} 处置缺少非空原因")
+    if not approved:
+        problems.append(f"{status} 处置缺少显式批准状态")
+    if problems:
+        return None, problems
+    return {
+        "status": status, "source": "dirty_dispositions", "reason": reason,
+        "evidence": raw.get("evidence"), "approval": raw.get("approval"),
+        "approval_status": raw.get("approval_status") or raw.get("status"),
+        "history_note": DIRTY_HISTORY_NOTE,
+    }, []
+
+
+def _phase_amendment_disposition(cid, phase_state):
+    """只消费显式关联到 cid 且已批准、有原因的 phase amendment。"""
+    if phase_state is None:
+        return None, []
+    if not isinstance(phase_state, dict) or not isinstance(phase_state.get("amendments"), list):
+        return None, ["phase_state.amendments 缺失或不是数组，无法核对修订处置"]
+    problems = []
+    for record in phase_state["amendments"]:
+        if not isinstance(record, dict) or cid not in _case_links(record):
+            continue
+        reason = _dirty_reason(record.get("reason") or record.get("note"))
+        approved = _dirty_approved(record)
+        if not reason:
+            problems.append(f"修订 {record.get('id') or '?'} 缺少非空原因")
+        if not approved:
+            problems.append(f"修订 {record.get('id') or '?'} 尚未显式批准")
+        if reason and approved:
+            return {
+                "status": "amended", "source": "phase_state.amendments",
+                "amendment_id": record.get("id"), "reason": reason,
+                "approval": record.get("approval"),
+                "approval_status": record.get("status"),
+                "history_note": DIRTY_HISTORY_NOTE,
+            }, []
+    return None, problems
+
+
+def _normalize_execution(execution=None, outcomes=None):
+    """接受完整 summary、直接 outcomes 映射，或独立 outcomes 参数。"""
+    if outcomes is not None:
+        if execution is None:
+            execution = {}
+        if isinstance(execution, dict):
+            execution = {**execution, "outcomes": outcomes}
+    return execution
+
+
+def _execution_outcomes(execution):
+    if not isinstance(execution, dict):
+        return None
+    raw = execution.get("outcomes")
+    if isinstance(raw, dict):
+        return raw
+    # 没有 ledger summary 标志时，允许 {case_id: outcome} 的直接映射；
+    # 含 baseline/compatible 的 summary 缺 outcomes 时不得把元数据误当作用例。
+    if "baseline" not in execution and "compatible" not in execution:
+        return execution
+    return None
+
+
+def _review_dirty_cases(payload, execution=None, phase_state=None, dirty_dispositions=None):
+    """审核每个原始 dirty case；不修改 dirty_case_ids，也不推断首败历史。"""
+    ids = _dirty_ids(payload)
+    version_ok, version_reason = _execution_version_basis(execution, payload)
+    outcomes = _execution_outcomes(execution)
+    resolutions, pending, reasons, issues = {}, [], {}, []
+
+    for cid in ids:
+        outcome = outcomes.get(cid) if isinstance(outcomes, dict) else None
+        raw_disposition = dirty_dispositions.get(cid) \
+            if isinstance(dirty_dispositions, dict) else None
+        explicit_rerun_requested = isinstance(raw_disposition, dict) \
+            and raw_disposition.get("status") == "rerun_done"
+        explicit, explicit_problems = _explicit_dirty_disposition(
+            cid, dirty_dispositions, outcome=outcome, impact=payload,
+            execution=execution, version_ok=version_ok,
+            version_reason=version_reason)
+        amendment, amendment_problems = _phase_amendment_disposition(cid, phase_state)
+        if explicit_problems:
+            issues.extend(f"{cid}: {problem}" for problem in explicit_problems)
+
+        outcome_status = None
+        if isinstance(outcome, dict):
+            outcome_status = str(outcome.get("status") or "").upper() or None
+        rerun_ok, rerun_result, basis_type, rerun_reason = _outcome_rerun_basis(
+            outcome, payload, execution, version_ok, version_reason)
+
+        resolution = explicit
+        # 明确指定了 rerun_done attempt 时，不得让同 case 的另一个真实 attempt
+        # 自动顶替申请中的伪造/跨 case ID；无显式申请时保留原自动识别行为。
+        if resolution is None and rerun_ok and not explicit_rerun_requested:
+            resolution = {
+                "status": "rerun_done", "result": rerun_result,
+                "source": "execution_outcomes", "basis_type": basis_type,
+                "attempt_ids": list(outcome.get("pass_fail_attempt_ids")
+                                    or outcome.get("attempt_ids") or []),
+                "completed_at": outcome.get("last_pass_fail_at")
+                                or outcome.get("last_finish_at"),
+                "basis": rerun_reason, "history_note": DIRTY_HISTORY_NOTE,
+            }
+        if resolution is None:
+            resolution = amendment
+
+        if resolution is not None:
+            if outcome_status:
+                resolution["last_execution_status"] = outcome_status
+            resolutions[cid] = resolution
+            continue
+
+        pending.append(cid)
+        pending_reasons = []
+        if execution is None:
+            pending_reasons.append("未提供执行台账 outcomes，不能确认重跑已执行")
+        elif rerun_ok:
+            # 自动核验本可关闭，但显式申请的 attempt 未通过核验；具体原因已由
+            # explicit_problems 给出，不能反称为时间/版本依据不足。
+            pass
+        elif rerun_result in {"PASS", "FAIL"}:
+            pending_reasons.append("已有 PASS/FAIL 结果但时间/版本依据不足：" + rerun_reason)
+        elif not version_ok:
+            pending_reasons.append("时间/版本依据不足：" + version_reason)
+        if execution is not None and outcome_status not in {"PASS", "FAIL"}:
+            pending_reasons.append(
+                f"该用例台账状态为 {outcome_status or '缺失'}，且没有可确认的有效 "
+                "PASS/FAIL 完成尝试")
+        if explicit_problems:
+            pending_reasons.extend(explicit_problems)
+        if phase_state is not None and amendment_problems:
+            pending_reasons.extend(amendment_problems)
+        if not pending_reasons:
+            pending_reasons.append("没有可确认的重跑完成、延期或修订处置证据")
+        # 去重并保持顺序，避免同一批准问题在多处重复。
+        pending_reasons = list(dict.fromkeys(pending_reasons))
+        reasons[cid] = pending_reasons
+
+    return {
+        "dirty_case_ids": ids,
+        "pending_dirty_case_ids": pending,
+        "dirty_case_resolutions": resolutions,
+        "dirty_pending_reasons": reasons,
+        "dirty_disposition_issues": issues,
+        "execution_basis": {
+            "provided": execution is not None,
+            "version_confirmed": version_ok,
+            "detail": version_reason,
+            "accepted_statuses": ["PASS", "FAIL"],
+        },
+        "phase_state_basis": {
+            "provided": phase_state is not None,
+            "case_linking": "仅接受 case_id/case_ids/linked_case_ids/dirty_case_ids 显式关联；不解析 note",
+            "approved_statuses": ["approved"],
+        },
+        "dirty_dispositions_basis": {
+            "provided": dirty_dispositions is not None,
+            "accepted_statuses": ["rerun_done", "deferred", "amended"],
+            "deferred_amended_requirements": "非空 reason，且 approved=true、approval_status=approved 或 approval.status=approved",
+        },
+    }
+
+
+def _change_impact_entries(payload, dirty_review=None):
+    """change_impact 的 dirty 待处置与"影响需求无用例"。
+
+    dirty_case_ids 是不可变的历史标脏集合；只有 pending_dirty_case_ids 生成
+    unconfirmed 缺口。重跑 PASS/FAIL 不覆盖未闭环首败，也不新增 covered 规则；
+    同签名重跑仍按 iteration_delta 规则计重放、不计新增。
     """
     if not payload:
         return []
     out = []
-    for cid in payload.get("dirty_case_ids") or []:
-        out.append(_entry("unconfirmed", "change_impact", "dirty_case_rerun_pending", cid,
-                          "需求变更标脏，重跑义务尚未确认处置"))
+    if dirty_review is None:
+        dirty_review = _review_dirty_cases(payload)
+    for cid in dirty_review["pending_dirty_case_ids"]:
+        reasons = dirty_review["dirty_pending_reasons"].get(cid) or [
+            "需求变更标脏，重跑义务尚未确认处置"]
+        out.append(_entry(
+            "unconfirmed", "change_impact", "dirty_case_rerun_pending", cid,
+            "需求变更标脏，重跑义务尚未确认处置：" + "；".join(reasons),
+            dirty_case_id=cid, pending_reasons=reasons, original_dirty=True))
     for rid in payload.get("uncovered_impacted_requirements") or []:
         out.append(_entry("uncovered", "change_impact", "impacted_requirement_without_case", rid,
                           "变更影响到的需求没有任何用例承接"))
+    return out
+
+
+def _requirement_refs(value):
+    """规范化显式需求引用；空值不猜测、不从 reason 文本提取。"""
+    if isinstance(value, str):
+        values = [value]
+    elif isinstance(value, (list, tuple, set)):
+        values = value
+    else:
+        values = []
+    refs = []
+    for item in values:
+        ref = str(item).strip() if item is not None else ""
+        if ref and ref not in refs:
+            refs.append(ref)
+    return refs
+
+
+def _open_question_entries(cases):
+    """评审未决项只做需求事实交接，不自动转成断言、缺陷或 req_issue 候选。"""
+    if not isinstance(cases, dict) or "open_questions" not in cases:
+        return []
+    rows = cases.get("open_questions")
+    if not isinstance(rows, list):
+        return [_entry("unconfirmed", "cases", "open_question_invalid",
+                       "open_questions", "open_questions 必须为数组；原字段未被静默忽略")]
+    ac_requirements = {}
+    for ac in cases.get("acceptance") or []:
+        if not isinstance(ac, dict):
+            continue
+        rid = str(ac.get("requirement_id") or "").strip()
+        for qid in ac.get("open_question_ids") or []:
+            if rid and isinstance(qid, str):
+                ac_requirements.setdefault(qid, [])
+                if rid not in ac_requirements[qid]:
+                    ac_requirements[qid].append(rid)
+    out, seen = [], {}
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict):
+            out.append(_entry("unconfirmed", "cases", "open_question_invalid",
+                              f"index-{index}", "未决问题条目必须为对象；原条目保留在来源中"))
+            continue
+        qid = str(row.get("issue_id") or row.get("id") or f"index-{index}").strip()
+        duplicate = qid in seen
+        if duplicate:
+            seen[qid] += 1
+            target = f"{qid}#index-{index}"
+        else:
+            seen[qid] = 1
+            target = qid
+        terminal = str(row.get("status") or "").lower() in {
+            "resolved", "closed", "confirmed", "answered", "done"}
+        explicitly_open = row.get("unresolved") is True or str(row.get("status") or "").lower() in {
+            "blocking", "pending", "open", "unresolved"}
+        resolved = (row.get("unresolved") is False or terminal) and not explicitly_open
+        if resolved:
+            continue
+        resolution_conflict = ((terminal and row.get("unresolved") is True)
+                               or (row.get("unresolved") is False
+                                   and str(row.get("status") or "").lower()
+                                   in {"blocking", "pending", "open", "unresolved"}))
+        refs = _requirement_refs(row.get("requirement_ids"))
+        if not refs:
+            refs = list(ac_requirements.get(qid) or [])
+        question = str(row.get("question") or row.get("description") or "").strip()
+        reason = question or "评审登记了未决问题，但未提供问题正文"
+        out.append(_entry(
+            "unconfirmed", "cases", "open_question_unresolved", target, reason,
+            open_question=True, question_id=qid, duplicate_question_id=duplicate,
+            status=row.get("status"), feature_id=row.get("feature_id"),
+            owner=row.get("owner"), next_step=row.get("next_step"),
+            source=row.get("source"), assumption=row.get("assumption"),
+            assumption_unconfirmed=row.get("assumption_unconfirmed"),
+            requirement_refs=refs, requirement_unlinked=not refs,
+            resolution_conflict=resolution_conflict,
+            original_question=row))
     return out
 
 
@@ -181,13 +735,15 @@ def _applicability_entries(cases, keywords):
     not_applicable → not_applicable（附 reason）；
     deferred/insufficient_evidence → unconfirmed；
     其中 reason 命中"需求未定义"关键词的，额外产出需求问题候选。
+    有显式 requirement_ids 的来源按单个 REQ 聚合；多引用来源分别进入各 REQ，
+    原始完整引用留在 source。无引用来源不互相推断同需求，逐条进入 unlinked 组。
     """
     if not cases:
         return [], []
     applicability = cases.get("applicability")
     if not isinstance(applicability, dict):
         return [], []
-    entries, candidates = [], []
+    entries, grouped = [], {}
     for key, value in applicability.items():
         if not isinstance(value, dict):
             continue
@@ -207,21 +763,61 @@ def _applicability_entries(cases, keywords):
                                       attribute=key, no_reason=True,
                                       disposition="未确认（无原因，未汇入 req_issue）"))
             else:
-                entries.append(_entry("unconfirmed", "applicability", f"attribute_{state}",
-                                      key, reason, attribute=key, no_reason=False))
+                entry = _entry("unconfirmed", "applicability", f"attribute_{state}",
+                               key, reason, attribute=key, no_reason=False)
+                entries.append(entry)
                 hit = next((kw for kw in keywords if kw in reason), None)
-                if hit:
-                    candidates.append({
-                        "id": "REQISSUE-" + hashlib.sha256(
-                            f"{key}\x00{reason}".encode("utf-8")).hexdigest()[:10],
-                        "source": "req_issue",
-                        "attribute": key,
-                        "state": state,
-                        "reason": reason,
-                        "matched_keyword": hit,
-                        "requirement_refs": list(value.get("requirement_ids") or []),
-                        "note": "需求问题候选：进需求评审待确认，不判产品缺陷",
-                    })
+                if not hit:
+                    continue
+                refs = _requirement_refs(value.get("requirement_ids"))
+                source = dict(value)  # 保留原裁定中的证据引用等全部来源事实
+                source.update({
+                    "gap_id": entry["gap_id"],
+                    "attribute": key,
+                    "state": state,
+                    "reason": reason,
+                    "matched_keyword": hit,
+                    "requirement_refs": refs,
+                })
+                if refs:
+                    group_keys = [("requirement", ref) for ref in refs]
+                else:
+                    # 不同属性没有引用时不能被推断为同一需求；gap_id 同时稳定身份。
+                    group_keys = [("unlinked", entry["gap_id"])]
+                for group_type, group_value in group_keys:
+                    unlinked = group_type == "unlinked"
+                    group_key = (group_type, group_value)
+                    candidate = grouped.get(group_key)
+                    if candidate is None:
+                        identity = (f"unlinked\x00{entry['gap_id']}" if unlinked
+                                    else f"requirement\x00{group_value}")
+                        candidate = {
+                            "id": "REQISSUE-" + hashlib.sha256(
+                                identity.encode("utf-8")).hexdigest()[:10],
+                            "source": "req_issue",
+                            "attribute": key,  # 兼容旧单来源字段；完整列表见 attributes
+                            "state": state,
+                            "reason": reason,
+                            "matched_keyword": hit,
+                            "requirement_refs": [] if unlinked else [group_value],
+                            "requirement_unlinked": unlinked,
+                            "attributes": [],
+                            "reasons": [],
+                            "sources": [],
+                            "note": ("需求问题候选：进需求评审待确认，不判产品缺陷"
+                                     + ("；缺少显式 requirement_ids，未关联具体需求"
+                                        if unlinked else "")),
+                        }
+                        grouped[group_key] = candidate
+                    if key not in candidate["attributes"]:
+                        candidate["attributes"].append(key)
+                    if reason not in candidate["reasons"]:
+                        candidate["reasons"].append(reason)
+                    candidate["sources"].append(dict(source))
+    candidates = list(grouped.values())
+    for candidate in candidates:
+        # 多来源时保留可读的旧字段；结构化事实以 attributes/reasons/sources 为准。
+        candidate["reason"] = "；".join(candidate["reasons"])
     return entries, candidates
 
 
@@ -282,15 +878,21 @@ def _attribution_check(payload, known_gap_ids):
 
 def build(coverage=None, state=None, exploration=None, attack=None, cases=None,
           change_impact=None, attribution=None, oracle_cross=None,
-          keywords=DEFAULT_REQ_ISSUE_KEYWORDS):
+          keywords=DEFAULT_REQ_ISSUE_KEYWORDS, execution=None,
+          phase_state=None, dirty_dispositions=None, outcomes=None):
+    execution = _normalize_execution(execution, outcomes)
     entries = []
     entries += _coverage_entries(coverage)
     entries += _state_entries(state)
     entries += _exploration_entries(exploration)
     entries += _attack_entries(attack)
-    entries += _change_impact_entries(change_impact)
+    dirty_review = _review_dirty_cases(
+        change_impact, execution=execution, phase_state=phase_state,
+        dirty_dispositions=dirty_dispositions)
+    entries += _change_impact_entries(change_impact, dirty_review=dirty_review)
     app_entries, req_issue_candidates = _applicability_entries(cases, keywords)
     entries += app_entries
+    entries += _open_question_entries(cases)
 
     buckets = {"uncovered": [], "unconfirmed": [], "not_applicable": []}
     for item in entries:
@@ -311,36 +913,128 @@ def build(coverage=None, state=None, exploration=None, attack=None, cases=None,
                 "该缺口有漏网缺陷归因，建议裁决复核其应覆盖/未确认/不适用分账")
     frontier = _frontier_from_exploration(exploration)
 
-    sources_present = {
-        "coverage": coverage is not None,
-        "state": state is not None,
-        "exploration": exploration is not None,
-        "attack": attack is not None,
-        "change_impact": change_impact is not None,
-        "cases": cases is not None,
+    source_values = {
+        "coverage": coverage, "state": state, "exploration": exploration,
+        "attack": attack, "change_impact": change_impact, "cases": cases,
     }
-    missing_sources = [name for name, present in sources_present.items() if not present]
+    # “提供”只看是否传入，不看载荷真假：cases={} 是已提供的空对象，
+    # 与 cases=None（文件缺失）语义不同，不能把未知当成零条适用项。
+    sources_present = {name: value is not None for name, value in source_values.items()}
+    missing_sources = [name for name in BASE_SOURCE_NAMES if not sources_present[name]]
+    coverage_status = "complete" if not missing_sources else "partial"
+    impact_hash = _hash_token((change_impact or {}).get("design_hash")) \
+        if isinstance(change_impact, dict) else None
+    design_hash_mismatches, stale_design_basis = [], []
+    if impact_hash:
+        for source_name, payload in (("coverage", coverage), ("state", state),
+                                      ("exploration", exploration), ("cases", cases)):
+            if not isinstance(payload, dict):
+                continue
+            basis = payload.get("design_basis")
+            actual = _hash_token(basis.get("design_hash")) if isinstance(basis, dict) else None
+            if actual and actual != impact_hash:
+                stale_design_basis.append(source_name)
+                design_hash_mismatches.append({
+                    "source": source_name, "expected_design_hash": impact_hash,
+                    "actual_design_hash": actual,
+                    "disposition": "stale_source_recompute_required_no_auto_reclassify",
+                })
     disclosure = []
+    if stale_design_basis:
+        disclosure.append(
+            "以下来源的设计哈希不一致（design_basis.design_hash vs change_impact）："
+            + "、".join(stale_design_basis)
+            + "。其覆盖/缺口可能基于旧设计，应重算对应矩阵/清单后再引用；"
+              "此处不自动新增 dirty、不改变 covered 或缺口分账。")
+    if "change_impact" in missing_sources:
+        disclosure.append(
+            "未提供变更影响面：若本轮存在需求/设计修订，应先用 change_impact.py "
+            "（必要时 --prev-design）重算 dirty_case_ids；缺失不代表没有回归义务。")
     if missing_sources:
-        disclosure.append("以下来源产物缺失，对应缺口未纳入本视图：" + "、".join(missing_sources))
+        disclosure.append(
+            "来源覆盖为 partial：以下六类基础来源产物缺失，对应缺口未纳入本视图："
+            + "、".join(missing_sources)
+            + "。counts.total 只是本次实际聚合的条目数；未知不等于0，不能据此断言没有缺口。")
+    else:
+        disclosure.append(
+            "来源覆盖为 complete：六类基础来源均已提供；oracle_cross/attribution "
+            "仅为可选增强，不影响该状态。complete 只表示输入覆盖完整，不表示无缺口或验收通过。")
+    if dirty_review["dirty_case_ids"] and execution is None:
+        disclosure.append(
+            "未提供执行台账 outcomes：不能确认 dirty 用例是否已在变更后重跑；"
+            "未取得时间/版本依据的 PASS/FAIL 一律保留 pending，不擅自处置。")
+    if dirty_review["dirty_disposition_issues"]:
+        unresolved_issue_ids = set(dirty_review["pending_dirty_case_ids"])
+        blocking_issues = [issue for issue in dirty_review["dirty_disposition_issues"]
+                           if issue.split(":", 1)[0] in unresolved_issue_ids]
+        if blocking_issues:
+            disclosure.append(
+                "部分 dirty 处置申请无效，相关用例仍保留未确认缺口："
+                + "；".join(blocking_issues))
+    weak_evidence = [cid for cid in dirty_review["pending_dirty_case_ids"]
+                     if any("时间/版本依据不足" in reason
+                            for reason in dirty_review["dirty_pending_reasons"].get(cid, []))]
+    if weak_evidence:
+        disclosure.append(
+            "dirty 重跑确认的时间/版本依据不足（" + "、".join(weak_evidence)
+            + "）：相关 PASS/FAIL 不会被用来关闭 pending；逐项原因见 "
+              "dirty_pending_reasons。")
+    resolved_dirty = {cid: row for cid, row in dirty_review["dirty_case_resolutions"].items()
+                      if row.get("status") in {"deferred", "amended"}}
+    if resolved_dirty:
+        disclosure.append(
+            "以下 dirty 用例已有原因及批准的延期/修订处置（仅关闭重跑待办，"
+            "不删除原始标脏、首败或缺陷历史）："
+            + "；".join(f"{cid}={row['status']}（{row.get('reason') or ''}，"
+                        f"批准状态 {row.get('approval_status') or '已批准'}）"
+                        for cid, row in resolved_dirty.items()))
     if attack and attack.get("notices"):
         disclosure.append(f"attack 门禁另有 {len(attack['notices'])} 条披露（不弱化结论），"
                           "不计入三类缺口")
+    req_issue_source_gap_ids = {
+        source["gap_id"] for candidate in req_issue_candidates
+        for source in candidate.get("sources") or [] if source.get("gap_id")
+    }
     unconfirmed_without_req_issue = [
         e for e in buckets["unconfirmed"]
         if e["source_gate"] == "applicability" and not e.get("no_reason")
-        and not any(c["attribute"] == e.get("attribute") for c in req_issue_candidates)
+        and e["gap_id"] not in req_issue_source_gap_ids
     ]
     if unconfirmed_without_req_issue:
         disclosure.append(
             f"{len(unconfirmed_without_req_issue)} 项未确认的适用性裁定原因不属需求未定义"
             "（可能是环境/授权/数据原因），未生成需求问题候选")
+    unlinked_req_issue_candidates = [c for c in req_issue_candidates
+                                     if c.get("requirement_unlinked")]
+    linked_req_issue_candidates = [c for c in req_issue_candidates
+                                   if not c.get("requirement_unlinked")]
+    req_issue_by_requirement = {}
+    for candidate in linked_req_issue_candidates:
+        for ref in candidate.get("requirement_refs") or []:
+            req_issue_by_requirement.setdefault(ref, []).append(candidate)
+    req_issue_candidate_groups = {
+        "linked": linked_req_issue_candidates,
+        "unlinked": unlinked_req_issue_candidates,
+        "by_requirement": req_issue_by_requirement,
+    }
+    if unlinked_req_issue_candidates:
+        disclosure.append(
+            f"{len(unlinked_req_issue_candidates)} 条需求问题候选未提供 requirement_ids："
+            "已在 req_issue_candidate_groups.unlinked 单独分组并保留原来源，"
+            "未伪造需求关联；不影响 unconfirmed 分账或门禁判定。")
     no_reason_items = [e for e in buckets["unconfirmed"] if e.get("no_reason")]
     if no_reason_items:
         disclosure.append(
             f"{len(no_reason_items)} 项适用性裁定为未确认但无原因，已显式列作"
             "「未确认（无原因，未汇入 req_issue）」："
             + "、".join(str(e.get("attribute") or e["target"]) for e in no_reason_items))
+    open_questions = [e for e in buckets["unconfirmed"] if e.get("open_question")]
+    if open_questions:
+        unlinked = sum(1 for e in open_questions if e.get("requirement_unlinked"))
+        disclosure.append(
+            f"{len(open_questions)} 项评审未决问题仍未确认（其中 {unlinked} 项未关联到需求）："
+            "正文、来源、责任与下一步保留在 open_question_unresolved 条目；"
+            "这些是需求待确认事项，不是产品缺陷，未自动转成断言或 req_issue 候选。")
     if attribution_gaps:
         disclosure.append(f"{len(attribution_gaps)} 条漏网归因反查不成立，见 attribution_gaps")
     if oracle_cross:
@@ -356,8 +1050,28 @@ def build(coverage=None, state=None, exploration=None, attack=None, cases=None,
         "schema_version": SCHEMA_VERSION,
         "tool_version": TOOL_VERSION,
         "generated_at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
-        "sources": sources_present,
+        "coverage_status": coverage_status,
+        "sources_present": sources_present,
+        "sources": sources_present,  # 兼容旧消费者；与 sources_present 同值
+        "missing_sources": missing_sources,
+        "source_definition": {
+            "base_required": list(BASE_SOURCE_NAMES),
+            "optional_enhancements": list(OPTIONAL_ENHANCEMENT_NAMES),
+            "presence": "参数不为 None 即视为已提供；空对象是空数据，不等同于文件缺失",
+            "total": "counts.total 是本次实际聚合的条目数，不是完整缺口数；partial 时未知不等于0",
+        },
         "design_basis": (change_impact or {}).get("design_id") or "",
+        "design_hash": (change_impact or {}).get("design_hash") or None,
+        "stale_design_basis": stale_design_basis,
+        "design_hash_mismatches": design_hash_mismatches,
+        "dirty_case_ids": dirty_review["dirty_case_ids"],
+        "pending_dirty_case_ids": dirty_review["pending_dirty_case_ids"],
+        "dirty_case_resolutions": dirty_review["dirty_case_resolutions"],
+        "dirty_pending_reasons": dirty_review["dirty_pending_reasons"],
+        "dirty_disposition_issues": dirty_review["dirty_disposition_issues"],
+        "execution_basis": dirty_review["execution_basis"],
+        "phase_state_basis": dirty_review["phase_state_basis"],
+        "dirty_dispositions_basis": dirty_review["dirty_dispositions_basis"],
         "counts": {
             "uncovered": len(buckets["uncovered"]),
             "unconfirmed": len(buckets["unconfirmed"]),
@@ -371,6 +1085,8 @@ def build(coverage=None, state=None, exploration=None, attack=None, cases=None,
         "unconfirmed": buckets["unconfirmed"],
         "not_applicable": buckets["not_applicable"],
         "req_issue_candidates": req_issue_candidates,
+        "unlinked_req_issue_candidates": unlinked_req_issue_candidates,
+        "req_issue_candidate_groups": req_issue_candidate_groups,
         "attributions": attributions,
         "attribution_gaps": attribution_gaps,
         "oracle_cross": oracle_cross or None,
@@ -389,6 +1105,18 @@ def main(argv=None):
     ap.add_argument("--exploration", help="exploration-gate.json")
     ap.add_argument("--attack", help="attack-coverage.json")
     ap.add_argument("--change-impact", dest="change_impact", help="change_impact.py 输出 JSON")
+    ap.add_argument("--execution",
+                    help="可选：execution_ledger.py summary JSON；仅 compatible=true 且 "
+                         "baseline.design_hash 与标脏 design_hash 一致时，认可 PASS/FAIL 已重跑")
+    ap.add_argument("--phase-state", dest="phase_state",
+                    help="可选：phase_gate.py 状态 JSON；只接受 amendments 中显式关联 case 且"
+                         "有原因、已批准的修订，不解析 note 猜测关联")
+    ap.add_argument("--dirty-dispositions", dest="dirty_dispositions",
+                    help="可选：case_id→{status: rerun_done/deferred/amended, reason, "
+                         "attempt_id?, evidence?}；rerun_done 的 attempt_id 必须能在当前 "
+                         "execution/outcomes 中核验为本 case 的有效 PASS/FAIL 完成尝试，"
+                         "并满足 design/time 条件；evidence 仅辅助；"
+                         "deferred/amended 必须同时有非空原因和显式批准")
     ap.add_argument("--attribution", help="漏网归因表 JSON（missed_by 反查校验）")
     ap.add_argument("--oracle-cross", dest="oracle_cross",
                     help="oracle_cross.py 输出 JSON（挂入缺口视图作披露）")
@@ -423,6 +1151,9 @@ def main(argv=None):
         attack = _load(paths["attack"])
         change_impact = _load(paths["change_impact"])
         cases = _load(cases_path)
+        execution = _load(args.execution)
+        phase_state = _load(args.phase_state)
+        dirty_dispositions = _load(args.dirty_dispositions)
         attribution = _load(args.attribution)
         oracle_cross = _load(args.oracle_cross)
     except ValueError as exc:
@@ -432,7 +1163,9 @@ def main(argv=None):
     keywords = tuple(DEFAULT_REQ_ISSUE_KEYWORDS) + tuple(args.keywords or ())
     view = build(coverage, state, exploration, attack, cases,
                  change_impact=change_impact, attribution=attribution,
-                 oracle_cross=oracle_cross, keywords=keywords)
+                 oracle_cross=oracle_cross, execution=execution,
+                 phase_state=phase_state, dirty_dispositions=dirty_dispositions,
+                 keywords=keywords)
 
     if args.out:
         out = Path(args.out)
@@ -446,6 +1179,8 @@ def main(argv=None):
             "tool_version": TOOL_VERSION,
             "generated_at": view["generated_at"],
             "candidates": view["req_issue_candidates"],
+            "unlinked_candidates": view["unlinked_req_issue_candidates"],
+            "candidate_groups": view["req_issue_candidate_groups"],
         }, ensure_ascii=False, indent=2), encoding="utf-8")
     c = view["counts"]
     print(f"缺口视图：应覆盖未覆盖 {c['uncovered']} · 未确认 {c['unconfirmed']} · "

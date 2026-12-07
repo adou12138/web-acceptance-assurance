@@ -266,6 +266,37 @@ def cmd_fingerprint(args):
     sys.exit(0)
 
 
+def _open_question_inventory(cases):
+    """汇总报告保留未决项清单；非法结构显式披露，不静默当作零问题。"""
+    if "open_questions" not in cases:
+        return {"valid": True, "present": False, "total": 0, "blocking": 0,
+                "pending": 0, "ids": [], "issues": []}
+    rows = cases.get("open_questions")
+    if not isinstance(rows, list):
+        return {"valid": False, "present": True, "total": None, "blocking": None,
+                "pending": None, "ids": [],
+                "issues": ["cases.open_questions 必须为数组；汇总无法证明未决项完整"]}
+    ids, issues = [], []
+    blocking = pending = 0
+    seen = set()
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict):
+            issues.append(f"open_questions[{index}] 不是对象")
+            continue
+        qid = str(row.get("issue_id") or row.get("id") or f"index-{index}")
+        ids.append(qid)
+        if qid in seen:
+            issues.append(f"重复未决项 ID：{qid}")
+        seen.add(qid)
+        status = str(row.get("status") or "").lower()
+        if status == "blocking" or row.get("blocking") is True:
+            blocking += 1
+        elif status in {"pending", "open", "unresolved"}:
+            pending += 1
+    return {"valid": not issues, "present": True, "total": len(rows),
+            "blocking": blocking, "pending": pending, "ids": ids, "issues": issues}
+
+
 def cmd_aggregate(args):
     state, _ = load_batches(args.workdir)
     not_done = [b["unit_id"] for b in state["batches"] if b["status"] != "done"]
@@ -281,6 +312,7 @@ def cmd_aggregate(args):
     policy = load_json(args.policy if args.policy else DEFAULT_POLICY)
     report = gc.GateRunner(policy).run(cases)
     report["aggregate"] = True
+    report["open_questions"] = _open_question_inventory(cases)
     report["batches"] = [{k: b.get(k) for k in ("unit_id", "gate", "case_ids")} for b in state["batches"]]
     # OM4：计划 vs 实际对账（借鉴 api-test M9 plan_vs_actual）——预估失真时告警，不静默
     estimated_total = state.get("estimated_total")

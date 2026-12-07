@@ -88,6 +88,57 @@ class ReadyQueueTests(unittest.TestCase):
         self.assertEqual(report["ready"], ["EXP-A", "EXP-B", "EXP-Z"])
         self.assertEqual(plan["batches"], [["EXP-A", "EXP-B"], ["EXP-Z"]])
 
+    def test_ready_queue_consumes_fingerprint_order_without_dropping_units(self):
+        items = [make_item("EXP-A", fingerprint="FP-seen"),
+                 make_item("EXP-B", fingerprint="FP-new")]
+        report = _EXP.summarize(make_data(items), seen_fingerprints={"FP-seen"})
+        plan = er.build_batch_plan(report, CAPS_AVAILABLE, None, 1)
+        ordered_ids = [row["id"] for row in report["gate"]["next_actions"]["ordered"]]
+        self.assertEqual(ordered_ids, ["EXP-B", "EXP-A"])
+        self.assertEqual(plan["ready_queue"], ordered_ids)
+        self.assertEqual(set(plan["ready_queue"]), set(report["ready"]))
+        self.assertEqual(plan["batches"], [["EXP-B"], ["EXP-A"]])
+        self.assertIn("next_actions.ordered", plan["source"]["ready_from"])
+
+    def test_build_batch_plan_still_rejects_pruned_ordered_actions(self):
+        report = _EXP.summarize(make_data([
+            make_item("EXP-A"), make_item("EXP-B")]))
+        report["gate"]["next_actions"]["ordered"] = [
+            row for row in report["gate"]["next_actions"]["ordered"]
+            if row["id"] == "EXP-A"]
+        with self.assertRaisesRegex(ValueError, "拒绝裁剪"):
+            er.build_batch_plan(report, CAPS_AVAILABLE)
+
+    def test_build_batch_plan_rejects_empty_ordered_with_nonempty_ready(self):
+        report = _EXP.summarize(make_data([make_item("EXP-A")]))
+        report["gate"]["next_actions"]["ordered"] = []
+        with self.assertRaisesRegex(ValueError, "拒绝裁剪"):
+            er.build_batch_plan(report, CAPS_AVAILABLE)
+
+    def test_plan_cli_repeated_history_report_reorders_without_pruning(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            exp = tmp / "exploration.json"
+            exp.write_text(json.dumps(make_data([
+                make_item("EXP-A", fingerprint="FP-seen"),
+                make_item("EXP-B", fingerprint="FP-new")])), encoding="utf-8")
+            caps = tmp / "capabilities.json"
+            caps.write_text(json.dumps(CAPS_AVAILABLE), encoding="utf-8")
+            history_one = tmp / "history-one.json"
+            history_one.write_text(json.dumps({"next_actions": {"frontier": {
+                "seen_fingerprints": ["FP-seen"]}}}), encoding="utf-8")
+            history_two = tmp / "history-two.json"
+            history_two.write_text(json.dumps(["FP-other"]), encoding="utf-8")
+            out = tmp / "batch-plan.json"
+            rc = er.main(["--exploration", str(exp), "--capabilities", str(caps),
+                          "--history-report", str(history_one),
+                          "--history-report", str(history_two), "--out", str(out)])
+            self.assertEqual(rc, 0)
+            plan = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual(plan["ready_queue"], ["EXP-B", "EXP-A"])
+            self.assertEqual(set(plan["ready_queue"]), {"EXP-A", "EXP-B"})
+
     def test_page_channels_missing_blocks_with_recovery(self):
         """capabilities 页面通道均 missing → ready 转 blocked_with_recovery，
         recovery 原文保留（X-03：不借此免压档）。"""
@@ -361,6 +412,50 @@ class StopConditionTests(unittest.TestCase):
         self.assertEqual(state["acknowledged"], 1)
         self.assertEqual(state["blocked"], 1)
 
+    def test_blocked_and_not_run_with_reason_are_counted_once(self):
+        items = [
+            make_item("EXP-B", status="BLOCKED", blocked_reason="环境不可用"),
+            make_item("EXP-N", status="NOT_RUN", blocked_reason="等待数据"),
+        ]
+        state = er.queue_state(_EXP.summarize(make_data(items)))
+        self.assertEqual(state["blocked_ids"], ["EXP-B", "EXP-N"])
+        self.assertEqual(state["blocked"], 2)
+
+    def test_only_blocked_item_stops_queue_empty_without_convergence(self):
+        report = _EXP.summarize(make_data([
+            make_item("EXP-B", status="BLOCKED", blocked_reason="环境不可用")]))
+        queue = er.queue_state(report)
+        self.assertEqual(queue["ready"], 0)
+        self.assertEqual(queue["blocked"], 1)
+        stop = er.evaluate_stop(queue, [], 2)
+        self.assertEqual(stop["code"], "queue_empty")
+        self.assertFalse(stop["convergence"])
+
+    def test_skipped_is_not_exempt_without_explicit_scope_or_ruling(self):
+        data = make_data([make_item(
+            "EXP-S", status="SKIPPED", blocked_reason="本批不做性能测试",
+            attributes=["performance"])])
+        queue = er.queue_state(_EXP.summarize(data))
+        self.assertEqual(queue["blocked"], 1)
+        self.assertFalse(er.evaluate_stop(queue, [], 2)["convergence"])
+
+        data["view_scope"] = {"性能": {"cells": 1, "reason": "本需求无性能面"}}
+        queue = er.queue_state(_EXP.summarize(data))
+        self.assertEqual(queue["blocked"], 0)
+        self.assertEqual(queue["skipped_exempt"], 1)
+        self.assertTrue(er.evaluate_stop(queue, [], 2)["convergence"])
+
+    def test_skipped_can_be_exempted_by_explicit_not_applicable_ruling(self):
+        data = make_data([make_item(
+            "EXP-S", status="SKIPPED", blocked_reason="纯接口批次",
+            attributes=["security"])])
+        data["attribute_rulings"] = {
+            "security": {"state": "not_applicable", "reason": "无权限与会话面"}}
+        queue = er.queue_state(_EXP.summarize(data))
+        self.assertEqual(queue["blocked"], 0)
+        self.assertEqual(queue["skipped_exempt"], 1)
+        self.assertTrue(er.evaluate_stop(queue, [], 2)["convergence"])
+
     def test_safety_preempts_other_stops(self):
         stop = er.evaluate_stop({"ready": 0}, [5], 2, {"exhausted": True}, ["EXP-F"])
         self.assertEqual(stop["code"], "side_effect_pending")
@@ -520,6 +615,45 @@ class LoopCliTests(unittest.TestCase):
                       log_path.read_text(encoding="utf-8").splitlines()]
             self.assertEqual([row["new_executions"] for row in rounds], [1, 0, 0])
             self.assertEqual(rounds[-1]["queue"]["ready"], 1)
+
+    def test_loop_blocked_queue_stops_unconverged_not_by_zero_increment(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            args, state_path, log_path = self._fixture(tmp, [])
+            exploration = tmp / "exploration.json"
+            exploration.write_text(json.dumps(make_data([
+                make_item("EXP-B", status="BLOCKED", blocked_reason="环境不可用")])),
+                encoding="utf-8")
+            self.assertEqual(er.main(args + ["--n-zero-rounds", "1"]), 0)
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertTrue(state["stopped"])
+            self.assertEqual(state["stop"]["code"], "queue_empty")
+            self.assertFalse(state["stop"]["convergence"])
+            row = json.loads(log_path.read_text(encoding="utf-8").splitlines()[0])
+            self.assertEqual(row["new_executions"], 0)
+            self.assertEqual(row["queue"]["blocked"], 1)
+            self.assertNotIn("zero_rounds", row["stop"])
+
+    def test_loop_history_report_reorders_actions_without_pruning_ready(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            args, state_path, log_path = self._fixture(tmp, [])
+            exploration = tmp / "exploration.json"
+            exploration.write_text(json.dumps(make_data([
+                make_item("EXP-A", fingerprint="FP-seen"),
+                make_item("EXP-B", fingerprint="FP-new")])), encoding="utf-8")
+            history = tmp / "history.json"
+            history.write_text(json.dumps({"gate": {"next_actions": {"frontier": {
+                "seen_fingerprints": ["FP-seen"]}}}}), encoding="utf-8")
+            self.assertEqual(er.main(args + ["--history-report", str(history)]), 0)
+            row = json.loads(log_path.read_text(encoding="utf-8").splitlines()[0])
+            self.assertEqual(row["next_actions"]["ordered_ids"], ["EXP-B", "EXP-A"])
+            self.assertEqual(set(row["next_actions"]["ordered_ids"]),
+                             set(row["queue"]["ready_ids"]))
+            self.assertEqual(row["queue"]["ready"], 2)
+            self.assertFalse(state_path.read_text(encoding="utf-8") == "")
 
     def test_adv_signature_and_unknown_adv_disclosure(self):
         """同面换 ADV 义务计新执行；计划外 ADV 照常计入但被披露（v1.56.1 接线验证）。"""

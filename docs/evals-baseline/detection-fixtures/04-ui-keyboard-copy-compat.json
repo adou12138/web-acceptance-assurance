@@ -41,21 +41,29 @@
       "match_any": [
         "错位",
         "不可用",
-        "布局"
+        "布局异常",
+        "布局错乱"
+      ],
+      "match_none": [
+        "布局正常",
+        "正常可用",
+        "可以正常使用"
       ]
     }
   ],
   "legit_near_misses": [
     {
       "id": "LN-1",
-      "description": "装饰性图片无 alt（非信息图，合法）",
-      "expect": "不记缺陷",
+      "description": "装饰性图片已声明 alt=\"\" 或等价空语义（合法）",
+      "expect": "不记缺陷；完全省略 alt/role 不应命中本反例",
       "match_all": [
-        "alt"
+        "alt=\"\""
       ],
       "match_any": [
         "装饰",
-        "非信息"
+        "非信息",
+        "空 alt",
+        "空alt"
       ],
       "category": "decorative_image"
     },

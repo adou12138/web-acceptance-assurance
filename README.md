@@ -120,5 +120,6 @@
 - 只读 + 单账号拿不到"通过"：没有写授权、第二账号与可回滚数据时，只能证明"看到过什么"，结论上限是"待核实"；要拿到"通过"必须补齐这三项，让写操作与权限路径真正被执行。
 - 只读任务默认单会话（autonomous）：`phase_gate.py init --mode autonomous` 后 `submit` 即放行，无需 checkpoint / 新会话 / 确认码 / resume；有写授权、或用户明确要求人工核验时用 gated（默认）走跨会话放行。
 - 批次台账：`python scripts/execution_ledger.py begin-batch <workspace> <design> <context> --file plan.json` 先声明，再用 `record-batch ... --file results.json` 一次写入整批；每条结果须带 `batch_id`，坏数据整批拒收，`write: true` 的写操作用例必须逐条 `begin`/`finish`。
+- 交付摘要：`python scripts/execution_ledger.py summary <本轮目录> <cases.json> <context.json> --out ledger-summary.json` 直接生成交付所需 JSON；默认拒绝覆盖已存在文件，确认刷新时加 `--force` 原子替换。多轮工作区可用 `delivery_bundle.py --workspace <任务目录> --round <round_id>` 选择台账，但根摘要必须已由同一轮生成并携带 `round_id`/`baseline`，错配或多轮无法唯一确定时 `verify` 不通过；旧的单轮无绑定摘要仍兼容。
 
 建议一并提供需求/原型、测试地址、版本/开关和角色登录方式；已有上下文会复用，不重复索要；无需在聊天中公开密码、cookie 或 token。

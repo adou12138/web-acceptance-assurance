@@ -477,7 +477,92 @@ class S10DeliveryBinding(unittest.TestCase):
         csv_f.write_text("用例ID\nTC-1\n", encoding="utf-8")
         result = self.d.check(str(csv_f), str(ledger))
         self.assertEqual(result["missing"], [])
+        # 旧的无链字段事件只能证明 case_id 出现过，不能冒充已验链的执行台账。
+        self.assertFalse(result["chain_verified"])
+        self.assertEqual(result["binding_mode"], "case_id_presence_only")
+        self.assertEqual(result["verdict_ceiling_suggestion"], "待核实")
+        self.assertFalse(result["evidence_reverified"])
+
+    def test_valid_chain_is_verified_but_evidence_is_not_reverified_here(self):
+        import execution_ledger as el
+        content = {"kind": "FINISH", "attempt_id": "a1", "case_id": "TC-1",
+                   "status": "PASS", "seq": 1, "previous": None}
+        event = dict(content, digest=el.fingerprint(content))
+        ledger = self.folder / "events.jsonl"
+        ledger.write_text(json.dumps(event), encoding="utf-8")
+        csv_f = self.folder / "delivery.csv"
+        csv_f.write_text("用例ID\nTC-1\n", encoding="utf-8")
+        result = self.d.check(str(csv_f), str(ledger))
+        self.assertEqual(result["missing"], [])
+        self.assertTrue(result["chain_verified"])
+        self.assertEqual(result["binding_mode"], "event_chain_and_case_id")
         self.assertIsNone(result["verdict_ceiling_suggestion"])
+        self.assertFalse(result["evidence_reverified"])
+
+    def test_delivery_status_must_match_finish_status(self):
+        import execution_ledger as el
+        content = {"kind": "FINISH", "attempt_id": "a1", "case_id": "TC-1",
+                   "status": "BLOCKED", "seq": 1, "previous": None}
+        event = dict(content, digest=el.fingerprint(content))
+        ledger = self.folder / "events.jsonl"
+        ledger.write_text(json.dumps(event), encoding="utf-8")
+        csv_f = self.folder / "delivery.csv"
+        csv_f.write_text("用例ID,状态\nTC-1,PASS\n", encoding="utf-8")
+        result = self.d.check(str(csv_f), str(ledger))
+        self.assertEqual(result["missing"], [])
+        self.assertTrue(result["chain_verified"])
+        self.assertEqual(result["status_mismatched"][0]["delivery"], "PASS")
+        self.assertEqual(result["status_mismatched"][0]["ledger"], "BLOCKED")
+        self.assertEqual(result["verdict_ceiling_suggestion"], "待核实")
+
+    def test_custom_event_filename_validates_the_actual_file(self):
+        import execution_ledger as el
+        content = {"kind": "FINISH", "attempt_id": "a1", "case_id": "TC-1",
+                   "status": "PASS", "seq": 1, "previous": None}
+        event = dict(content, digest=el.fingerprint(content))
+        ledger = self.folder / "custom-events.jsonl"
+        ledger.write_text(json.dumps(event), encoding="utf-8")
+        csv_f = self.folder / "delivery.csv"
+        csv_f.write_text("用例ID\nTC-1\n", encoding="utf-8")
+        result = self.d.check(str(csv_f), str(ledger))
+        self.assertEqual(result["missing"], [])
+        self.assertTrue(result["chain_verified"])
+
+    def test_not_run_row_does_not_require_fabricated_finish(self):
+        ledger = self.folder / "events.jsonl"
+        ledger.write_text(json.dumps({"kind": "FINISH", "case_id": "TC-2"}), encoding="utf-8")
+        csv_f = self.folder / "delivery.csv"
+        csv_f.write_text("用例ID,状态\nTC-1,NOT_RUN\nTC-2,BLOCKED\n", encoding="utf-8")
+        result = self.d.check(str(csv_f), str(ledger))
+        self.assertEqual(result["missing"], [])
+        self.assertEqual(result["not_run_ids"], ["TC-1"])
+        self.assertEqual(result["required_finish_ids"], ["TC-2"])
+
+    def test_malformed_event_is_an_error_not_silently_skipped(self):
+        ledger = self.folder / "events.jsonl"
+        ledger.write_text('{broken\n' + json.dumps({"kind": "FINISH", "case_id": "TC-1"}),
+                          encoding="utf-8")
+        csv_f = self.folder / "delivery.csv"
+        csv_f.write_text("用例ID\nTC-1\n", encoding="utf-8")
+        result = self.d.check(str(csv_f), str(ledger))
+        self.assertIsNone(result["missing"])
+        self.assertTrue(result["ledger_errors"])
+        self.assertEqual(result["verdict_ceiling_suggestion"], "待核实")
+
+    def test_digest_bearing_tampered_chain_is_not_downgraded_to_legacy(self):
+        import execution_ledger as el
+        content = {"kind": "FINISH", "attempt_id": "a1", "case_id": "TC-1",
+                   "seq": 1, "previous": None}
+        event = dict(content, digest=el.fingerprint(content))
+        event["case_id"] = "TC-9"  # 保留 digest 但篡改内容
+        ledger = self.folder / "events.jsonl"
+        ledger.write_text(json.dumps(event), encoding="utf-8")
+        csv_f = self.folder / "delivery.csv"
+        csv_f.write_text("用例ID\nTC-1\n", encoding="utf-8")
+        result = self.d.check(str(csv_f), str(ledger))
+        self.assertIsNone(result["missing"])
+        self.assertTrue(result["ledger_errors"])
+        self.assertFalse(result["chain_verified"])
 
     def test_enforce_exit_code(self):
         ledger = self.folder / "events.jsonl"

@@ -53,6 +53,21 @@ class ExecutionLedgerTests(unittest.TestCase):
         self.assertNotIn("TC-NAME-001", report["ready"])
         self.assertEqual(report["counts"]["BLOCKED"], 1)
 
+    def test_outcome_exposes_latest_valid_finish_for_dirty_review(self):
+        self.begin()
+        self.finish()
+        outcome = self.report()["outcomes"]["TC-NAME-001"]
+        self.assertEqual(outcome["last_pass_fail_status"], "PASS")
+        self.assertEqual(outcome["last_pass_fail_attempt_id"], "ATT-1")
+        self.assertIn("last_pass_fail_at", outcome)
+        self.assertIn("pass_fail_attempt_ids", outcome)
+        self.assertEqual(outcome["pass_fail_attempt_ids"], ["ATT-1"])
+        self.assertEqual(outcome["attempt_results"], {"ATT-1": "PASS"})
+        # 时间必须来自真实事件，且可被带时区解析，不能用 summary 生成时间冒充。
+        events = self.tool.read_events(self.workspace)
+        finish = next(e for e in events if e["kind"] == "FINISH")
+        self.assertEqual(outcome["last_pass_fail_at"], finish["timestamp"])
+
     def test_nonsequential_resume_uses_missing_set(self):
         self.begin("ATT-2", "TC-NAME-002")
         self.finish("ATT-2")
@@ -193,6 +208,42 @@ class ExecutionLedgerTests(unittest.TestCase):
         report = json.loads(cli("summary", workspace, design_file, context_file).stdout)
         self.assertEqual(report["counts"]["PASS"], 1)
         self.assertEqual(report["execution_rate"], 0.5)
+
+    def test_summary_out_writes_same_json_as_stdout_without_changing_counts(self):
+        design_file = self.folder / "design-summary.json"
+        context_file = self.folder / "context-summary.json"
+        out = self.folder / "ledger-summary.json"
+        design_file.write_text(json.dumps(self.design), encoding="utf-8")
+        context_file.write_text(json.dumps(self.context), encoding="utf-8")
+        proc = subprocess.run([sys.executable, str(SCRIPT), "summary", str(self.workspace),
+                              str(design_file), str(context_file), "--out", str(out)],
+                             capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        stdout_report = json.loads(proc.stdout)
+        file_report = json.loads(out.read_text(encoding="utf-8"))
+        self.assertEqual(file_report, stdout_report)
+        self.assertEqual(file_report["round_id"], "ROUND-1")
+        self.assertEqual(file_report["baseline"]["design_hash"],
+                         stdout_report["baseline"]["design_hash"])
+        self.assertEqual(file_report["counts"], {"BLOCKED": 0, "FAIL": 0, "NOT_RUN": 2,
+                                                 "PASS": 0, "SKIPPED": 0})
+
+    def test_summary_out_is_exclusive_and_has_explicit_replace(self):
+        design_file = self.folder / "design-out.json"
+        context_file = self.folder / "context-out.json"
+        out = self.folder / "summary-existing.json"
+        design_file.write_text(json.dumps(self.design), encoding="utf-8")
+        context_file.write_text(json.dumps(self.context), encoding="utf-8")
+        out.write_text('{"keep": true}\n', encoding="utf-8")
+        base = [sys.executable, str(SCRIPT), "summary", str(self.workspace),
+                str(design_file), str(context_file), "--out", str(out)]
+        refused = subprocess.run(base, capture_output=True, text=True, encoding="utf-8")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("already exists", refused.stderr)
+        self.assertEqual(json.loads(out.read_text(encoding="utf-8")), {"keep": True})
+        replaced = subprocess.run(base + ["--force"], capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(replaced.returncode, 0, replaced.stderr)
+        self.assertEqual(json.loads(out.read_text(encoding="utf-8")), json.loads(replaced.stdout))
 
     def test_corrupt_journal_is_not_ignored(self):
         self.begin()

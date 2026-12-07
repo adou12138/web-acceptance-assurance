@@ -28,7 +28,8 @@ def load(name):
 
 
 def score_payload(run_id, fixture_sha, protocol_sha, hits, severity_by_id,
-                  executor="exec-1", budget=30, near_misses=None, unmatched=None):
+                  executor="exec-1", budget=30, near_misses=None, unmatched=None,
+                  scorer_sha=None):
     """构造一份 score.json 等价载荷。hits 为命中的答案 id 列表。"""
     detection = {}
     for severity in ("blocker", "major", "normal"):
@@ -42,6 +43,7 @@ def score_payload(run_id, fixture_sha, protocol_sha, hits, severity_by_id,
         "holdout": False,
         "protocol_sha256": protocol_sha,
         "fixture_sha256": fixture_sha,
+        "scorer_sha256": scorer_sha if scorer_sha is not None else load("blind_eval").scorer_sha256(),
         "executor": {"name": executor},
         "budget_minutes": budget,
         "detection": detection,
@@ -85,11 +87,16 @@ class MatrixBase(unittest.TestCase):
         }
         self.severity = {"A1": "blocker", "A2": "major", "A3": "normal"}
         self.severity2 = {"B1": "blocker", "B2": "major"}
-        self.fixture_sha = {"f1": "sha-f1", "f2": "sha-f2"}
         self.answers_by_fixture = {
             "f1": {"answers": dict(self.severity), "near_misses": 2, "sha256": "sha-f1"},
             "f2": {"answers": dict(self.severity2), "near_misses": 1, "sha256": "sha-f2"},
         }
+        self._fixtures_dir()
+        self.fixture_sha = {
+            name: self.be.sha256_path(self.folder / "fixtures" / f"{name}.json")
+            for name in ("f1", "f2")}
+        for name in ("f1", "f2"):
+            self.answers_by_fixture[name]["sha256"] = self.fixture_sha[name]
 
     def write_score(self, fixture, arm, repeat, payload):
         path = self.results / fixture / arm / str(repeat) / "score.json"
@@ -99,7 +106,7 @@ class MatrixBase(unittest.TestCase):
 
     def base_score(self, fixture, arm, repeat, hits, **kwargs):
         severity = self.severity if fixture == "f1" else self.severity2
-        run_id = f"{fixture}-{arm}-{repeat}"
+        run_id = kwargs.pop("run_id", f"{fixture}-{arm}-{repeat}")
         # 协议要求：同一夹具两臂由不同执行方负责（同一执行方跨臂存在学习效应，
         # 配对独立性不成立）。默认按臂派生执行方，需要构造违规场景时显式传入。
         kwargs.setdefault("executor", f"exec-{arm}")
@@ -113,6 +120,23 @@ class MatrixBase(unittest.TestCase):
         path = self.folder / "matrix.json"
         path.write_text(json.dumps(matrix or self.matrix, ensure_ascii=False),
                         encoding="utf-8")
+        return path
+
+    def _fixtures_dir(self):
+        """本地合成夹具目录：答案键与已知反例条数可精确控制。"""
+        path = self.folder / "fixtures"
+        if not path.exists():
+            path.mkdir()
+            for name, severity, near_count in (
+                    ("f1", self.severity, 2), ("f2", self.severity2, 1)):
+                payload = {
+                    "hidden_answers": [{"id": aid, "severity": sev}
+                                       for aid, sev in severity.items()],
+                    "legit_near_misses": [{"id": f"NM-{i}", "category": "c"}
+                                          for i in range(1, near_count + 1)],
+                }
+                (path / f"{name}.json").write_text(
+                    json.dumps(payload, ensure_ascii=False), encoding="utf-8")
         return path
 
 
@@ -188,6 +212,28 @@ class PairingContract(MatrixBase):
         self.assertTrue(any("学习效应" in r
                             for r in pair["pairs"][0]["invalid_reasons"]))
 
+    def test_missing_executor_identity_invalidates_pair(self):
+        self.base_score("f1", "A", 1, [], executor="")
+        self.base_score("f1", "B", 1, ["A1"])
+        pair = self.be.pair_fixture(self.matrix, "f1", self.results,
+                                    self.answers_by_fixture)
+        self.assertFalse(pair["pairs"][0]["valid"])
+        self.assertTrue(any("执行方标识" in reason
+                            for reason in pair["pairs"][0]["invalid_reasons"]))
+
+    def test_score_admission_of_seen_answers_invalidates_pair(self):
+        self.base_score("f1", "A", 1, [])
+        self.base_score("f1", "B", 1, ["A1"])
+        score_path = self.results / "f1" / "A" / "1" / "score.json"
+        score = json.loads(score_path.read_text(encoding="utf-8"))
+        score["executor"]["saw_answers"] = True
+        score_path.write_text(json.dumps(score), encoding="utf-8")
+        pair = self.be.pair_fixture(self.matrix, "f1", self.results,
+                                    self.answers_by_fixture)
+        self.assertFalse(pair["pairs"][0]["valid"])
+        self.assertTrue(any("看过答案" in reason
+                            for reason in pair["pairs"][0]["invalid_reasons"]))
+
     def test_budget_mismatch_invalidates_pair(self):
         """两臂预算不同 → 不是同一条件下的对照。"""
         self.base_score("f1", "A", 1, [], budget=30)
@@ -206,6 +252,82 @@ class PairingContract(MatrixBase):
         self.assertEqual(pair["valid_pairs"], 0)
         self.assertTrue(pair["invalid_pairs"])
         self.assertIn("缺少计分结果", pair["invalid_pairs"][0]["reason"])
+
+    def test_load_matrix_rejects_shrunk_repeat_grid(self):
+        """不得通过删除矩阵登记项，把缺 repeat 的缩水集合当成完整实验。"""
+        matrix = json.loads(json.dumps(self.matrix))
+        matrix["runs"] = [r for r in matrix["runs"]
+                          if not (r["fixture"] == "f1" and r["arm"] == "A"
+                                  and r["repeat"] == 2)]
+        path = self.write_matrix(matrix)
+        with self.assertRaisesRegex(ValueError, "f1.*A.*2|缺.*run"):
+            self.be._load_matrix(path)
+
+    def test_load_matrix_rejects_repeat_outside_frozen_grid(self):
+        matrix = json.loads(json.dumps(self.matrix))
+        matrix["runs"].append({"fixture": "f1", "arm": "A", "repeat": 3,
+                               "run_id": "f1-A-3"})
+        path = self.write_matrix(matrix)
+        with self.assertRaisesRegex(ValueError, "额外.*repeat|repeat.*3|超出"):
+            self.be._load_matrix(path)
+
+    def test_load_matrix_rejects_duplicate_coordinate_and_run_id(self):
+        duplicate_coordinate = json.loads(json.dumps(self.matrix))
+        duplicate_coordinate["runs"].append(
+            {"fixture": "f1", "arm": "A", "repeat": 1, "run_id": "another-id"})
+        with self.assertRaisesRegex(ValueError, "重复.*f1.*A.*1"):
+            self.be._load_matrix(self.write_matrix(duplicate_coordinate))
+
+        duplicate_run_id = json.loads(json.dumps(self.matrix))
+        duplicate_run_id["runs"][1]["run_id"] = duplicate_run_id["runs"][0]["run_id"]
+        with self.assertRaisesRegex(ValueError, "run_id.*重复|重复.*run_id"):
+            self.be._load_matrix(self.write_matrix(duplicate_run_id))
+
+    def test_pair_rejects_run_manifest_identity_and_budget_mismatch(self):
+        score_path = self.base_score("f1", "A", 1, [])
+        self.base_score("f1", "B", 1, ["A1"])
+        run_dir = Path(score_path).parent
+        (run_dir / "spec.json").write_text("{}", encoding="utf-8")
+        (run_dir / "run.json").write_text(json.dumps({
+            "run_id": "copied-from-elsewhere", "budget_minutes": 60,
+            "executor_saw_answers": False}), encoding="utf-8")
+        pair = self.be.pair_fixture(self.matrix, "f1", self.results,
+                                    self.answers_by_fixture)
+        reasons = pair["pairs"][0]["invalid_reasons"]
+        self.assertTrue(any("run.json run_id" in reason for reason in reasons), reasons)
+        self.assertTrue(any("run.json 预算" in reason for reason in reasons), reasons)
+
+    def test_pair_rejects_unplanned_result_repeat_directory(self):
+        self.base_score("f1", "A", 1, [])
+        self.base_score("f1", "B", 1, ["A1"])
+        extra = self.results / "f1" / "A" / "3"
+        extra.mkdir(parents=True)
+        (extra / "score.json").write_text("{}", encoding="utf-8")
+        pair = self.be.pair_fixture(self.matrix, "f1", self.results,
+                                    self.answers_by_fixture)
+        self.assertFalse(pair["valid"])
+        self.assertTrue(any("额外 repeat" in item["reason"]
+                            for item in pair["invalid_pairs"]))
+
+    def test_pair_rejects_score_run_id_and_matrix_budget_mismatch(self):
+        self.base_score("f1", "A", 1, [], budget=60)
+        self.base_score("f1", "B", 1, ["A1"], budget=60)
+        self.base_score("f1", "A", 2, [])
+        self.base_score("f1", "B", 2, ["A1"])
+        pair = self.be.pair_fixture(self.matrix, "f1", self.results,
+                                    self.answers_by_fixture)
+        self.assertEqual(pair["valid_pairs"], 1)
+        self.assertFalse(pair["pairs"][0]["valid"])
+        self.assertTrue(pair["pairs"][1]["valid"])
+        self.assertTrue(any("矩阵预算" in reason
+                            for reason in pair["pairs"][0]["invalid_reasons"]))
+
+        self.base_score("f1", "A", 1, [], run_id="wrong-run")
+        self.base_score("f1", "B", 1, ["A1"])
+        pair = self.be.pair_fixture(self.matrix, "f1", self.results,
+                                    self.answers_by_fixture)
+        self.assertTrue(any("run_id" in reason
+                            for reason in pair["pairs"][0]["invalid_reasons"]))
 
 
 class AdjudicationContract(MatrixBase):
@@ -247,6 +369,41 @@ class AdjudicationContract(MatrixBase):
         with self.assertRaises(ValueError):
             self.be.adjudicate_findings(str(score_path), str(path))
 
+    def test_adjudication_accepts_real_string_unmatched_ids(self):
+        """score_run 实际写的是 ID 字符串，裁定必须按真实结构读取。"""
+        score_path = self.base_score("f1", "A", 1, [], unmatched=["F-1", "F-2"])
+        path = self.folder / "adj.json"
+        path.write_text(json.dumps({"adjudications": [
+            {"finding_id": "F-1", "decision": "false_positive", "reason": "无效",
+             "root_cause": "RC-1"},
+            {"finding_id": "F-2", "decision": "valid", "reason": "真缺陷",
+             "root_cause": "RC-2"}]}), encoding="utf-8")
+        result = self.be.adjudicate_findings(str(score_path), str(path))
+        self.assertEqual([item["finding_id"] for item in result["adjudications"]],
+                         ["F-1", "F-2"])
+        self.assertEqual(result["false_positives_deduped"], 1)
+
+    def test_scores_directory_uses_run_specific_adjudication_path(self):
+        score_path = self.base_score("f1", "A", 1, [], unmatched=["F-1"])
+        source = Path(score_path)
+        scores_dir = source.parent / "scores"
+        scores_dir.mkdir()
+        archived_score = scores_dir / "f1-A-1.json"
+        archived_score.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+        source.unlink()
+        source.with_name("adjudication.json").unlink(missing_ok=True)
+        request = self.folder / "request.json"
+        request.write_text(json.dumps({"adjudications": [
+            {"finding_id": "F-1", "decision": "false_positive",
+             "reason": "无效", "root_cause": "RC-1"}]}), encoding="utf-8")
+        result = self.be.adjudicate_findings(archived_score, request)
+        expected = source.parent / "adjudications" / "f1-A-1.json"
+        self.assertTrue(expected.is_file())
+        self.assertEqual(Path(result["adjudication_path"]), expected)
+        self.assertFalse((scores_dir / "adjudication.json").exists())
+        self.assertEqual(self.be._load_adjudication(archived_score)["scored_run_id"],
+                         "f1-A-1")
+
     def test_false_positives_are_deduped_by_root_cause(self):
         """同一根因的重复发现归并：误报分子按根因去重。"""
         score_path = self.base_score("f1", "A", 1, [],
@@ -275,23 +432,6 @@ class MatrixSummaryContract(MatrixBase):
         cmd.extend(extra or [])
         proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8")
         return proc, out_csv
-
-    def _fixtures_dir(self):
-        """本地合成夹具目录：答案键与已知反例条数可精确控制。"""
-        path = self.folder / "fixtures"
-        if not path.exists():
-            path.mkdir()
-            for name, severity, near_count in (
-                    ("f1", self.severity, 2), ("f2", self.severity2, 1)):
-                payload = {
-                    "hidden_answers": [{"id": aid, "severity": sev}
-                                       for aid, sev in severity.items()],
-                    "legit_near_misses": [{"id": f"NM-{i}", "category": "c"}
-                                          for i in range(1, near_count + 1)],
-                }
-                (path / f"{name}.json").write_text(
-                    json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-        return path
 
     def _single_fixture_matrix(self):
         """只含 f1 的矩阵：避免未产出结果的 f2 干扰分母断言。"""
@@ -324,6 +464,138 @@ class MatrixSummaryContract(MatrixBase):
         self.assertTrue(fp["known_near_miss_measured"])
         self.assertNotIn("known_near_miss_hits",
                          [item["field"] for item in fp["not_measured"]])
+
+    def _adjudicate(self, score_path, decisions):
+        """按真实 score 结构写同级 adjudication.json；decisions 为 id→结论。"""
+        score = json.loads(Path(score_path).read_text(encoding="utf-8"))
+        unmatched = score.get("unmatched_findings") or []
+        items = []
+        for finding in unmatched:
+            fid = finding if isinstance(finding, str) else finding["id"]
+            decision = decisions.get(fid, "valid")
+            items.append({"finding_id": fid, "decision": decision,
+                          "reason": "测试裁定", "root_cause": fid})
+        path = Path(score_path).with_name("adjudication.json")
+        path.write_text(json.dumps({"adjudications": items}, ensure_ascii=False),
+                        encoding="utf-8")
+        self.be.adjudicate_findings(score_path, path)
+        return Path(score_path).with_name("adjudication.json")
+
+    def test_overall_fp_rate_requires_complete_adjudication_on_valid_population(self):
+        matrix_path = self._single_fixture_matrix()
+        path_a = self.base_score("f1", "A", 1, [], unmatched=["F-A1", "F-A2"])
+        path_b = self.base_score("f1", "B", 1, ["A1"], unmatched=["F-B1"])
+        summary = self.be.summarize_matrix(matrix_path, self.results,
+                                           fixtures_dir=self._fixtures_dir())
+        fp = summary["false_positive"]
+        self.assertIsNone(fp["overall_rate"])
+        self.assertFalse(fp["overall_measured"])
+        self.assertIsNone(fp["false_positives"])
+        self.assertEqual(fp["submitted_findings"], 4)
+        self.assertEqual(fp["adjudicated_findings"], 0)
+        self.assertIn("overall_rate", [item["field"] for item in fp["not_measured"]])
+
+        self._adjudicate(path_a, {"F-A1": "false_positive",
+                                  "F-A2": "insufficient_evidence"})
+        self._adjudicate(path_b, {"F-B1": "valid"})
+        summary = self.be.summarize_matrix(matrix_path, self.results,
+                                           fixtures_dir=self._fixtures_dir())
+        fp = summary["false_positive"]
+        # A1 计入提交分母但不经人工裁定；3 条 unmatched 才是已裁定子集。
+        self.assertEqual(fp["false_positives"], 1)
+        self.assertEqual(fp["adjudicated_false_positives"], 1)
+        self.assertEqual(fp["mechanical_near_miss_hits"], 0)
+        self.assertEqual(fp["submitted_findings"], 4)
+        self.assertEqual(fp["adjudicated_findings"], 3)
+        self.assertEqual(fp["overall_rate"], 0.25)
+        self.assertTrue(fp["overall_measured"])
+        self.assertEqual(fp["insufficient_evidence"], 1)
+
+    def test_malformed_adjudication_makes_fp_unmeasured_not_zero(self):
+        matrix_path = self._single_fixture_matrix()
+        path_a = self.base_score("f1", "A", 1, [], unmatched=["F-A1"])
+        self.base_score("f1", "B", 1, ["A1"])
+        Path(path_a).with_name("adjudication.json").write_text("{not-json",
+                                                               encoding="utf-8")
+        summary = self.be.summarize_matrix(matrix_path, self.results,
+                                           fixtures_dir=self._fixtures_dir())
+        self.assertEqual(summary["primary_metric"]["denominator"], 1)
+        self.assertIsNone(summary["false_positive"]["overall_rate"])
+        self.assertIsNone(summary["false_positive"]["false_positives"])
+        self.assertTrue(any("裁定" in item["reason"]
+                            for item in summary["false_positive"]["not_measured"]
+                            if item["field"] == "overall_rate"))
+
+    def test_invalid_pair_is_excluded_from_fp_population_and_delta(self):
+        matrix_path = self._single_fixture_matrix()
+        path_a = self.base_score("f1", "A", 1, [], unmatched=["F-A1"], protocol_sha="p2")
+        path_b = self.base_score("f1", "B", 1, ["A1"], unmatched=["F-B1"])
+        self._adjudicate(path_a, {"F-A1": "false_positive"})
+        self._adjudicate(path_b, {"F-B1": "false_positive"})
+        summary = self.be.summarize_matrix(matrix_path, self.results,
+                                           fixtures_dir=self._fixtures_dir())
+        fp = summary["false_positive"]
+        self.assertEqual(summary["primary_metric"]["denominator"], 0)
+        self.assertIsNone(fp["overall_rate"])
+        self.assertEqual(fp["submitted_findings"], 0)
+        self.assertIsNone(fp["mean_delta"])
+        self.assertIsNone(summary["threshold_check"][2]["observed"])
+
+    def test_executor_file_leak_invalidates_pair_but_score_ids_do_not(self):
+        matrix_path = self._single_fixture_matrix()
+        path_a = self.base_score("f1", "A", 1, ["A1"])
+        path_b = self.base_score("f1", "B", 1, ["A1"])
+        summary = self.be.summarize_matrix(matrix_path, self.results,
+                                           fixtures_dir=self._fixtures_dir())
+        self.assertEqual(summary["primary_metric"]["denominator"], 1)
+        pair = summary["per_fixture"][0]["pairs"][0]
+        self.assertTrue(pair["valid"], pair["invalid_reasons"])
+
+        run_dir = Path(path_a).parent
+        (run_dir / "findings.json").write_text(json.dumps({"note": "A2"}),
+                                               encoding="utf-8")
+        summary = self.be.summarize_matrix(matrix_path, self.results,
+                                           fixtures_dir=self._fixtures_dir())
+        pair = summary["per_fixture"][0]["pairs"][0]
+        self.assertFalse(pair["valid"])
+        self.assertTrue(any("隔离" in reason and "findings.json" in reason
+                            for reason in pair["invalid_reasons"]))
+        self.assertEqual(summary["primary_metric"]["denominator"], 0)
+        self.assertEqual(summary["false_positive"]["submitted_findings"], 0)
+
+    def test_cli_pair_reports_missing_registration_as_invalid_json(self):
+        matrix = json.loads(json.dumps(self.matrix))
+        matrix["runs"] = [r for r in matrix["runs"]
+                          if not (r["fixture"] == "f1" and r["arm"] == "A"
+                                  and r["repeat"] == 2)]
+        matrix_path = self.write_matrix(matrix)
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPTS / "blind_eval.py"), "pair",
+             "--matrix", str(matrix_path), "--fixture", "f1",
+             "--results", str(self.results), "--fixtures-dir", str(self._fixtures_dir())],
+            capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        pair = json.loads(proc.stdout)
+        self.assertEqual(pair["planned_pairs"], 2)
+        self.assertTrue(any("缺" in item["reason"] and "A/2" in item["reason"]
+                            for item in pair["invalid_pairs"]))
+
+    def test_summary_records_missing_registration_as_invalid_fixture(self):
+        matrix = json.loads(json.dumps(self.matrix))
+        matrix["fixtures"] = ["f1"]
+        matrix["runs"] = [r for r in matrix["runs"] if r["fixture"] == "f1"
+                          and not (r["arm"] == "A" and r["repeat"] == 2)]
+        matrix_path = self.write_matrix(matrix)
+        for arm in ("A", "B"):
+            for repeat in (1, 2):
+                if arm == "A" and repeat == 2:
+                    continue
+                self.base_score("f1", arm, repeat, [])
+        summary = self.be.summarize_matrix(matrix_path, self.results,
+                                           fixtures_dir=self._fixtures_dir())
+        self.assertEqual(summary["primary_metric"]["denominator"], 0)
+        self.assertTrue(any("网格" in item["reasons"][0] or "缺登记" in item["reasons"][0]
+                            for item in summary["invalid_pairs"]))
 
     def test_insufficient_evidence_is_null_when_adjudication_missing(self):
         """没有裁定文件时，证据不足数必须是 null（未测量），不能是 0。"""
@@ -383,6 +655,7 @@ class MatrixSummaryContract(MatrixBase):
     def test_cli_matrix_reports_invalid_pairs_and_warnings(self):
         matrix = json.loads(json.dumps(self.matrix))
         matrix["fixtures"] = ["01-boundary-form"]
+        matrix["repeats"] = 1
         matrix["runs"] = [
             {"fixture": "01-boundary-form", "arm": "A", "repeat": 1, "run_id": "01-A-1"},
             {"fixture": "01-boundary-form", "arm": "B", "repeat": 1, "run_id": "01-B-1"},
@@ -416,6 +689,7 @@ class MatrixSummaryContract(MatrixBase):
     def test_cli_pair_runs_against_real_fixtures(self):
         matrix = json.loads(json.dumps(self.matrix))
         matrix["fixtures"] = ["01-boundary-form"]
+        matrix["repeats"] = 1
         matrix["runs"] = [
             {"fixture": "01-boundary-form", "arm": "A", "repeat": 1, "run_id": "01-A-1"},
             {"fixture": "01-boundary-form", "arm": "B", "repeat": 1, "run_id": "01-B-1"},
@@ -449,9 +723,9 @@ class MatrixSummaryContract(MatrixBase):
         for fixture in matrix["fixtures"]:
             for arm in ("A", "B"):
                 for repeat in (1, 2):
-                    matrix["runs"].append({"fixture": fixture, "arm": arm,
-                                           "repeat": repeat,
-                                           "run_id": f"{fixture}-{arm}-{repeat}"})
+                    matrix["runs"].append({
+                        "fixture": fixture, "arm": arm, "repeat": repeat,
+                        "run_id": f"{fixture.split('-')[0]}-{arm}-{repeat}"})
         matrix_path = self.write_matrix(matrix)
         sha01 = self.be.sha256_path(FIXTURES / "01-boundary-form.json")
         sha02 = self.be.sha256_path(FIXTURES / "02-role-state-flow.json")
@@ -503,6 +777,7 @@ class MatrixSummaryContract(MatrixBase):
         """冻结阈值逐项对照：只给事实，不替人下效果结论。"""
         matrix = json.loads(json.dumps(self.matrix))
         matrix["fixtures"] = ["01-boundary-form"]
+        matrix["repeats"] = 1
         matrix["runs"] = [
             {"fixture": "01-boundary-form", "arm": "A", "repeat": 1, "run_id": "01-A-1"},
             {"fixture": "01-boundary-form", "arm": "B", "repeat": 1, "run_id": "01-B-1"},
@@ -536,6 +811,7 @@ class MatrixSummaryContract(MatrixBase):
         """A 命中、B 未命中的 blocker 属「新增 blocker 漏检」，须被点名。"""
         matrix = json.loads(json.dumps(self.matrix))
         matrix["fixtures"] = ["01-boundary-form"]
+        matrix["repeats"] = 1
         matrix["runs"] = [
             {"fixture": "01-boundary-form", "arm": "A", "repeat": 1, "run_id": "01-A-1"},
             {"fixture": "01-boundary-form", "arm": "B", "repeat": 1, "run_id": "01-B-1"},
@@ -559,6 +835,7 @@ class MatrixSummaryContract(MatrixBase):
         """常规去敏归档不得含答案 ID；完整件留在受限区。"""
         matrix = json.loads(json.dumps(self.matrix))
         matrix["fixtures"] = ["01-boundary-form"]
+        matrix["repeats"] = 1
         matrix["runs"] = [
             {"fixture": "01-boundary-form", "arm": "A", "repeat": 1, "run_id": "01-A-1"},
             {"fixture": "01-boundary-form", "arm": "B", "repeat": 1, "run_id": "01-B-1"},
@@ -589,6 +866,7 @@ class MatrixSummaryContract(MatrixBase):
         """受限区完整归档保留原始计分，并记录隔离检查。"""
         matrix = json.loads(json.dumps(self.matrix))
         matrix["fixtures"] = ["01-boundary-form"]
+        matrix["repeats"] = 1
         matrix["runs"] = [
             {"fixture": "01-boundary-form", "arm": "A", "repeat": 1, "run_id": "01-A-1"},
             {"fixture": "01-boundary-form", "arm": "B", "repeat": 1, "run_id": "01-B-1"},

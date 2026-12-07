@@ -77,6 +77,21 @@ def _fail(msg, code=1):
     sys.exit(code)
 
 
+def _question_open(row):
+    """与 phase_gate 同口径；状态冲突时保持开放，不能借 resolved 字样解除。"""
+    if not isinstance(row, dict):
+        return True
+    status = str(row.get("status") or "").strip().lower()
+    terminal = status in {"resolved", "closed", "confirmed", "answered", "done"}
+    explicitly_open = row.get("unresolved") is True or status in {
+        "blocking", "pending", "open", "unresolved"}
+    resolved = ((row.get("unresolved") is False or terminal) and not explicitly_open)
+    conflict = ((terminal and row.get("unresolved") is True)
+                or (row.get("unresolved") is False
+                    and status in {"blocking", "pending", "open", "unresolved"}))
+    return not resolved or conflict
+
+
 def build_skeleton(review, flow_kind):
     errors = []
     req = review.get("requirement") or {}
@@ -98,10 +113,12 @@ def build_skeleton(review, flow_kind):
     if errors:
         _fail("；".join(errors) + "。请先运行 requirement-review 的 review_check.py")
 
-    blocked_fps = {str(r.get("feature_id")) for r in blocking if isinstance(r, dict)}
+    blocked_fps = {str(r.get("feature_id")) for r in blocking
+                   if isinstance(r, dict) and _question_open(r)}
     go_set = [f for f in go_ahead if P_FP_OK(f) and f not in blocked_fps]
     go_all = set(go_set)
-    pending_flagged = sorted({str(r.get("feature_id")) for r in review.get("pending") or [] if isinstance(r, dict)} & go_all)
+    pending_flagged = sorted({str(r.get("feature_id")) for r in review.get("pending") or []
+                              if isinstance(r, dict) and _question_open(r)} & go_all)
 
     feat_by_id = {str(f.get("feature_id")): f for f in feats if isinstance(f, dict)}
     ac_by_feature = {}
@@ -145,6 +162,41 @@ def build_skeleton(review, flow_kind):
     if not features_out:
         _fail("可生成范围为空：go_ahead 为空或全部被 blocking 阻断，无功能点可进入骨架")
 
+    # 未决问题只作为需求数据交接：保留评审原对象中的正文、来源、责任与下一步，
+    # status/unresolved 仅用于披露；其中的假设不是已确认判据，不得自动转成断言。
+    open_questions = []
+    question_ids_by_fp = {}
+    seen_questions = set()
+    for status in ("blocking", "pending"):
+        for row in review.get(status) or []:
+            if not isinstance(row, dict):
+                continue
+            fingerprint = (status, json.dumps(row, ensure_ascii=False, sort_keys=True, default=str))
+            if fingerprint in seen_questions:
+                continue
+            seen_questions.add(fingerprint)
+            question = copy.deepcopy(row)
+            original_status = question.get("status")
+            if original_status and original_status != status:
+                question.setdefault("source_status", original_status)
+            if _question_open(row):
+                question["status"] = status
+                question["unresolved"] = True
+            else:
+                # 已回答/关闭项保留原终态，供审计追溯；不得重新变成阻断。
+                question["status"] = original_status or "resolved"
+                question["unresolved"] = False
+            fid = str(question.get("feature_id") or "")
+            feature = feat_by_id.get(fid) or {}
+            if not str(question.get("source") or "").strip() and feature.get("source"):
+                question["source"] = copy.deepcopy(feature["source"])
+            if "assumption" in question:
+                question["assumption_unconfirmed"] = True
+            open_questions.append(question)
+            qid = str(question.get("issue_id") or "")
+            if qid and fid and question.get("unresolved") is not False:
+                question_ids_by_fp.setdefault(fid, []).append(qid)
+
     # AC：只映射可生成范围；桥接补 case_data 必需的 description/reason/case_mode
     acceptance_out = []
     for ac in acs:
@@ -162,12 +214,19 @@ def build_skeleton(review, flow_kind):
         if needs_confirmation and confirmation not in {"provisional", "ambiguous"}:
             # 含非法值（如评审的 pending）一律归一为 case_data 允许的 provisional
             confirmation = "provisional"
+        question_ids = list(dict.fromkeys(question_ids_by_fp.get(fid, [])))
+        if needs_confirmation:
+            linked = "、".join(question_ids) if question_ids else "评审确认状态非 confirmed"
+            reason = f"关联未确认问题：{linked}；假设/歧义不得当作既定验收口径（来源功能点 {fid}）"
+        else:
+            reason = f"评审阶段确认（来源功能点 {fid}）"
         acceptance_out.append({
             "needs_confirmation": bool(needs_confirmation),
+            "open_question_ids": question_ids,
             "id": str(ac.get("acceptance_id")),
             "requirement_id": str(ac.get("requirement_id")),
             "description": oracle,
-            "reason": f"评审阶段确认（来源功能点 {fid}）",
+            "reason": reason,
             "required": bool(ac.get("required")),
             "confirmation": confirmation,
             "evidence_refs": copy.deepcopy(ac.get("evidence_refs") or []),
@@ -218,6 +277,8 @@ def build_skeleton(review, flow_kind):
         "acceptance": acceptance_out,
         "testcases": [],
     }
+    skeleton["open_questions"] = open_questions
+
     # v3 G06：评审的缺口、图片证据、未评审项与已确认规则逐跳保留，禁止在桥接处静默丢弃。
     # coverage_gaps 需从评审的 {area,reason} 机械翻译为 cases 的稳定 ID 结构，
     # 否则直接透传会触发 case_data 契约校验错误（缺口反而丢得更快）。

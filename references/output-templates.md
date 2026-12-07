@@ -62,6 +62,18 @@
 手写交付物必须逐项沿用同一份数值，**不得另行推断**——各算一次必然漂移，
 而漂移方向通常是报好看的那个。
 
+交付所需的根 `ledger-summary.json` 由本轮台账直接落盘，不要从 stdout 手抄：
+
+```bash
+python scripts/execution_ledger.py summary <本轮目录> <cases.json> <context.json> \
+  --out ledger-summary.json
+# 已有摘要且确认要刷新同一交付文件时：
+python scripts/execution_ledger.py summary <本轮目录> <cases.json> <context.json> \
+  --out ledger-summary.json --force
+```
+
+`--out` 缺省独占新建，已存在时拒绝覆盖；`--force` 才允许原子替换。stdout 仍打印同一份完整 JSON，统计口径不变。多轮工作区中，根摘要的 `round_id`（及 `baseline.round_id`、`design_hash`、`context_hash`、`current_context`）必须与唯一所选轮次的 `baseline.json` 和事件 `round_id` 一致；`delivery_bundle.py [--round <round_id>]` 只登记所选轮次并在 build/verify 时重算绑定。未声明轮次且只有一份旧台账/旧摘要时保持兼容；多轮无法唯一确定时判 `summary_round_ambiguous`/`summary_round_missing`，不得把多轮 events 混合登记。`--round` 只收窄台账选择，不能替代摘要自身的轮次声明，也不能覆盖已声明的不同轮次。
+
 | 首屏项 | 取值来源 | 写法要求 |
 |---|---|---|
 | 技术结论上限 | `headline.verdict_ceiling` | 与台账 `verdict_ceiling` 同值，不得按印象改写 |
@@ -96,7 +108,7 @@
 | 残余风险声明 | `residual-declaration.json` | `items:[{id,status}]`，status∈unbroken/broken/not_verified | `attack_coverage.py --residual-declaration` |
 | 探索清单 | `exploration.json` | `schema_version` / `context` / `items[]` / `attribute_rulings` | `exploration_state.py`、`phase_gate.py complete --exploration` |
 | 探索门禁结论 | 探索清单输出的整份报告（含顶层 `gate`） | `gate.verdict_ceiling` / `missing_views` / `thin_views` / `view_cells` | `phase_gate.py complete --exploration`、`render_report_html.py --dataset` |
-| 统一缺口视图 | `gap-view.json` | 三类分账（`uncovered`/`unconfirmed`/`not_applicable`）+ `req_issue_candidates` + 归因反查（`attributions`/`attribution_gaps`）+ `frontier`；`gap_id` 由来源门禁+种类+目标稳定派生 | `delivery_bundle.py`（可选角色 `gap_view`）、报告「发现缺口」 |
+| 统一缺口视图 | `gap-view.json` | 三类分账（`uncovered`/`unconfirmed`/`not_applicable`）+ `req_issue_candidates` + 归因反查（`attributions`/`attribution_gaps`）+ `frontier`；另含 `coverage_status`/`missing_sources`/`sources_present` 与 `dirty_case_ids`/`pending_dirty_case_ids`/`dirty_case_resolutions`；`gap_id` 由来源门禁+种类+目标稳定派生 | `delivery_bundle.py`（可选角色 `gap_view`）、报告「发现缺口」；dirty 复核可选 `--execution`、`--phase-state`、`--dirty-dispositions` |
 | 裁决条目 | `findings.jsonl` | `classification` / `evidence_grade` / `page_observed` / `observed_*` / `screenshots[]`（产品缺陷应附，路径相对工作区，如 `evidence/shots/F-001-1.png`；确实无法截图的在 symptom 写明原因） | `phase_gate.py check-adjudication`、`delivery_bundle.py`（内嵌到交付门面） |
 | 候选复核记录 | `reviews.jsonl` | `finding_id` / `verdict`（accepted/rejected/unresolved），须配 `--events` | `finding_summary.py --reviews` |
 | 运行时能力探测 | `runtime-capabilities.json` | 五通道三态 + `reason`/`recovery`（`runtime-capabilities/1`） | `exploration_runner.py` 队列过滤；探索清单 `blocked_reason` 依据；报告「能力边界」段；交接包 `runtime_diagnostics` |
@@ -106,6 +118,10 @@
 | 循环状态与日志 | `loop-state.json` / `loop-log.jsonl` | 每轮 `new_executions`/`new_case_ids`/`new_surf_ids`/`method_counts`/`new_fail_count`/`oracle_executions`/`unregistered_expansion`/`unknown_adv_ids`/`amendment_required`/`surfaces_missing`/`obligations_missing`/`queue` 三态/`budget`/`stop`/`convergence`/`requires_human`；`n_zero_rounds` 与 `plan_hash` 首轮写死，`--plan` 必填，作废轮须 `--resume-after-human` 才可推进（`loop-state/1`、`loop-log/1`） | 有界自迭代的停机核对、覆盖扩张与检出披露、留档复算 |
 | 风险假设清算 | `assumptions.json` | `reviewed` / `items[].result`∈confirmed/refuted/open | `phase_gate.py check-verdict --assumptions` |
 | 回归影响面 | `regression.json` | `changed_areas` / `candidates[].basis` / `no_impact_reason` | `phase_gate.py check-verdict --regression` |
+
+`gap-view.json` 的 `coverage_status` 只按 coverage/state/exploration/attack/change_impact/cases 六类基础来源判定：六者均以非 `None` 载荷提供为 `complete`，否则为 `partial`；`cases:{}` 是已提供的空对象，不等同于 cases 文件缺失。`oracle_cross` 与 `attribution` 是可选增强，不影响该状态。`counts.total` 始终只是本次实际聚合的条目数；`partial` 时“未知不等于0”，不得把该数当作完整缺口数或零缺口结论。未提供 change_impact 时，视图会明确提示在有设计修订时用 `change_impact.py`（必要时 `--prev-design`）重算，不把“未分析变更”当成无回归义务。coverage 矩阵的 `design_basis` 现含精确 `design_hash`；若 coverage/state/exploration/cases 自带的哈希与 change_impact 不一致，会列入 `stale_design_basis`/`design_hash_mismatches` 并提示重算，但不自动新增 dirty、不改变 covered 或缺口分账；旧产物缺哈希时不武断判定过期。
+
+`dirty_case_ids` 永久保留原始标脏事实，只有 `pending_dirty_case_ids` 生成 `dirty_case_rerun_pending`。执行台账 outcomes 现含 `pass_fail_attempt_ids`、`last_pass_fail_status`、`last_pass_fail_attempt_id`、`last_pass_fail_at`（均来自有效 FINISH 事件）。在 `baseline.design_hash` 与标脏 `design_hash` 一致且未明确 `compatible=false` 时，可把最近有效 PASS/FAIL 记为 `rerun_done`；没有精确哈希时，也可用带时区的 `dirty_marked_at` 与 `last_pass_fail_at` 严格比较先后，相等/更早/时间不明均不认可。FAIL 同样表示重跑义务已执行，但不抹掉首败/缺陷历史。`--dirty-dispositions` 接受 `case_id→{status: rerun_done/deferred/amended, reason, evidence?, attempt_id?}`：`rerun_done` 必须提供可核验的 `attempt_id` 或 `evidence` 引用，不能只凭自报状态；deferred/amended 必须有非空原因和显式批准。引用会如实披露，正式证据完整性仍由执行台账校验。`--phase-state` 只消费 amendments 中通过 `case_id`/`case_ids`/`linked_case_ids`/`dirty_case_ids` 显式关联、有原因且已批准的记录，不解析 note 猜测关联。上述关闭仅针对 dirty 待办，不新增 dirty→covered 规则，也不改变任何门禁上限。
 
 `findings.jsonl`（裁决结论）与 `reviews.jsonl`（候选复核记录）字段集不同：前者供 `check-adjudication` 做诚实性校验，后者供 `finding_summary.py` 聚类。用错文件不会报错，只会聚出 0 簇。高风险候选的独立复核检查项（复核者只收判据/证据/复现步骤、核对 `observed_*` 与动作窗口、三类分账不混、首败保留与重复计数检查）见 `finding-triage.md`「高风险候选的独立复核」；报告呈现复核结果时引用既有 `reviews.jsonl` 记录，不另建评审真相库。
 
@@ -285,7 +301,7 @@ RUN 元信息：目标、环境、版本或不可得声明、开始/结束时间
 | 计划外 SURF 数 | `scripts/attack_coverage.py` 输出的 `surfaces_beyond_plan` |
 | ATK 未命中的验证方式分布 | `practical` / `simulation` / `code_walk` / `unknown` 各 N 条（取 `scripts/attack_coverage.py` 输出的 `atk.not_hit_verified_by`）——让读者看见有多少"没破"是实测证出来的、多少只是推演 |
 | ATK 无法验证条数与验证方式分布 | 验证状态为"无法验证"的条目数及其 `practical` / `simulation` / `code_walk` / `unknown` 分布（取 `atk.unable_verified_by`）——"无法验证"不受证据义务约束，改标即绕开，须显性呈现 |
-| 未覆盖状态格点 | 三态：**已运行**：N 格未覆盖 / **未运行** / **不适用（附理由）**。取 `scripts/state_matrix.py` 输出的 `uncovered_cells` |
+| 未覆盖状态格点 | 三态：**已运行**：N 格未覆盖 / **未运行** / **不适用（附理由、非 Agent 批准人及显式批准状态）**。取 `scripts/state_matrix.py` 输出的 `uncovered_cells`；只有 `reason` 或只有 `approved_by` 的旧排除项、Agent 自批及冲突记录均保留在 `pending_exclusions` 和未覆盖集合，`gap_view` 列为待确认豁免，不得直接写成已批准的“不适用”。矩阵默认 `coverage_basis=self_reported_executed_ids_not_ledger_verified`，只表示自报格点 ID 的组合覆盖，不证明格点内断言已通过。可选 `executed_evidence` 显式提供 `cell/case_id/attempt_id`，并通过 `state_matrix.py --execution ledger-summary.json` 核对正式 outcome 的 `pass_fail_attempt_ids` 后，分别披露 `ledger_verified_cells`、`ledger_unverified_cells` 与 `evidence_issues`；PASS/FAIL 只表示该 attempt 已完成，不表示格点内全部断言通过。无效映射进入 `gap_view.unconfirmed/cell_execution_evidence_invalid`，summary 不兼容单列；不按名称猜映射，也不把 case 级最新状态当成历史 attempt 结果。矩阵始终 `evidence_reverified=false`，不重算事件链、证据文件哈希、断言或统计 |
 | 未覆盖参数对 | 三态：**已运行**：N 对未覆盖 / **未运行** / **不适用（附理由）**。取 `scripts/pairwise.py` 输出的 `missing_pairs` |
 | `combo` 路径数 | 取 `attack_coverage.py` 输出的 `path_type.combo`（CSV 的 `section=path_type` 行即有）；**零脚本改动**（复用现有导出）。组合也可能已在 `SCN-ADV` 场景侧完成——计数为 0 时先看对抗场景登记，不得据此判"组合未测" |
 | 高风险面攻击路径分布 | 逐面列已执行 `path_type`（取 `attack_coverage.py` CSV 的 `section=surface_path` 行）；三态沿用本表"未覆盖状态格点"行：已运行 / 未运行 / 不适用（附理由）。旧产物无 `surface_path` 行时写"不适用（旧攻击覆盖结论无此字段）"，**不得写 0** |

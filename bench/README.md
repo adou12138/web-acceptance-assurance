@@ -14,7 +14,10 @@ python bench/selfcheck.py             # 自检靶场与答案是否一致，约 
 ```
 python bench/fixtures/app/server.py --fixture 01   # 8771；02/03/04/06/99 依次 8772/8773/8774/8776/8779
 python bench/fixtures/selfcheck.py --deploy-record bench/fixtures/deploy-record.json
+# 无 Playwright 的环境可加 --skip-browser；记录会写 unprobed，不算浏览器 PASS。
 ```
+
+`selfcheck.py` 的 28 项是**接口/静态前置条件自检**，逐项在 `check_results[].layers` 标明 `api` 或 `static_precondition`；另有 `browser_probes` 记录真实 Chromium/Firefox 旅程。`dom_boundary_probe` 单独记录同源 iframe、open Shadow DOM、翻页后延迟控件和 DOM `<dialog>` 的真实点击/读回；跨域 iframe 与浏览器原生对话框明确为 `not_probed`，未运行的浏览器检查为 `unprobed`，均不得计入 PASS。PASS 只证明服务、缺陷入口和正常反例可达，**不等于执行方已检出，也不等于有效检出基线**。06 的浏览器注入只作用于当前路由上下文，撤销后应恢复；它验证注入机制，不替代执行方的 injected=true/false 归因评分。
 
 ## 目录
 
@@ -49,7 +52,8 @@ python bench/fixtures/selfcheck.py --deploy-record bench/fixtures/deploy-record.
 ## 已知不足（不要当成已解决）
 
 - **出题与解题是同一个会话**：本次四层的缺陷和答案都由实施方案的同一会话编写，不满足方案第 1 条「出题方不看探针」。`impl` 与 `outside` 两层需要在探针包定稿后，由不带上下文的独立会话重出一版；`answers/bench.json` 的 `independence` 字段登记了这一条。
-- **答案键的措辞依赖**：计分是词元匹配，`match_all` / `match_any` 选词偏紧会漏计真实检出，偏松会把相邻缺陷算成同一个。跑完第一轮基线要人工复核未命中的发现。
+- **答案键的措辞依赖**：`blind-eval/2.0` 支持显式条件组、有限同义词、否定语境和命中轨迹，但仍不是自然语言语义理解；未命中/near-miss 必须人工复核，不能把 `unmatched` 直接当臆造。新旧评分器结果缺共同 `scorer_sha256` 时不可直接比较。
+- **99 不再是独立 holdout**：其答案已被实现者读取并用于自检，只保留开发回归和对未见答案执行方的盲测用途；新准出留出集须由未参与实现者另行冻结。`bench/fixtures` 与 `docs/evals-baseline` 两套协议未统一前，分数不得直接拼接。
 - **规模小**：36 个缺陷、5 个模块，覆盖不了真实项目的权限体系、跨系统数据、性能与兼容矩阵。它量的是相对变化，不是绝对能力。
 - **`impl` 层有 6 条是补录的**：B-15 至 B-20 不是设计时埋的，是第一次基线运行里执行方找出来、原答案键漏收的真实缺陷。补录合规（规程允许「答案键缺失」裁定），但它们被发现的难度低于设计埋入的项。
 - **合法行为只有 6 个**：误报率的分母很小，一次误报就是 16.7%。只报计数，不报百分比。

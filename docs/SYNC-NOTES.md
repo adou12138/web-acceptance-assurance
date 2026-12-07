@@ -2571,3 +2571,36 @@ manifest 的 `standalone_html` 新增 `screenshots` 子对象（只增不改）�
 cases JSON；不宣称自包含门面是新的验收结论——它只呈现既有的 ledger-summary 与
 findings，不改变任何判定；不宣称门面防篡改——它和 CSV 清单一样可被手工改写，
 防线只是路径存在性与阶段会话边界。
+
+### 未发布工作区修复 · 自主探索与评测可信度（2026-12-05）
+
+本轮以“完全自主测试、深度探索且不遗漏需求问题”为目标，修复审核发现的 9 项问题；**未改变缺陷判定上限、required 断言池、默认抽样率、0.8 杀伤阈值、证据哈希或停机条件**。
+
+- **评分可信度**：`blind_eval.py` 升至 `blind-eval/2.0`，支持显式 `all_of/any_of/match_none`、有限同义表、同分句否定语境和逐条命中轨迹；score 增加 `scorer_version/scorer_sha256/answer_matches`，compare/AB/pair 对评分器缺失、评分器不一致、当前夹具哈希不匹配给出结构化不可比原因。历史 score 不回写、不重算。
+- **夹具口径**：04 正常装饰图改为 `alt=""`，LN-1 只抑制已正确声明空 alt 的反例；99 增加已删除记录列表与逐条恢复按钮，使彻底删除可从 UI 到达；02/04/06/99 答案键收紧必要条件，降低仅凭角色/浏览器/删除等背景词造成的误命中。
+- **99 退役**：实现者已读取其 hidden answers，`holdout=false`、`evaluation_status=retired_holdout_development_regression`。它只保留开发回归和对未见答案执行方的盲测用途，不再计入独立 holdout 或准出分母；新 holdout 必须由未参与实现者另行冻结。
+- **指纹主链接通**：探索条目/CSV 接受 `fingerprint`；观察桥接从内嵌或外部 `attackSurface` 派生指纹，支持历史摘要自动/显式汇总；`summarize` 只按风险→异常跟进→新颖度排序，执行器校验 ordered 与完整 ready 集合一致，禁止裁剪。`not-collected` 不生成假空指纹，并披露 frontier 未知。
+- **断言权重接通**：`assertion_mutation.py` 可从 design/attack-surface/ledger/plan 机械富化 `case_id→path_type`、`surf_id→risk`、FINISH/ADV→`oracle_source`，输出权重事实来源、冲突与 unresolved；无可靠事实仍为 1，全 1 时保持旧哈希顺序。
+- **dirty 闭环**：保留不可变 `dirty_case_ids`，新增 `pending_dirty_case_ids` 与处置明细。台账 outcome 增加最近有效 PASS/FAIL 的 attempt/status/time；精确 design_hash 或严格晚于 dirty_marked_at 的完成证据可关闭待办。无证据的自报 `rerun_done` 不关闭；deferred/amended 必须有原因与批准。FAIL 只表示重跑义务已执行，不抹首败/缺陷史，也不新增 dirty→covered 规则。
+- **来源完整性**：`gap-view/1.1` 增加 `coverage_status=complete/partial`、`missing_sources`、`sources_present`；`counts.total` 仍为实际条目数，partial 时不得解读为“零缺口”。
+- **靶场证据分层**：28 项接口/静态检查逐项记录 `api`/`static_precondition`；`browser_probes` 单独记录真实 Chromium/Firefox 旅程，未运行项为 `unprobed`。本轮 28/28 与 8 条浏览器旅程通过、部署 reset 读回一致，但这只证明入口和旅程可达，**不是检出率证据**。06 注入仅在浏览器路由上下文生效，撤销后恢复。
+
+**仍未关闭**：0-2 的“外部执行方有效检出基线”、0-3 的设计数据能力、0-4 隔离工作树 strict ≥3 run、0-5 复评均不能由本轮部署自检替代。`bench/fixtures` 与旧 E1 两套协议未统一前，分数不得拼接或直接比较。
+
+**同日完整项目审计追加修复（未发布）**：
+
+- **自主探索防假收敛**：唯一 BLOCKED/SKIPPED 不再得到 `ready=0,blocked=0,convergence=true`；所有带阻塞原因的未执行项去重计入 blocked，SKIPPED 只有明确 `view_scope/not_applicable` 豁免才单独承认。历史指纹只取历史 PASS/FAIL，BLOCKED/SKIPPED→PASS 算新执行；支持重复 `--history-report` 与显式 `fingerprint_history`，历史仅排序、不裁剪 ready。
+- **观察与控件对账**：OBS-ACT 增补 action/target/before/after 契约，缺字段标 `collection_state=partial` 和 blind spot；空 action、证据文件缺失/未核实不再静默计入完整覆盖。攻击面读取 `coverage.totalNodes/scannedNodes/truncated`，库存不完整时生成显式缺口；`totalNodes` 不等于控件总数，无 `controls_total` 时不声称全量控件覆盖率。
+- **需求未决项不丢失**：评审桥接把 blocking/pending 正文、假设、来源、责任、下一步及 AC 回链写入 `open_questions/open_question_ids`；`gap_view.py` 继续列入 `unconfirmed/open_question_unresolved`，无需求链接时标 `requirement_unlinked`，重复 ID、非法条目和状态冲突均保留。它们不是自动确认的产品缺陷。后续已增加 blocking 交接/复核门禁：未解决或状态冲突的 blocking 拒绝进入执行，最终 check-verdict 重读当前 review/cases；普通 pending 只 warning。已解决项保留审计记录但不重新阻断功能/AC；`go_ahead` 仍是独立范围决定，不因问题解除而自动扩范围。批量 aggregate 保留未决项 ID 清单，非法结构显式披露。
+- **状态豁免不能自批消失**：`state_matrix.py` 与 gap_view 对只有 `reason`、只有 `approved_by`、Agent 自批、空审批明细或批准记录互相冲突的排除项保留 `pending_exclusions`/`unconfirmed`，仍计入未覆盖与取值缺口；有效排除须非 Agent `approved_by` 加显式批准状态。零自报执行格点新增 `no_executed_cells`，即使全部其余格点已批准排除也不得显示实测“通过”；pending/excluded 列表中的缺失 ID 异常行逐条保留，不按空 ID 合并。新增 `coverage_basis=self_reported_executed_ids_not_ledger_verified`，明确矩阵不验证格点内结论。批准字段可防朴素自批，但无签名时不证明屏幕后的真实身份。
+- **交付与轮次**：delivery manifest 核对 summary round、baseline design/context 与 events round；多轮无法唯一绑定即失败，`--round` 不能覆盖 summary 声明的其他轮次。`ledger summary --out` 默认独占新建、`--force` 原子替换。绑定不证明 summary/events 被一致伪造，也不重算统计。
+- **dirty/缩减/req_issue**：`rerun_done` 必须有本 case 的有效完成尝试，伪 ATT、他 case 或仅 BEGIN 不能关闭；缩减状态按事件末次有效状态，新的有证据验证才能恢复；req_issue 候选跨 attribute/reason 合并并保留来源，无需求引用者进入 unlinked。
+- **评测可比性**：blind_eval 校验 fixture×arm×repeat 完整网格、重复坐标/run_id、预算与身份；FP/overall 排除未裁定配对，隔离扫描排除评测者评分/裁定目录，执行文件泄漏使相关 run 无效。eval_cases 增加稳定题目 hash，不可比退出码 3，真实退化仍为 1，输入错误为 2。
+- **phase 防洗白**：缺少非空 digest 直接拒绝，不自动补算摘要继承旧批准；极旧或摘要被删的状态须重建并重新放行。
+- **S10 边界**：独立 `delivery_ledger_binding.py` 不再静默跳过坏 JSON；有链字段的事件必须通过正式 `read_events()` 的 digest/seq/previous 校验，篡改不得降级为旧格式。无链旧事件仅标 `case_id_presence_only` 且结论上限“待核实”；合法链标 `chain_verified=true`。明确 NOT_RUN 行不要求伪造 FINISH，其余非 NOT_RUN 行仍须有完成事件。此工具不重算证据哈希、断言或 summary，`evidence_reverified=false`，证据以 ledger-summary 为准；`read_events()` 支持传入具体事件文件路径，自定义文件名不会误验同目录固定的 `events.jsonl`。
+
+**2026-12-06 续审补齐（未发布）**：
+
+- **S10 接入交付**：存在执行结果 CSV（`*执行结果*.csv`/`ledger-*.csv`）时，delivery build/verify 自动运行 S10；缺 FINISH、事件链损坏、事件缺失/轮次不唯一均形成交付缺口，旧无链事件仅 `legacy_id_only` 并产生 `s10_chain_unverified`。verify 会重新发现打包后新增/替换的 CSV，未重新总装即报 `ledger_csv_unregistered`；没有 CSV 为 `not_applicable`，不要求另造重复表格。S10 仍只做用例完成事件与链完整性核对，不重算断言/证据哈希/统计。
+- **格点证据可选验真**：`state_matrix.py` 支持 `executed_evidence` 与 `--execution ledger-summary.json`，按显式 `cell/case_id/attempt_id` 核对 `pass_fail_attempt_ids`，输出 `ledger_verified_cells/ledger_unverified_cells/evidence_issues`；无效映射进入 gap_view `unconfirmed`。不按名称猜测、不把 case 最新 PASS 摊给历史 attempt；summary 新增 `attempt_results` 保留每次 PASS/FAIL 的真实归属，旧 summary 缺该映射时 `result=null` 而非冒用当前状态。矩阵仍不证明格点内全部断言通过，`evidence_reverified=false`。
+- **DOM 边界实测**：新增独立回环 `dom_boundary_server.py`/`dom_boundary_probe.py`，同源 iframe、open Shadow DOM、翻页后延迟控件、DOM `<dialog>` 均需真实点击和 UI/服务端双读回才记 observed；跨域 iframe 与浏览器原生对话框明确 not_probed。已接入 `bench/fixtures/selfcheck.py` 和部署记录，浏览器不可用为 unprobed，不计 PASS；可用但交互失败为硬失败。该结果只证明探针可达，不证明生产采集器已穿透所有边界。

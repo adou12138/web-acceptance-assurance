@@ -56,6 +56,15 @@ class ChangeImpactTests(unittest.TestCase):
                          sorted(c["id"] for c in result["selected_cases"]))
         self.assertTrue(all(c["dirty"] is True for c in result["selected_cases"]))
 
+    def test_result_binds_exact_design_hash_for_post_change_execution_checks(self):
+        import hashlib
+        expected = hashlib.sha256(json.dumps(
+            self.design, ensure_ascii=False, sort_keys=True,
+            separators=(",", ":"), allow_nan=False).encode("utf-8")).hexdigest()
+        result = self.module.analyze(self.design, self.changes)
+        self.assertEqual(result["design_hash"], expected)
+        self.assertNotIn("generated_at", result)  # 保持同输入输出确定、可复算
+
     def test_changed_requirements_between_detects_revision_and_addition(self):
         revised = copy.deepcopy(self.design)
         revised["requirements"][0]["name"] = "Renamed requirement"

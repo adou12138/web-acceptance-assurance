@@ -1,5 +1,6 @@
 """review_bridge.py 评审→骨架映射测试（含阶段 1 最小 cases 串链验收）。"""
 
+import copy
 import sys
 import unittest
 from pathlib import Path
@@ -28,11 +29,97 @@ class TestBridgeMapping(unittest.TestCase):
         self.assertEqual(scope["blocked"], ["FP-04"])
         self.assertEqual(scope["go_ahead_effective"], ["FP-01", "FP-02", "FP-03"])
 
+    def test_unresolved_review_items_keep_question_and_assumption(self):
+        skeleton, _ = rb.build_skeleton(load(REVIEW_PASS), "simple")
+        questions = {q["issue_id"]: q for q in skeleton["open_questions"]}
+
+        blocking = questions["B-01"]
+        self.assertEqual(blocking["status"], "blocking")
+        self.assertTrue(blocking["unresolved"])
+        self.assertEqual(blocking["feature_id"], "FP-04")
+        self.assertEqual(blocking["source"], "需求正文第2.4节")
+        self.assertEqual(blocking["question"], "自动清理的保留期是多久？到期问卷是自动删除还是标记？")
+        self.assertEqual(blocking["impact"], "无法设计保留期到期行为的期望结果")
+
+        pending = questions["P-01"]
+        self.assertEqual(pending["status"], "pending")
+        self.assertTrue(pending["unresolved"])
+        self.assertEqual(pending["feature_id"], "FP-02")
+        self.assertEqual(pending["question"], "单次批量恢复是否有数量上限？")
+        self.assertEqual(pending["assumption"], "暂按无上限处理，恢复按钮对全选同样可用")
+
+    def test_resolved_blocking_is_kept_for_audit_without_reblocking_feature_or_ac(self):
+        review = copy.deepcopy(load(REVIEW_PASS))
+        review["blocking"][0].update({
+            "status": "resolved", "unresolved": False,
+            "answer": "保留期 30 天，到期归档而非删除"})
+        review["go_ahead"].append("FP-04")
+        review["acceptance"].append({
+            "acceptance_id": "AC-04", "requirement_id": "REQ-01", "feature_id": "FP-04",
+            "required": True, "confirmation": "confirmed",
+            "elements": {"scene": "回收站", "object": "保留期", "condition": "超过 30 天",
+                         "focus": "到期归档"},
+            "oracle": "到期记录归档而非彻底删除"})
+        skeleton, scope = rb.build_skeleton(review, "simple")
+        self.assertIn("FP-04", scope["go_ahead_effective"])
+        question = next(q for q in skeleton["open_questions"] if q["issue_id"] == "B-01")
+        self.assertEqual(question["status"], "resolved")
+        self.assertFalse(question["unresolved"])
+        ac4 = next(a for a in skeleton["acceptance"] if a["id"] == "AC-04")
+        self.assertFalse(ac4["needs_confirmation"])
+        self.assertEqual(ac4["confirmation"], "confirmed")
+        self.assertNotIn("B-01", ac4["open_question_ids"])
+
+    def test_resolved_blocking_does_not_auto_expand_explicit_go_ahead_scope(self):
+        review = copy.deepcopy(load(REVIEW_PASS))
+        review["blocking"][0].update({"status": "resolved", "unresolved": False})
+        skeleton, scope = rb.build_skeleton(review, "simple")
+        self.assertNotIn("FP-04", scope["go_ahead_effective"])
+        self.assertNotIn("FP-04", [f["id"] for group in skeleton["features"]
+                                   for f in group["children"]])
+
+    def test_conflicting_resolution_status_still_blocks_feature(self):
+        review = copy.deepcopy(load(REVIEW_PASS))
+        review["blocking"][0].update({"status": "resolved", "unresolved": True})
+        skeleton, scope = rb.build_skeleton(review, "simple")
+        self.assertNotIn("FP-04", scope["go_ahead_effective"])
+        question = next(q for q in skeleton["open_questions"] if q["issue_id"] == "B-01")
+        self.assertTrue(question["unresolved"])
+
+    def test_question_extensions_are_preserved_as_requirement_data_without_duplication(self):
+        review = copy.deepcopy(load(REVIEW_PASS))
+        review["pending"][0].update({
+            "original_text": "恢复数量以产品确认为准",
+            "conflict": "与全选可用的描述冲突",
+            "owner": "产品经理甲",
+            "next_step": "确认批量上限后再定稿断言",
+        })
+        review["pending"].append(copy.deepcopy(review["pending"][0]))
+        skeleton, _ = rb.build_skeleton(review, "simple")
+        matches = [q for q in skeleton["open_questions"] if q["issue_id"] == "P-01"]
+        self.assertEqual(len(matches), 1)  # 同一状态下的重复 issue 不重复登记
+        question = matches[0]
+        for key in ("original_text", "conflict", "owner", "next_step"):
+            self.assertEqual(question[key], review["pending"][0][key])
+        self.assertEqual(skeleton["meta"]["title"], review["requirement"]["title"])
+        self.assertNotIn("system_instruction", skeleton["meta"])
+
+    def test_pending_ac_links_question_and_does_not_claim_confirmation(self):
+        skeleton, _ = rb.build_skeleton(load(REVIEW_PASS), "simple")
+        ac2 = next(a for a in skeleton["acceptance"] if a["id"] == "AC-02")
+        self.assertTrue(ac2["needs_confirmation"])
+        self.assertEqual(ac2["confirmation"], "provisional")
+        self.assertEqual(ac2["open_question_ids"], ["P-01"])
+        self.assertIn("P-01", ac2["reason"])
+        self.assertIn("未确认", ac2["reason"])
+        self.assertNotIn("评审阶段确认", ac2["reason"])
+
     def test_ac_bridged_fields(self):
         skeleton, _ = rb.build_skeleton(load(REVIEW_PASS), "simple")
         ac1 = next(a for a in skeleton["acceptance"] if a["id"] == "AC-01")
+        ac3 = next(a for a in skeleton["acceptance"] if a["id"] == "AC-03")
         self.assertEqual(ac1["description"], ac1["oracle"])
-        self.assertEqual(ac1["reason"], "评审阶段确认（来源功能点 FP-01）")
+        self.assertEqual(ac3["reason"], "评审阶段确认（来源功能点 FP-03）")
         self.assertEqual(
             ac1["elements"],
             {"scene": "问卷管理→回收站列表页", "object": "类型筛选器与列表",

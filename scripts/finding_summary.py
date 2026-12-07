@@ -18,7 +18,9 @@ entry/role/result_code/reproduced/minimization）在此宽松解析——缺省�
 - 最小化状态：只有 verified_minimal 可标"已最小化"，且必须绑定具体样本证据
   （minimization_evidence 非空，引用被保留的样本事件）；只打标签不带证据的
   标签单独披露（minimization_evidence_missing），不冒充已最小化；
-  缩减失败（reduce_failed）不撤销首败，状态不得标 verified_minimal；
+  缩减失败（reduce_failed）不撤销首败；最小化状态按事件输入（JSONL 追加）顺序
+  取末次有效状态：失败会撤销此前 verified_minimal，之后新的带证据验证成功才可恢复；
+  历史 reduce_failed 事件仍单独披露；
 - 预算字段：probes_used（该候选的事件/探针数）、evidence_count（证据路径总数）。
 
 CLI：
@@ -141,7 +143,8 @@ def summarize(events, reviews):
     for finding_id in sorted(clusters):
         rows = [e for e in events if _field(e, "finding_id") == finding_id]
         minimized = ""
-        reduce_failed = False
+        status_event_id = ""
+        reduce_failed_events = []
         evidence_missing = []
         probes_used = len(rows)
         evidence_count = sum(len(e.get("evidence_paths") or []) for e in rows)
@@ -149,18 +152,20 @@ def summarize(events, reviews):
         successes = sum(1 for e in rows if e.get("reproduced") is True)
         for event in rows:
             status = _field(event, "minimization")
+            event_id = _field(event, "event_id") or "(无事件ID)"
             if status == "verified_minimal":
                 evidence = event.get("minimization_evidence")
                 if isinstance(evidence, list) and evidence:
                     # 已最小化必须绑定具体样本证据，只打标签不算数。
+                    # 事件按 JSONL 追加顺序处理；只有其后的新状态才能改变结论。
                     minimized = "verified_minimal"
+                    status_event_id = event_id
                 else:
-                    evidence_missing.append(_field(event, "event_id") or "(无事件ID)")
+                    evidence_missing.append(event_id)
             elif status == "reduce_failed":
-                reduce_failed = True
-        if reduce_failed:
-            # 缩减失败不撤销首败：状态不得标 verified_minimal，首败样本已保留在簇内
-            minimized = "reduce_failed" if minimized != "verified_minimal" else minimized
+                reduce_failed_events.append(event_id)
+                minimized = "reduce_failed"
+                status_event_id = event_id
         candidate = {
             "finding_id": finding_id,
             "verdict": verdict_by_finding.get(finding_id, "unreviewed"),
@@ -191,6 +196,8 @@ def summarize(events, reviews):
             ],
             "reproduction": {"successes": successes, "attempts": attempts, "rate": _rate(successes, attempts)},
             "minimization": minimized or None,
+            "minimization_status_event_id": status_event_id or None,
+            "minimization_reduce_failed_events": reduce_failed_events or None,
             "minimization_evidence_missing": evidence_missing or None,
             "budget": {"probes_used": probes_used, "evidence_count": evidence_count},
         }
@@ -218,6 +225,8 @@ def summarize(events, reviews):
             "复现率分母含失败尝试；失败聚类与复现条件分组分开，结果码变化不拆散复测分母",
             "复核多条时判定认追加顺序末条（与门禁折叠口径一致）",
             "verified_minimal 必须绑定 minimization_evidence 样本证据，缺证据的标签单独披露",
+            "最小化状态按事件追加顺序取末次有效状态；reduce_failed 可撤销此前 verified_minimal，"
+            "只有其后新的带证据验证成功才可恢复，历史失败事件见 minimization_reduce_failed_events",
         ],
     }
 

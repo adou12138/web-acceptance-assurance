@@ -125,6 +125,29 @@ def requires_approval(kind):
     return str(kind) != "readonly_lead"
 
 
+def explicit_approval(record):
+    """是否存在显式批准事实；申请人/责任人字段本身不等于批准。
+
+    统一供 dirty 处置、状态格点排除等"延期/不适用"记录复用：
+    接受 approved=true、approval_status=approved、approval=true 或
+    approval.status=approved；phase 记录的顶层 status=approved 还须有
+    非空 approval 明细，避免仅把申请状态改名就继承批准。
+    """
+    if not isinstance(record, dict):
+        return False
+    if record.get("approved") is True or record.get("approval_status") == "approved":
+        return True
+    approval = record.get("approval")
+    if approval is True:
+        return True
+    if isinstance(approval, dict) and approval.get("status") == "approved":
+        return True
+    if record.get("status") == "approved":
+        # 顶层状态必须有非空审批明细；{} 或 null 不能把申请/修订自动洗成已批准。
+        return (isinstance(approval, dict) and bool(approval)) or approval is True
+    return False
+
+
 def is_blocking(record):
     """一条修订记录当前是否阻断阶段推进（phase_gate 与 execution_ledger 共用）。
 

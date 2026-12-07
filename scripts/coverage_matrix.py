@@ -25,9 +25,15 @@
 
 import argparse
 import datetime as _dt
+import importlib.util
 import json
 import sys
 from pathlib import Path
+
+_fingerprint_spec = importlib.util.spec_from_file_location(
+    "coverage_design_fingerprint", Path(__file__).with_name("design_fingerprint.py"))
+_fingerprint_module = importlib.util.module_from_spec(_fingerprint_spec)
+_fingerprint_spec.loader.exec_module(_fingerprint_module)
 
 DEFAULT_POLICY = (Path(__file__).resolve().parents[1] / "skills" / "case-generator"
                   / "config" / "policy.json")
@@ -420,7 +426,8 @@ def build_matrix(cases, policy=None, source=None):
         "generated_at": _dt.datetime.now().astimezone().isoformat(timespec="seconds"),
         "source": str(source) if source else "",
         "design_basis": {"id": str(meta.get("id") or ""),
-                         "version": str(meta.get("version") or "")},
+                         "version": str(meta.get("version") or ""),
+                         "design_hash": _fingerprint_module.fingerprint(cases)},
         "applicability_declared": bool(cases.get("applicability")),
         "counts": {
             "testcases": len([c for c in (cases.get("testcases") or []) if isinstance(c, dict)]),

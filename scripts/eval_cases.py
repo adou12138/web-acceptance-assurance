@@ -20,9 +20,15 @@
 **能力边界（必须如实披露）**：本脚本不判断"用例是否抓到了真缺陷"，那需要真实执行与缺陷证据；
 语义质量只能靠评审抽检与独立检出评测。基线相同不代表质量相同。
 
+题目身份与整文件输入指纹分开记录：前者只覆盖 meta 与 requirements（排除统计、
+schema 版本、来源路径和确认状态），features/acceptance/scenarios/applicability/
+testcases 等待评资产不参与；后者只用于兼容旧基线的精确同文件匹配。
+
 用法：
     python scripts/eval_cases.py --cases <cases JSON> --out <报告 csv> [--baseline <json>] [--save-baseline <json>]
-退出码：0=评分完成（有基线时差异在阈值内）；1=与基线存在超阈值退化；2=用法/输入错误。
+退出码：0=评分完成（有可比基线时差异在阈值内）；1=可比基线存在超阈值退化；
+        2=用法/输入错误；3=基线与当前输入的题目身份、schema 或评分口径不可比。
+        不可比时不确认退化，原始差异只放入 unconfirmed_differences 供参考。
 """
 
 import argparse
@@ -30,6 +36,7 @@ import csv
 import hashlib
 import importlib.util
 import json
+import math
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -47,7 +54,16 @@ DEGRADE_KEYS = LOWER_IS_WORSE + HIGHER_IS_WORSE
 # 否则换一份用例也能拿来比，指标对不上时无从判断是退化还是换题了。
 BASELINE_SCHEMA = "case-eval-baseline/2"
 METRICS_SCHEMA = "case-eval-metrics/1"
+QUESTION_IDENTITY_SCHEMA = "case-question-identity/1"
 TOOL_VERSION = "2"
+EXIT_INCOMPARABLE = 3
+BASELINE_NOT_PROVIDED = object()
+# 题目只取 meta + requirements。features/acceptance/scenarios/applicability/
+# testcases 是从题目生成、供本工具评分的资产，其变化不能被误报为“换题”。
+QUESTION_META_IGNORED_KEYS = frozenset({
+    "stats", "schema_version", "application_version", "legacy_source",
+})
+REQUIREMENT_IGNORED_KEYS = frozenset({"source", "confirmation"})
 
 
 def _load_module(name, path):
@@ -175,14 +191,153 @@ def diff_detail(current, baseline):
 def _read_baseline(payload):
     """读基线，兼容两种格式。
 
-    - 新格式（`case-eval-baseline/2`）：含 metrics / detail / input 指纹；
+    - 结构化格式：含 metrics / detail / input / question_identity；
     - 旧格式（顶层即指标，如 fixture-12.json）：只有指标，条目级定位不可用。
 
-    旧格式**保留可用**：M10 要求保留 fixture-12，它是历史口径的锚点。
+    旧指标仍可读取，但是否可用于退化判定由 assess_comparability 决定；
+    缺少题目身份时不能默认同题。
     """
-    if isinstance(payload, dict) and isinstance(payload.get("metrics"), dict):
-        return payload.get("metrics") or {}, payload.get("detail"), payload
-    return dict(payload or {}), None, None
+    if isinstance(payload, dict) and "metrics" in payload:
+        metrics = payload.get("metrics")
+        return metrics if isinstance(metrics, dict) else {}, payload.get("detail"), payload
+    if isinstance(payload, dict):
+        return dict(payload), None, None
+    return {}, None, None
+
+
+def _canonical_requirement(requirement):
+    if not isinstance(requirement, dict):
+        return requirement
+    return {key: value for key, value in sorted(requirement.items())
+            if key not in REQUIREMENT_IGNORED_KEYS}
+
+
+def question_fingerprint(cases):
+    """稳定的题目身份：meta + requirements 规范化 JSON 的 sha256。
+
+    不依赖文件路径、JSON 键顺序或数组顺序；待评设计/用例的改善和退化不会
+    改变题目身份。需求来源与确认状态属于过程元数据，也不改变业务题面。
+    """
+    if not isinstance(cases, dict):
+        cases = {}
+    meta = cases.get("meta")
+    if isinstance(meta, dict):
+        meta = {key: value for key, value in sorted(meta.items())
+                if key not in QUESTION_META_IGNORED_KEYS}
+    requirements = cases.get("requirements")
+    if isinstance(requirements, list):
+        requirements = sorted(
+            (_canonical_requirement(item) for item in requirements),
+            key=lambda item: json.dumps(item, ensure_ascii=False, sort_keys=True,
+                                        default=str))
+    question = {"meta": meta, "requirements": requirements}
+    canonical = json.dumps(question, ensure_ascii=False, sort_keys=True,
+                           separators=(",", ":"), default=str)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _valid_sha256(value):
+    return isinstance(value, str) and len(value) == 64 and all(
+        char in "0123456789abcdef" for char in value.lower())
+
+
+def assess_comparability(cases, input_sha, baseline_doc, baseline_metrics):
+    """返回是否可比、机器可读原因、说明与题目身份状态。
+
+    有新题目 hash 时按内容判断；旧基线只有整文件 sha256 时，仅在当前文件
+    字节完全相同的情况下兜底证明同题。hash 不同不再直接断言“换题”，因为
+    testcases 变化也会改变整文件 hash；无法证明同题时统一为 unknown。
+    """
+    if baseline_doc is BASELINE_NOT_PROVIDED:
+        return True, [], [], {"schema": QUESTION_IDENTITY_SCHEMA,
+                              "current_sha256": question_fingerprint(cases),
+                              "baseline_sha256": None, "status": "not_requested"}
+
+    reasons, notes = [], []
+    if not isinstance(baseline_doc, dict):
+        return False, ["baseline_schema_invalid"], \
+            ["基线 JSON 顶层必须是对象：schema 无效，无法比较"], {
+                "schema": QUESTION_IDENTITY_SCHEMA,
+                "current_sha256": question_fingerprint(cases),
+                "baseline_sha256": None, "status": "unknown",
+                "exact_input_match": False}
+    identity = baseline_doc.get("question_identity") or {}
+    if not isinstance(identity, dict):
+        identity = {}
+        reasons.append("question_identity_invalid")
+        notes.append("基线 question_identity 不是对象：题目身份 unknown")
+    base_identity_schema = identity.get("schema")
+    if base_identity_schema and base_identity_schema != QUESTION_IDENTITY_SCHEMA:
+        reasons.append("question_identity_schema_mismatch")
+        notes.append(f"基线题目身份 schema 为 {base_identity_schema}，"
+                     f"本次为 {QUESTION_IDENTITY_SCHEMA}：身份口径不可比")
+    base_question = identity.get("sha256")
+    current_question = question_fingerprint(cases)
+    input_doc = baseline_doc.get("input")
+    exact_input = input_doc.get("sha256") if isinstance(input_doc, dict) else None
+    exact_match = _valid_sha256(exact_input) and exact_input.lower() == input_sha
+    status = "unknown"
+
+    if _valid_sha256(base_question):
+        if base_question.lower() == current_question:
+            status = "matched"
+        else:
+            status = "different"
+            reasons.append("question_identity_mismatch")
+            notes.append("基线与当前 cases 的题目/需求身份指纹不同：不是同一题，"
+                         "指标差异不得解释为退化")
+    elif exact_match:
+        status = "matched_exact_input"
+    else:
+        reasons.append("question_identity_missing")
+        notes.append("旧基线缺少题目身份，且当前输入与其整文件 sha256 不匹配："
+                     "question identity unknown，无法证明同题，不做退化判定")
+
+    structured = isinstance(baseline_doc.get("metrics"), dict)
+    base_metrics_schema = baseline_doc.get("metrics_schema")
+    if structured and base_metrics_schema != METRICS_SCHEMA:
+        reasons.append("metrics_schema_mismatch")
+        notes.append(f"基线指标 schema 为 {base_metrics_schema or 'unknown'}，"
+                     f"本次为 {METRICS_SCHEMA}：指标定义/口径不可比")
+    base_version = baseline_doc.get("tool_version")
+    if structured and (base_version is None or str(base_version) != TOOL_VERSION):
+        reasons.append("tool_version_mismatch")
+        notes.append(f"基线工具 eval_cases 版本为 {base_version or 'unknown'}，"
+                     f"本次为 v{TOOL_VERSION}：评分口径未知或可能已调整")
+    elif not structured and base_version is not None and str(base_version) != TOOL_VERSION:
+        reasons.append("tool_version_mismatch")
+        notes.append(f"基线由 eval_cases v{base_version} 生成，本次为 v{TOOL_VERSION}："
+                     "评分口径可能已调整")
+    base_baseline_schema = baseline_doc.get("schema")
+    if base_baseline_schema and base_baseline_schema != BASELINE_SCHEMA:
+        reasons.append("baseline_schema_mismatch")
+        notes.append(f"基线 schema 为 {base_baseline_schema}，本次为 {BASELINE_SCHEMA}")
+
+    if not isinstance(baseline_metrics, dict):
+        reasons.append("baseline_metrics_invalid")
+        notes.append("基线 metrics 不是对象：无法按同一指标口径比较")
+        baseline_metrics = {}
+    missing_metric_keys = sorted(set(DEGRADE_KEYS) - set(baseline_metrics))
+    if missing_metric_keys and "metrics_schema_mismatch" not in reasons:
+        reasons.append("baseline_metrics_incomplete")
+        notes.append("基线缺少退化判定指标：" + "、".join(missing_metric_keys))
+    invalid_metric_keys = sorted(
+        key for key in DEGRADE_KEYS
+        if key in baseline_metrics and (
+            isinstance(baseline_metrics[key], bool)
+            or not isinstance(baseline_metrics[key], (int, float))
+            or not math.isfinite(baseline_metrics[key])))
+    if invalid_metric_keys:
+        reasons.append("baseline_metrics_invalid")
+        notes.append("基线指标不是有限数值：" + "、".join(invalid_metric_keys))
+
+    return not reasons, reasons, notes, {
+        "schema": QUESTION_IDENTITY_SCHEMA,
+        "current_sha256": current_question,
+        "baseline_sha256": base_question if _valid_sha256(base_question) else None,
+        "status": status,
+        "exact_input_match": exact_match,
+    }
 
 
 def compare(current, baseline):
@@ -220,7 +375,7 @@ def main():
     input_sha = hashlib.sha256(cases_text.encode("utf-8")).hexdigest()
     current = metrics(cases, policy)
     current_detail = detail(cases, policy)
-    baseline_metrics, baseline_detail, baseline_doc = {}, None, None
+    baseline_metrics, baseline_detail, baseline_doc = {}, None, BASELINE_NOT_PROVIDED
     if args.baseline:
         try:
             baseline_doc = json.loads(Path(args.baseline).read_text(encoding="utf-8-sig"))
@@ -228,26 +383,16 @@ def main():
             print(f"基线读取失败：{exc}", file=sys.stderr)
             return 2
         baseline_metrics, baseline_detail, _ = _read_baseline(baseline_doc)
-    worse = compare(current, baseline_metrics)
+    comparable, reasons, comparability_notes, identity = assess_comparability(
+        cases, input_sha, baseline_doc, baseline_metrics)
+    # 不可比原因可能是指标类型损坏；此时连参考差值也不能机械比较。
+    can_calculate = not any(reason in {"baseline_metrics_invalid",
+                                       "baseline_metrics_incomplete"}
+                            for reason in reasons)
+    differences = compare(current, baseline_metrics) if can_calculate else {}
+    worse = differences if comparable else {}
     located = diff_detail(current_detail, baseline_detail)
-    # 输入与版本固定：基线记了输入指纹与工具版本，输入不同或工具换版时，
-    # 机械指标口径可能已变——此时仍给出差异供人看，但标明不可直接当退化判定。
-    comparable = True
-    comparability_notes = []
-    if baseline_doc:
-        base_input = (baseline_doc.get("input") or {}).get("sha256")
-        if base_input and base_input != input_sha:
-            comparable = False
-            comparability_notes.append(
-                "基线与本次输入的指纹不同（换题了）：机械指标口径可能已变，"
-                "差异结果仅供参考，不得直接当退化判定")
-        base_version = baseline_doc.get("tool_version")
-        if base_version and str(base_version) != TOOL_VERSION:
-            comparable = False
-            comparability_notes.append(
-                f"基线由 eval_cases v{base_version} 生成，本次为 v{TOOL_VERSION}："
-                "评分口径可能已调整")
-    else:
+    if baseline_doc is BASELINE_NOT_PROVIDED:
         comparability_notes.append("未提供基线：本次只有评分，没有对照")
     if args.out:
         out = Path(args.out)
@@ -259,9 +404,13 @@ def main():
             for key, value in current.items():
                 before = baseline_metrics.get(key, "")
                 writer.writerow([key, value, before, _delta(key, value, before), locator.get(key, "")])
-            writer.writerow(["degraded", len(worse), "", "", ""])
+            writer.writerow(["degraded", len(worse) if comparable else "unknown", "", "",
+                             "" if comparable else "基线不可比，差异未确认为退化"])
+            writer.writerow(["comparable", str(comparable).lower(), "", "",
+                             "；".join(reasons)])
     if args.out_diff:
-        _write_diff_csv(Path(args.out_diff), located, current_detail, baseline_detail)
+        _write_diff_csv(Path(args.out_diff), located, current_detail, baseline_detail,
+                        comparable=comparable, reasons=reasons)
     if args.save_baseline:
         path = Path(args.save_baseline)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -271,16 +420,25 @@ def main():
             "tool_version": TOOL_VERSION,
             "scored_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
             "input": {"path": str(args.cases), "sha256": input_sha},
+            "question_identity": {
+                "schema": QUESTION_IDENTITY_SCHEMA,
+                "sha256": question_fingerprint(cases),
+            },
             "metrics": current,
             "detail": current_detail,
         }, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps({"metrics": current, "degraded": worse,
+                      "unconfirmed_differences": {} if comparable else differences,
                       "detail": located,
                       "comparable": comparable,
+                      "incomparable_reasons": reasons,
+                      "case_identity": identity,
                       "comparability_notes": comparability_notes,
                       "input_sha256": input_sha,
                       "note": "机械指标；语义质量需评审抽检，基线相同不代表质量相同"},
                      ensure_ascii=False))
+    if baseline_doc is not BASELINE_NOT_PROVIDED and not comparable:
+        return EXIT_INCOMPARABLE
     return 1 if worse else 0
 
 
@@ -316,12 +474,16 @@ def _locator_summary(located, worse):
     return mapping
 
 
-def _write_diff_csv(path, located, current_detail, baseline_detail):
+def _write_diff_csv(path, located, current_detail, baseline_detail,
+                    comparable=True, reasons=None):
     """条目级差异明细 CSV：结构、覆盖、断言三处逐条列出。"""
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8-sig", newline="") as stream:
         writer = csv.writer(stream)
         writer.writerow(["维度", "变化", "定位", "说明"])
+        if not comparable:
+            writer.writerow(["可比性", "不可比，差异未确认为退化", "",
+                             "；".join(reasons or [])])
         if not located.get("comparable"):
             writer.writerow(["全部", "不可定位", "", located.get("reason") or "基线缺条目级摘要"])
             return

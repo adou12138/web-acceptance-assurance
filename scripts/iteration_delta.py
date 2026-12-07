@@ -144,12 +144,18 @@ def round_delta(events, plan_surfaces=None, since_seq=0, plan_adv_ids=None):
     since = int(since_seq or 0)
     records = attempts(events)
     prior = [record for record in records.values() if record["seq"] <= since]
+    # attempt_id 去重与 seq 水位线保持原义；只有 PASS/FAIL 是有效完成记录，
+    # 才能形成重放签名、case×surf 历史、证据复用与输入变体基线。
     prior_ids = {record["attempt_id"] for record in prior}
-    prior_signatures = {signature(record) for record in prior}
+    completed_prior = [record for record in prior
+                       if record["status"] in EXECUTED_STATUSES]
+    prior_signatures = {signature(record) for record in completed_prior}
     # 无 ADV 关联的执行按 case×surf 判重放：同面曾打过（无论带不带 ADV），
     # 再补一条不带 adv_id 的执行不构成新签名——堵「摘掉 adv_id 重跑」绕过。
-    prior_faces = {(record["case_id"], record["surf_id"]) for record in prior}
-    prior_evidence = {digest for record in prior for digest in record["evidence_sha256"]}
+    prior_faces = {(record["case_id"], record["surf_id"])
+                   for record in completed_prior}
+    prior_evidence = {digest for record in completed_prior
+                      for digest in record["evidence_sha256"]}
 
     # 同一签名在本轮内也只算一次：两条同签名的 FINISH 是重放，
     # 不能因为其中一条的截图哈希不同就变成两次「新增」。
@@ -158,7 +164,7 @@ def round_delta(events, plan_surfaces=None, since_seq=0, plan_adv_ids=None):
     seen_faces = set(prior_faces)
     # 签名 → 已出现过的输入哈希集（历史 + 本轮）：判定「同签名换新输入重打」用。
     signature_inputs = {}
-    for record in prior:
+    for record in completed_prior:
         if record["input_digest"]:
             signature_inputs.setdefault(signature(record), set()).add(record["input_digest"])
     variant_retries = []

@@ -140,7 +140,105 @@ def _performance_item(payload, requirement_ids, page, viewport, role, evidence_p
     }
 
 
-def build_items(payload, target_url, requirement_ids, role, source_path, performance_evidence=()):
+def _integer(value):
+    return value if type(value) is int and value >= 0 else None
+
+
+def inventory_completeness(coverage=None, surface=None):
+    """归一化 DOM 盘点边界；totalNodes 不是控件总数，调用方不得据此推算控件覆盖率。"""
+    surface = surface if isinstance(surface, dict) else {}
+    candidates = [coverage, surface.get("coverage"), surface.get("scan"), surface]
+    total = scanned = None
+    truncated = None
+    for candidate in candidates:
+        if not isinstance(candidate, dict):
+            continue
+        if total is None:
+            total = _integer(candidate.get("totalNodes", candidate.get("totalElements")))
+        if scanned is None:
+            scanned = _integer(candidate.get("scannedNodes", candidate.get("scannedElements")))
+        if truncated is None and isinstance(candidate.get("truncated"), bool):
+            truncated = candidate["truncated"]
+    if truncated is None and surface.get("status") == "incomplete":
+        truncated = True
+    if truncated is True or (total is not None and scanned is not None and scanned < total):
+        state = "truncated"
+    elif total is None or scanned is None:
+        state = "unknown"
+    elif truncated is False and scanned == total:
+        state = "complete"
+    else:
+        state = "unknown"
+    controls = surface.get("controls")
+    return {
+        "state": state,
+        "basis": "dom_nodes",
+        "total_nodes": total,
+        "scanned_nodes": scanned,
+        "truncated": truncated,
+        "listed_controls": len(controls) if isinstance(controls, list) else 0,
+        "controls_total": None,
+        "control_list_limit": 1000,
+    }
+
+
+def _inventory_item(metadata, requirement_ids, page, viewport, role, source_path, fixture_declared):
+    detail = json.dumps(metadata, ensure_ascii=False, sort_keys=True)
+    if metadata["state"] == "truncated":
+        action = ("补全被截断的攻击面/控件盘点后再核对覆盖；当前已列出的控件不能代表完整页面。"
+                  "这是采集完整性缺口，不是产品缺陷。采集元数据：" + detail)
+    else:
+        action = ("补报可核对的 DOM 节点总量、已扫描量与截断状态；没有总量时不得把已列控件"
+                  "视为完整盘点。采集元数据：" + detail)
+    if fixture_declared:
+        action = FIXTURE_MARKER + action
+    return {
+        "id": "OBS-inventory-completeness",
+        "requirement_ids": list(requirement_ids),
+        "page_url": page["url"],
+        "role": role,
+        "viewport": f"{int(viewport['width'])}x{int(viewport['height'])}",
+        "state": STATE_TEXT,
+        "action": action,
+        "risk": "medium",
+        "status": "NOT_RUN",
+        # NOT_RUN 的 observation 通常为空；本项是采集完整性占位，保留结构化元数据，
+        # 不表示已执行或已判定，也不会进入 PASS/FAIL 覆盖。
+        "observation": json.dumps({"collection_state": metadata["state"],
+                                   "inventory_completeness": metadata},
+                                  ensure_ascii=False, sort_keys=True),
+        "evidence_paths": [str(source_path.resolve())],
+        "blocked_reason": "",
+        "side_effect_pending": False,
+        "attributes": ["functional"],
+    }
+
+
+def attach_inventory_gate(report, metadata):
+    if not metadata:
+        return report
+    state = metadata["state"]
+    code = {"truncated": "truncated_inventory",
+            "unknown": "unknown_inventory_total"}.get(state)
+    gaps = [] if code is None else [{"code": code, **metadata}]
+    gate = report["gate"]
+    gate["inventory_completeness"] = metadata
+    gate["inventory_coverage_complete"] = state == "complete"
+    gate["inventory_coverage_scope"] = "listed_controls_only"
+    gate["inventory_gaps"] = gaps
+    if state == "truncated":
+        gate.setdefault("disclosure", []).append(
+            "攻击面采集被截断：前 maxElements 个节点及已列出控件仅代表本窗口，"
+            "不得据此宣称完整盘点或完整控件覆盖率；需补采并复核未扫描部分。")
+    elif state == "unknown":
+        gate.setdefault("disclosure", []).append(
+            "攻击面缺少可核对的节点总量/已扫描量：完整性为 unknown，不是 complete；"
+            "已列控件的覆盖比率只对清单内控件成立。")
+    return report
+
+
+def build_items(payload, target_url, requirement_ids, role, source_path, performance_evidence=(),
+                inventory=None):
     if not isinstance(payload, dict):
         raise ValueError("观察结果: 必须是JSON对象")
     if payload.get("schemaVersion") != "1.0":
@@ -161,6 +259,13 @@ def build_items(payload, target_url, requirement_ids, role, source_path, perform
     if not isinstance(findings, list):
         raise ValueError("观察结果: findings必须是数组")
     fixture_declared = _fixture_declared(page)
+    attack_surface = payload.get("attackSurface")
+    state_fingerprint = ""
+    if attack_surface is not None:
+        if not isinstance(attack_surface, dict):
+            raise ValueError("观察结果: attackSurface 必须为对象")
+        fingerprinter = _module("state_fingerprint", "state_fingerprint.py")
+        state_fingerprint = fingerprinter.fingerprint(attack_surface, page["url"])
     items, used = [], {}
     for finding in findings:
         if not isinstance(finding, dict) or not isinstance(finding.get("code"), str):
@@ -171,7 +276,7 @@ def build_items(payload, target_url, requirement_ids, role, source_path, perform
         rule = FINDING_RULES[code]
         used[code] = used.get(code, 0) + 1
         ident = f"OBS-{code}" if used[code] == 1 else f"OBS-{code}-{used[code]}"
-        items.append({
+        item = {
             "id": ident,
             "requirement_ids": list(requirement_ids),
             "page_url": page["url"],
@@ -186,11 +291,24 @@ def build_items(payload, target_url, requirement_ids, role, source_path, perform
             "blocked_reason": "",
             "side_effect_pending": False,
             "attributes": list(rule["attributes"]),
-        })
+        }
+        if state_fingerprint:
+            item["fingerprint"] = state_fingerprint
+        items.append(item)
     performance_item = _performance_item(payload, requirement_ids, page, viewport, role,
                                         [source_path, *performance_evidence], fixture_declared)
     if performance_item is not None:
+        if state_fingerprint:
+            performance_item["fingerprint"] = state_fingerprint
         items.append(performance_item)
+    if inventory is None and (attack_surface is not None
+                              or isinstance(payload.get("coverage"), dict)):
+        candidate = inventory_completeness(payload.get("coverage"), attack_surface)
+        if attack_surface is not None or candidate["state"] != "complete":
+            inventory = candidate
+    if inventory and inventory.get("state") in {"truncated", "unknown"}:
+        items.append(_inventory_item(inventory, requirement_ids, page, viewport, role,
+                                      source_path, fixture_declared))
     return items
 
 
@@ -207,7 +325,13 @@ def main(argv=None):
     parser.add_argument("--role", default=DEFAULT_ROLE)
     parser.add_argument("--performance-evidence", action="append", default=[],
                         help="宿主性能追踪或审计产物路径，可多次；归入性能条目的证据链")
+    parser.add_argument("--attack-surface", dest="attack_surface",
+                        help="可选：独立 attack-surface JSON；优先于 observation.attackSurface")
     parser.add_argument("--output", required=True)
+    parser.add_argument("--history-report", action="append", default=[],
+                        help="额外历史探索摘要/gate JSON，可重复；只用于指纹新颖度排序")
+    parser.add_argument("--no-auto-history", action="store_true",
+                        help="不自动读取输出目录下既有探索摘要；只使用显式 --history-report")
     args = parser.parse_args(argv)
     try:
         store = _module("exploration_state", "exploration_state.py")
@@ -220,20 +344,75 @@ def main(argv=None):
                 raise ValueError(f"性能证据文件不存在: {value}")
             if path not in performance_evidence:
                 performance_evidence.append(path)
-        items = build_items(payload, args.target_url, args.requirement, args.role, source, performance_evidence)
+        fingerprint_source = None
+        if args.attack_surface:
+            attack_path = Path(args.attack_surface)
+            if not attack_path.is_file():
+                raise ValueError(f"攻击面文件不存在: {args.attack_surface}")
+            attack_surface = json.loads(attack_path.read_text(encoding="utf-8-sig"))
+            fingerprint_source = "external"
+        else:
+            attack_surface = payload.get("attackSurface")
+            if attack_surface is not None:
+                fingerprint_source = "embedded"
+        if attack_surface is not None and not isinstance(attack_surface, dict):
+            raise ValueError("attackSurface 必须为对象")
+        if isinstance(attack_surface, dict) and attack_surface.get("status") == "not-collected":
+            attack_surface = None
+            fingerprint_source = None
+        # 统一使用清洗后的副本：外部文件注入；not-collected 必须移除原字段，
+        # 不能让 build_items 把“未采集”误当真实空攻击面。
+        payload = {**payload, "attackSurface": attack_surface}
+        inventory = None
+        if attack_surface is not None or isinstance(payload.get("coverage"), dict):
+            candidate = inventory_completeness(payload.get("coverage"), attack_surface)
+            if attack_surface is not None or candidate["state"] != "complete":
+                inventory = candidate
+        items = build_items(payload, args.target_url, args.requirement, args.role, source,
+                            performance_evidence, inventory=inventory)
+        fingerprint_status = ("collected_" + fingerprint_source
+                              if fingerprint_source and any(item.get("fingerprint") for item in items)
+                              else "not_collected")
         context = {"target_url": args.target_url, "application_version": args.application_version,
                    "environment": args.environment}
-        draft = {"schema_version": "1.0", "context": context, "items": items}
-        report = store.summarize(draft)
+        draft = {"schema_version": "1.0", "context": context, "items": items,
+                 "fingerprint_status": fingerprint_status}
         output = Path(args.output)
         if not output.parent.is_dir():
             raise ValueError("输出父目录不存在")
+        history, history_files, history_skipped = [], [], []
+        candidates = [Path(path) for path in args.history_report]
+        if not args.no_auto_history:
+            candidates.extend(sorted(output.parent.glob("*.json")))
+        for path in dict.fromkeys(path.resolve() for path in candidates):
+            if path == output.resolve() or not path.is_file():
+                continue
+            try:
+                candidate = json.loads(path.read_text(encoding="utf-8-sig"))
+            except (OSError, ValueError) as exc:
+                history_skipped.append({"path": str(path), "reason": str(exc)})
+                continue
+            # 只接受探索摘要/gate，不把 observation、findings 等任意 JSON 当历史。
+            if not isinstance(candidate, dict) or not (
+                    isinstance(candidate.get("gate"), dict)
+                    or isinstance(candidate.get("items"), list)
+                    or isinstance(candidate.get("frontier"), dict)):
+                history_skipped.append({"path": str(path), "reason": "not_exploration_report"})
+                continue
+            history.append(candidate)
+            history_files.append(str(path))
+        seen = store.history_fingerprints(history)
+        report = store.summarize(draft, seen_fingerprints=seen)
+        attach_inventory_gate(report, inventory)
         with output.open("x", encoding="utf-8") as stream:
             json.dump(draft, stream, ensure_ascii=False, indent=1)
             stream.write("\n")
         print(json.dumps({"generated": len(items), "item_ids": [item["id"] for item in items],
                           "observation_status": payload["status"],
                           "fixture_declared": _fixture_declared(payload.get("page")),
+                          "fingerprint_status": fingerprint_status,
+                          "history_files": history_files,
+                          "history_skipped": history_skipped,
                           "gate": report["gate"]},
                          ensure_ascii=False, allow_nan=False))
         return 0

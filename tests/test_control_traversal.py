@@ -81,6 +81,119 @@ class ControlTraversalAttackSurface(unittest.TestCase):
         self.assertEqual(payload["total_controls"], 1)
         self.assertEqual(payload["gaps"], [])
 
+    def test_empty_action_is_invalid_and_does_not_touch_control(self):
+        inventory = {"controls": [{"control_id": "CTL-01", "element": "#save"}]}
+        observations = [{"control_id": "CTL-01", "action": "   ", "effect": "none",
+                         "evidence": "missing-but-unverified.png"}]
+        result = self.module.analyse(inventory, observations)
+        self.assertEqual(result["observed"], 0)
+        self.assertEqual(result["coverage_rate"], 0)
+        self.assertEqual(result["untouched"], 1)
+        self.assertEqual(result["no_effect_candidates"], [])
+        self.assertEqual(result["invalid_observations"][0]["code"], "action_missing")
+        self.assertIn("action_missing", [gap["code"] for gap in result["gaps"]])
+        without_id = self.module.analyse(inventory, [{"action": ""}])
+        self.assertEqual(without_id["observed"], 0)
+        self.assertEqual(without_id["invalid_observations"][0]["code"], "action_missing")
+
+    def test_logical_evidence_without_root_is_explicitly_unverified(self):
+        inventory = {"controls": [{"control_id": "CTL-01", "element": "#save"}]}
+        observations = [{"control_id": "CTL-01", "action": "click", "effect": "none",
+                         "evidence": "relative/not-checked.png"}]
+        result = self.module.analyse(inventory, observations)
+        self.assertEqual(result["observed"], 1)
+        self.assertEqual(result["coverage_rate"], 1)
+        self.assertEqual(len(result["no_effect_candidates"]), 1)
+        self.assertTrue(result["evidence_unverified"])
+        self.assertFalse(result["evidence_verified"])
+        self.assertNotIn("evidence_missing", [gap["code"] for gap in result["gaps"]])
+
+    def test_evidence_root_validates_relative_path_and_rejects_missing_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            inventory = {"controls": [{"control_id": "CTL-01", "element": "#save"}]}
+            missing = self.module.analyse(
+                inventory, [{"control_id": "CTL-01", "action": "click",
+                             "evidence": "screens/missing.png"}], evidence_root=root)
+            self.assertIn("evidence_missing", [gap["code"] for gap in missing["gaps"]])
+            self.assertTrue(any(row["evidence"] == "screens/missing.png"
+                                for row in missing["evidence_missing"]))
+            evidence = root / "screens" / "ok.png"
+            evidence.parent.mkdir()
+            evidence.write_bytes(b"png")
+            present = self.module.analyse(
+                inventory, [{"control_id": "CTL-01", "action": "click",
+                             "evidence": "screens/ok.png"}], evidence_root=root)
+            self.assertEqual(present["evidence_missing"], [])
+            self.assertTrue(present["evidence_verified"])
+            self.assertNotIn("evidence_missing", [gap["code"] for gap in present["gaps"]])
+
+    def test_cli_evidence_root_missing_file_is_input_error(self):
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder)
+            inventory = work / "inv.json"
+            observed = work / "obs.json"
+            inventory.write_text(json.dumps({"controls": [{"control_id": "CTL-01"}]}), encoding="utf-8")
+            observed.write_text(json.dumps([{"control_id": "CTL-01", "action": "click",
+                                             "evidence": "missing.png"}]), encoding="utf-8")
+            run = subprocess.run([sys.executable, str(SCRIPT), "--inventory", str(inventory),
+                                  "--observed", str(observed), "--evidence-root", str(work)],
+                                 capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(run.returncode, 2)
+            self.assertIn("evidence_missing", run.stderr)
+
+    def test_cli_evidence_root_and_normal_action(self):
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder)
+            inventory = work / "inv.json"
+            observed = work / "obs.json"
+            evidence = work / "ok.png"
+            evidence.write_bytes(b"png")
+            inventory.write_text(json.dumps({"controls": [{"control_id": "CTL-01"}]}), encoding="utf-8")
+            observed.write_text(json.dumps([{"control_id": "CTL-01", "action": "click",
+                                             "effect": "saved", "evidence": "ok.png"}]),
+                                encoding="utf-8")
+            run = subprocess.run([sys.executable, str(SCRIPT), "--inventory", str(inventory),
+                                  "--observed", str(observed), "--evidence-root", str(work)],
+                                 capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(run.returncode, 0, run.stderr)
+            payload = json.loads(run.stdout)
+            self.assertEqual(payload["observed"], 1)
+            self.assertEqual(payload["coverage_rate"], 1)
+            self.assertEqual(payload["gaps"], [])
+            self.assertTrue(payload["evidence_verified"])
+
+    def test_truncated_attack_surface_is_not_full_inventory_coverage(self):
+        surface = {"status": "incomplete", "controls": [{"selector": "#save"}],
+                   "coverage": {"totalNodes": 100, "scannedNodes": 20, "truncated": True}}
+        inventory = self.module.inventory_from_attack_surface(surface)
+        self.assertIn("truncated_inventory", [gap["code"] for gap in inventory["gaps"]])
+        result = self.module.analyse(inventory, [
+            {"control_id": "CTL-01", "action": "click", "effect": "saved", "evidence": "ok.png"}])
+        self.assertEqual(result["coverage_rate"], 1)
+        self.assertIsNone(result["full_inventory_coverage_rate"])
+        self.assertFalse(result["inventory_coverage_complete"])
+        self.assertEqual(result["coverage_scope"], "listed_controls_only")
+        self.assertIn("truncated_inventory", [gap["code"] for gap in result["gaps"]])
+
+    def test_top_level_total_elements_are_preserved_for_reconciliation(self):
+        surface = {"status": "incomplete", "totalElements": 100, "scannedElements": 20,
+                   "truncated": True, "controls": [{"selector": "#save"}]}
+        inventory = self.module.inventory_from_attack_surface(surface)
+        result = self.module.analyse(inventory, [])
+        self.assertEqual(result["inventory_completeness"]["total_nodes"], 100)
+        self.assertEqual(result["inventory_completeness"]["scanned_nodes"], 20)
+        self.assertEqual(result["inventory_completeness"]["state"], "truncated")
+        self.assertIn("truncated_inventory", [gap["code"] for gap in result["gaps"]])
+
+    def test_attack_surface_without_total_is_unknown_not_complete(self):
+        surface = {"status": "collected", "controls": [{"selector": "#save"}]}
+        inventory = self.module.inventory_from_attack_surface(surface)
+        result = self.module.analyse(inventory, [])
+        self.assertEqual(result["inventory_completeness"]["state"], "unknown")
+        self.assertFalse(result["inventory_coverage_complete"])
+        self.assertIn("unknown_inventory_total", [gap["code"] for gap in result["gaps"]])
+
     def test_cli_rejects_ambiguous_input(self):
         run = subprocess.run([sys.executable, str(SCRIPT), "--attack-surface", str(FIXTURE),
                               "--inventory", str(FIXTURE)],

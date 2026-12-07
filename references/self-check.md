@@ -41,6 +41,10 @@
 14. **ui_handoff 豁免与事实一致吗？**（S7/S8）not_applicable 与 ui_content/usability/
     accessibility 采集记录矛盾即拒收；放弃项须给 criterion_source 或 not_evaluable_reason，
     且报告逐条列出。
-15. **交付记录绑定台账了吗？**（S10）`delivery_ledger_binding.py --enforce`：交付 CSV 每条
-    须能在 events.jsonl 找到 FINISH。
+15. **交付记录绑定台账了吗？**（S10）`delivery_ledger_binding.py --enforce`：交付 CSV 中
+    非 NOT_RUN 行须能在 events.jsonl 找到 FINISH；NOT_RUN 单列，不要求伪造完成事件。
+    有 digest/seq/previous 链字段的台账会按 `execution_ledger.read_events()` 验链，坏行/篡改
+    不再静默跳过；无链旧事件只作 `case_id_presence_only`，标结论上限“待核实”。该独立检查器
+    不重算证据哈希、断言或 summary（`evidence_reverified=false`），证据完整性以正式
+    `ledger-summary` 的 `evidence_issues/outcomes` 为准；它不是 `delivery_bundle` 的强制门禁。
 16. **恶劣数据形状登记了吗？**（S9）`init --data-shapes`；impossible 进 headline.uncovered。

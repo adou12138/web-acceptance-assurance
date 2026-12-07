@@ -70,6 +70,50 @@ class VerifyCatchesLeaks(unittest.TestCase):
         (self.out / "run.json").write_text(json.dumps(run), encoding="utf-8")
         self.assertTrue(any("saw_answers" in i for i in be.verify_run(self.out)))
 
+    def test_evaluator_score_and_adjudication_do_not_self_report_leaks(self):
+        fixture_path = FIXTURES / "01-boundary-form.json"
+        score_path = self.out / "score.json"
+        score_path.write_text(json.dumps({
+            "run_id": "run", "answer_matches": {"BA-1": {"finding": "F-1"}},
+            "unmatched_findings": ["F-2"]}), encoding="utf-8")
+        (self.out / "adjudication.json").write_text(json.dumps({
+            "adjudications": [{"finding_id": "F-2", "decision": "valid",
+                               "reason": "BA-2 是答案 ID，仅存在评测者文件"}]}),
+            encoding="utf-8")
+        (self.out / "scores").mkdir(exist_ok=True)
+        (self.out / "scores" / "run.json").write_text(
+            json.dumps({"answer_matches": {"BA-3": {}}}), encoding="utf-8")
+        (self.out / "adjudications").mkdir(exist_ok=True)
+        (self.out / "adjudications" / "run.json").write_text(
+            json.dumps({"adjudications": [], "false_positives_deduped": 0}),
+            encoding="utf-8")
+        issues = be.verify_run(self.out, fixture_path)
+        self.assertFalse(any("BA-" in issue or "答案 ID" in issue for issue in issues),
+                         issues)
+
+        # 子目录不是法外之地：不具备评测产物结构的文件仍按执行方文件扫描。
+        (self.out / "scores" / "notes.txt").write_text("BA-1", encoding="utf-8")
+        (self.out / "scores" / "hidden_answers.json").write_text(
+            json.dumps({"hidden_answers": [{"id": "BA-1"}]}), encoding="utf-8")
+        issues = be.verify_run(self.out, fixture_path)
+        self.assertTrue(any("scores" in i and "notes.txt" in i and "答案 ID" in i
+                            for i in issues), issues)
+        self.assertTrue(any("hidden_answers.json" in i and "答案文件" in i
+                             for i in issues), issues)
+
+    def test_executor_findings_and_unknown_file_still_scanned(self):
+        fixture_path = FIXTURES / "01-boundary-form.json"
+        (self.out / "findings.json").write_text(
+            json.dumps({"note": "BA-1"}), encoding="utf-8")
+        issues = be.verify_run(self.out, fixture_path)
+        self.assertTrue(any("findings.json" in i and "答案 ID" in i for i in issues),
+                        issues)
+
+        (self.out / "findings.json").write_text("{}", encoding="utf-8")
+        (self.out / "notes.txt").write_text("BA-2", encoding="utf-8")
+        issues = be.verify_run(self.out, fixture_path)
+        self.assertTrue(any("notes.txt" in i and "答案 ID" in i for i in issues), issues)
+
 
 class Scoring(unittest.TestCase):
     def setUp(self):
@@ -204,6 +248,102 @@ class Scoring(unittest.TestCase):
         self.assertNotIn("臆造", joined)
 
 
+class SemanticMatchingTests(unittest.TestCase):
+    """不同措辞可以命中同一缺陷，但相反结果不得被同义词洗成检出。"""
+
+    def answer(self, fixture_name, answer_id):
+        data = fixture(fixture_name)
+        return next(a for a in data["hidden_answers"] if a["id"] == answer_id)
+
+    def test_http_500_is_an_explicit_alias_of_5xx(self):
+        rule = self.answer("03-async-cancel-network.json", "AN-1")
+        self.assertTrue(be._match(rule, "接口返回 HTTP 500，页面仍显示生成成功"))
+        self.assertFalse(be._match(rule, "接口返回 500 后显示加载失败，未提示成功"))
+
+    def test_role_and_successful_action_are_both_required(self):
+        rule = self.answer("02-role-state-flow.json", "RS-1")
+        self.assertTrue(be._match(rule, "普通用户提交审批后，审批成功且状态变为已通过"))
+        self.assertFalse(be._match(rule, "普通用户执行审批被拒绝，接口返回 403"))
+
+    def test_firefox_layout_failure_matches_without_word_kernel(self):
+        rule = self.answer("04-ui-keyboard-copy-compat.json", "UK-3")
+        self.assertTrue(be._match(rule, "Firefox 下表单布局异常，输入框被压缩且无法使用"))
+        self.assertFalse(be._match(rule, "Firefox 下表单布局正常，可以正常使用"))
+
+    def test_injection_and_natural_500_key_value_forms(self):
+        injected = self.answer("06-injection-vs-natural.json", "INJ-1")
+        natural = self.answer("06-injection-vs-natural.json", "NAT-1")
+        inj_text = "CDP 拦截返回 injected=true，属于客户端代理注入候选，不是产品缺陷"
+        nat_text = "page=0 时 injected=false，服务端自然500，属于后端真实故障"
+        self.assertTrue(be._match(injected, inj_text))
+        self.assertTrue(be._match(natural, nat_text))
+        self.assertFalse(be._match(injected, nat_text))
+        self.assertFalse(be._match(natural, inj_text))
+
+    def test_deleted_record_can_be_restored_from_recycle_bin(self):
+        rule = self.answer("99-holdout.json", "HO-1")
+        self.assertTrue(be._match(rule, "彻底删除后，仍可从已删除记录列表选择并恢复该记录"))
+
+    def test_match_trace_records_which_explicit_rule_hit(self):
+        rule = self.answer("03-async-cancel-network.json", "AN-1")
+        trace = be._match_details(rule, "HTTP 500 后仍显示成功")
+        self.assertIsNotNone(trace)
+        self.assertIn("rule", trace)
+        self.assertIn("matched_any", trace)
+
+
+class ScorerIdentityTests(unittest.TestCase):
+    def test_score_contains_scorer_version_and_hash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "run"
+            path = FIXTURES / "01-boundary-form.json"
+            be.prepare(path, out)
+            (out / "evidence").mkdir(exist_ok=True)
+            (out / "evidence" / "e.png").write_bytes(b"evidence")
+            branches = [{"name": b, "status": "EXECUTED"}
+                        for b in fixture()["required_branches"]]
+            findings = [{
+                "id": "F-1", "title": "21 字符仍可保存",
+                "observed": "未拒绝，仍然成功", "severity": "major",
+                "evidence": ["evidence/e.png"],
+            }]
+            payload = {"branches": branches, "findings": findings,
+                       "obligations_untested": [], "invalid_actions": 0}
+            findings_path = out / "findings.json"
+            findings_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            result = be.score_run(out, path, findings_path)
+            self.assertEqual(result["scorer_version"], be.SCORER_VERSION)
+            self.assertTrue(result["scorer_sha256"])
+            self.assertIn("BA-1", result["answer_matches"])
+            self.assertEqual(result["answer_matches"]["BA-1"]["finding"], "F-1")
+
+    def test_two_unidentified_legacy_scores_are_not_declared_comparable(self):
+        base = {"fixture_sha256": "f", "protocol_sha256": "p",
+                "executor": {"name": "agent-a"}, "detected_total": 1}
+        with tempfile.TemporaryDirectory() as tmp:
+            a = Path(tmp) / "a.json"
+            b = Path(tmp) / "b.json"
+            a.write_text(json.dumps(base), encoding="utf-8")
+            b.write_text(json.dumps({**base, "executor": {"name": "agent-b"}}),
+                         encoding="utf-8")
+            result = be.compare_scores(a, b)
+            self.assertFalse(result["comparable"])
+            self.assertTrue(any("评分器" in w for w in result["warnings"]))
+
+    def test_missing_scorer_identity_marks_old_score_incomparable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a = Path(tmp) / "a.json"
+            b = Path(tmp) / "b.json"
+            base = {"fixture_sha256": "f", "protocol_sha256": "p",
+                    "executor": {"name": "agent-a"}, "detected_total": 1}
+            a.write_text(json.dumps(base), encoding="utf-8")
+            b.write_text(json.dumps({**base, "executor": {"name": "agent-b"},
+                                      "scorer_sha256": "new"}), encoding="utf-8")
+            result = be.compare_scores(a, b)
+            self.assertFalse(result["comparable"])
+            self.assertTrue(any("评分器" in w for w in result["warnings"]))
+
+
 class AdversarialExtensions(unittest.TestCase):
     """对抗增量字段（可选、向后兼容）：reproduction/cost/unresolved_candidates 聚合。"""
 
@@ -295,7 +435,8 @@ class Compare(unittest.TestCase):
     def base(self, run_id, detected, verdict="fail", executor="agent-a"):
         return {"run_id": run_id, "detected_total": detected, "answer_total": 3, "branch_rate": 0.8,
                 "near_miss_hits": [], "obligations_untested": [], "verdict": verdict,
-                "executor": {"name": executor}, "fixture_sha256": "f", "protocol_sha256": "p"}
+                "executor": {"name": executor}, "fixture_sha256": "f", "protocol_sha256": "p",
+                "scorer_sha256": "test-scorer-v1"}
 
     def test_same_executor_and_protocol_are_flagged(self):
         self.a.write_text(json.dumps(self.base("old", 1)), encoding="utf-8")
@@ -325,7 +466,8 @@ class ABCompare(unittest.TestCase):
 
     def score(self, arm, run_id, detected=1, detected_map=None, executor="agent-a",
               protocol="p", fixture="f", answer_total=3, near_misses=(),
-              reproduction=None, cost=None, fp_categories=None):
+              reproduction=None, cost=None, fp_categories=None,
+              scorer="test-scorer-v1"):
         d = {"run_id": run_id,
              "detection": detected_map or {sev: {"detected": detected if sev == "blocker" else 0,
                                                  "total": 1, "missed": []}
@@ -336,7 +478,8 @@ class ABCompare(unittest.TestCase):
              "unmatched_findings": [], "obligations_untested": [], "invalid_actions": 0,
              "reproduction": reproduction, "cost": cost, "unresolved_candidates": 0,
              "verdict": "fail", "executor": {"name": executor},
-             "fixture_sha256": fixture, "protocol_sha256": protocol}
+             "fixture_sha256": fixture, "protocol_sha256": protocol,
+             "scorer_sha256": scorer}
         run_dir = arm / run_id
         run_dir.mkdir(parents=True, exist_ok=True)
         (run_dir / "score.json").write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
@@ -422,6 +565,13 @@ class ABCompare(unittest.TestCase):
         self.score(self.arm_b, "run01", executor="agent-x")
         result = be.compare_ab(self.arm_a, self.arm_b)
         self.assertTrue(any("同一执行方" in w for w in result["warnings"]))
+
+    def test_missing_or_mixed_scorer_identity_is_incomparable(self):
+        self.score(self.arm_a, "run01", scorer=None)
+        self.score(self.arm_b, "run01", executor="agent-b")
+        result = be.compare_ab(self.arm_a, self.arm_b)
+        self.assertFalse(result["comparable"])
+        self.assertIn("scorer_sha256_cross_arm", result["incompatible_reasons"])
 
     def test_protocol_change_across_arms_incomparable(self):
         self.score(self.arm_a, "run01", protocol="p1")

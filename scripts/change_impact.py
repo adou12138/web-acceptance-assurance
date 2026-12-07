@@ -11,6 +11,11 @@ _spec = importlib.util.spec_from_file_location("impact_case_data", Path(__file__
 _module = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_module)
 
+_fingerprint_spec = importlib.util.spec_from_file_location(
+    "impact_design_fingerprint", Path(__file__).with_name("design_fingerprint.py"))
+_fingerprint_module = importlib.util.module_from_spec(_fingerprint_spec)
+_fingerprint_spec.loader.exec_module(_fingerprint_module)
+
 
 def _need(condition, message):
     if not condition:
@@ -72,6 +77,9 @@ def analyze(design, changes):
                 impacted_map[ident]["case_ids"].append(case["id"])
     return {
         "design_id": design["meta"]["id"],
+        # 标脏所依据的精确设计内容版本。gap_view 只有在执行台账绑定同一哈希时，
+        # 才认可 PASS/FAIL 是本次变更后的重跑；design_id 相同不足以证明版本相同。
+        "design_hash": _fingerprint_module.fingerprint(design),
         "changed_requirements": sorted(changes["changed_requirements"]),
         "impacted_requirements": impacted,
         "selected_cases": candidates,

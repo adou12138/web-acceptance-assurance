@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import sys
 import argparse
+import tempfile
 
 try:
     from case_data import validate as validate_design
@@ -130,6 +131,34 @@ def _write_json_new(path, value):
         stream.write("\n")
         stream.flush()
         os.fsync(stream.fileno())
+
+
+def _write_json_summary(path, value, force=False):
+    """summary 落盘：默认与 init 一样独占新建；--force 才原子替换。"""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not force:
+        try:
+            with path.open("x", encoding="utf-8", newline="\n") as stream:
+                json.dump(value, stream, ensure_ascii=True, indent=2, allow_nan=False)
+                stream.write("\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+        except FileExistsError as exc:
+            raise FileExistsError(
+                f"summary output already exists: {path}; use --force to replace atomically") from exc
+        return
+    fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
+            json.dump(value, stream, ensure_ascii=True, indent=2, allow_nan=False)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp_name, path)
+    finally:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
 
 
 REQUIRED_GATE_CHECKS = ("S0",)
@@ -662,7 +691,8 @@ def _evidence_issue(event, evidence, path, actual):
 
 
 def read_events(workspace):
-    path = Path(workspace) / "events.jsonl"
+    supplied = Path(workspace)
+    path = supplied if supplied.is_file() else supplied / "events.jsonl"
     events, seen = [], set()
     for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         try:
@@ -1621,7 +1651,19 @@ def summarize(workspace, design, context, bugs=None, phase_state=None,
             flaky_cases.append(case_id)
         if same and status == "NOT_RUN" and not pending:
             ready.append(case_id)
-        outcomes[case_id] = {"status": status, "flaky": flaky, "attempt_ids": [e["attempt_id"] for e in completed], "unfinished_attempts": pending}
+        pass_fail_events = [e for e in attempts if e["status"] in {"PASS", "FAIL"}]
+        last_pass_fail = pass_fail_events[-1] if pass_fail_events else None
+        outcomes[case_id] = {
+            "status": status,
+            "flaky": flaky,
+            "attempt_ids": [e["attempt_id"] for e in completed],
+            "unfinished_attempts": pending,
+            "pass_fail_attempt_ids": [e["attempt_id"] for e in pass_fail_events],
+            "attempt_results": {e["attempt_id"]: e["status"] for e in pass_fail_events},
+            "last_pass_fail_status": last_pass_fail["status"] if last_pass_fail else None,
+            "last_pass_fail_attempt_id": last_pass_fail["attempt_id"] if last_pass_fail else None,
+            "last_pass_fail_at": last_pass_fail.get("timestamp") if last_pass_fail else None,
+        }
         # v1.48.4：断言级证据核实缺口的派生视图（PASS 用例中声明无证据支撑的判据）。
         for event in valid:
             if event["status"] != "PASS":
@@ -1705,6 +1747,9 @@ def main():
             part.add_argument("result_json")
         else:
             part.add_argument("--bugs")
+            part.add_argument("--out", help="同时把完整 summary JSON 写入指定路径；缺省只打印 stdout")
+            part.add_argument("--force", action="store_true",
+                              help="显式允许原子替换 --out 已存在的文件；缺省独占新建，拒绝覆盖")
             part.add_argument("--phase-state", help="收尾复核用：同轮最终的 phase_gate.py 状态文件")
             part.add_argument("--attack-coverage", help="收尾复核用：同轮最终的 attack_coverage.py 结论输出")
             part.add_argument("--adversarial-gate", help="收尾复核用：同轮最终的 adversarial_gate.py 结论输出")
@@ -1747,6 +1792,8 @@ def main():
                                attack_coverage=_load(args.attack_coverage) if args.attack_coverage else None,
                                adversarial_gate=_load(args.adversarial_gate) if args.adversarial_gate else None,
                                write_ops_ledger=_load(args.write_ops_ledger) if args.write_ops_ledger else None)
+            if args.out:
+                _write_json_summary(args.out, result, force=args.force)
         print(json.dumps(result, ensure_ascii=True, indent=2))
         return 0
     except Exception as exc:

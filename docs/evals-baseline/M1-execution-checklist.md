@@ -52,14 +52,14 @@
 | 答案键、findings.json 原文、答案 ID、匹配规则 | 评测者（本机受限区） | 入库只能是 `archive --sanitized` 产物 |
 | `detection-fixtures/*.json`（含答案） | 评测者 | 不得复制进归档与执行方可见区 |
 | 执行方可见 | 仅题面 | `blind_eval.py prepare` 只导出题面与允许素材 |
-| `99-holdout.json` | 评测者 | 仅主分析冻结后单列一组双臂对照，跑过即退役，不进主分母 |
+| `99-holdout.json` | 评测者 | **已于 2026-12-05 退役**：答案已被实现者读取并用于自检，现仅作开发回归/未见答案执行方盲测，不再作为独立 holdout 或计入准出分母；新 holdout 须由未参与实现者另行冻结 |
 | 泄漏处置 | 评测者 | 发现泄漏即停止该夹具并保留无效记录 |
 
 受限区路径占位：`<受限区>/runs/<fixture>/<arm>/<repeat>/`（实跑前由评测者在本机建立并填实）。
 
 ## 5. 正式复跑前逐夹具就绪实测（评测方硬前置）
 
-> 依据修改方案（`docs/web-qa-workflow-improvement-plan.md` B 项）补充。首轮 20 run 全 BLOCKED 的根因是被测入口从未部署（见 `M1-result.md`「复跑条件」）。本节只补操作流程，**不改冻结矩阵、协议与答案键**——`blind_eval.py` 的 `protocol_hash()` 对 `detection-protocol.md` 全文取哈希，协议文件不动，夹具/重复数/阈值/预算照旧。
+> 依据修改方案（`docs/web-qa-workflow-improvement-plan.md` B 项）补充。首轮 20 run 全 BLOCKED 的根因是被测入口从未部署（见 `M1-result.md`「复跑条件」）。本节只补操作流程。**历史 `run-matrix.json` 保持原貌，但当前协议与 `blind-eval/2.0` 评分器已变化，02/04/06/99 答案键也已修订**：旧 score 缺共同 `scorer_sha256` 或夹具哈希不匹配时，不得按新答案汇总、配对或与新分数比较。下一轮若沿用本清单的样本/重复数/预算，必须先新建矩阵 ID 并重新预注册；不得把本轮修复后的结果回填为旧 M1 证据。
 
 ### 5.1 准备范围
 
@@ -93,7 +93,7 @@
 3. 按第 3 节分臂与交错、第 6 节命令、预算与计分流程执行；执行方只接收允许的题面、入口 URL、角色与数据使用说明。
 4. 预检轨迹与答案留在评测方受限区；正式运行与首轮记录分别保存；公开归档沿用 `archive --sanitized`。
 
-## 6. 可执行命令（参数按 `blind_eval.py` 1283–1327 行核对）
+## 6. 可执行命令（参数以 `python scripts/blind_eval.py --help` 与各子命令 `--help` 为准）
 
 ```bash
 # 1) 逐 run prepare + verify（执行方只见题面）

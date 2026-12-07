@@ -79,6 +79,18 @@ def _load(path):
     return json.loads(Path(path).read_text(encoding="utf-8-sig"))
 
 
+def _history_reports(paths):
+    """只读取显式 --history-report；不扫描目录、不推断历史文件。"""
+    reports = []
+    for path in paths or []:
+        value = _load(path)
+        if isinstance(value, list):
+            reports.extend(value)
+        else:
+            reports.append(value)
+    return reports
+
+
 BUDGET_KEYS = ("probes", "minutes", "writes")
 
 
@@ -165,23 +177,56 @@ def _ack_state(row):
 def queue_state(report, capabilities=None):
     """ready 三态：可执行 / 已承认 / 被阻塞；字段不全单列，不当作已收敛。
 
-    承认/阻塞直接从 items 派生，**不读 gate 结论**（gate 只作判定输出，不参与停机）。
+    承认/阻塞直接从 items 派生，**不读 gate 结论**（gate 只作判定输出，不参与停机）；
+    仅读取其中已校验的 view_scope/attribute_rulings 来识别明确的 SKIPPED 豁免。
+    BLOCKED 与有 blocked_reason 的 NOT_RUN 都属于未执行阻塞。SKIPPED 默认同样阻塞，
+    只有其全部属性均被明确视角范围或 not_applicable 裁定覆盖时才单列豁免。
     提供 capabilities 且页面交互通道均不可用时，ready 计为 blocked_by_capability，
     避免循环空跑两轮才因增量归零停下。
     """
-    items = (report or {}).get("items") or []
-    ready = list((report or {}).get("ready") or [])
+    report = report or {}
+    items = report.get("items") or []
+    ready = list(report.get("ready") or [])
+    gate = report.get("gate") or {}
+    view_scope = gate.get("view_scope") or {}
+    mandatory = gate.get("mandatory_attributes") or {}
     acknowledged = incomplete = 0
-    blocked = []
+    blocked, skipped_exempt = [], []
+    blocked_seen = set()
+
+    def add_blocked(ident):
+        if ident not in blocked_seen:
+            blocked_seen.add(ident)
+            blocked.append(ident)
+
+    def explicitly_exempt(row):
+        attrs = set(row.get("attributes") or [])
+        if not attrs:
+            return False
+        for attr in attrs:
+            ruled_out = mandatory.get(attr) == "not_applicable"
+            scoped_out = any(
+                attr in (_EXP.VIEWS.get(view) or set())
+                and isinstance(scope, dict) and scope.get("cells") is not None
+                and str(scope.get("reason") or "").strip()
+                for view, scope in view_scope.items())
+            if not (ruled_out or scoped_out):
+                return False
+        return True
+
     for row in items:
         state = _ack_state(row)
         if state == "complete" and row.get("status") == "NOT_RUN":
             acknowledged += 1
         elif state == "incomplete":
             incomplete += 1
-        if (row.get("status") == "NOT_RUN"
-                and str(row.get("blocked_reason") or "").strip()):
-            blocked.append(row.get("id"))
+        status = row.get("status")
+        if status == "SKIPPED" and explicitly_exempt(row):
+            skipped_exempt.append(row.get("id"))
+        elif (status == "BLOCKED" or status == "SKIPPED"
+              or (status == "NOT_RUN"
+                  and str(row.get("blocked_reason") or "").strip())):
+            add_blocked(row.get("id"))
     blocked_by_capability = 0
     if capabilities is not None:
         channels = (capabilities or {}).get("channels") or {}
@@ -189,7 +234,8 @@ def queue_state(report, capabilities=None):
                       for name in PAGE_CHANNELS)
         if not page_ok and ready:
             blocked_by_capability = len(ready)
-            blocked.extend(ready)
+            for ident in ready:
+                add_blocked(ident)
             ready = []
     return {
         "ready": len(ready),
@@ -199,7 +245,9 @@ def queue_state(report, capabilities=None):
         "blocked": len(blocked),
         "blocked_ids": blocked,
         "blocked_by_capability": blocked_by_capability,
-        "needs_reconcile": len((report or {}).get("needs_reconcile") or []),
+        "skipped_exempt": len(skipped_exempt),
+        "skipped_exempt_ids": skipped_exempt,
+        "needs_reconcile": len(report.get("needs_reconcile") or []),
     }
 
 
@@ -345,8 +393,18 @@ def build_batch_plan(report, capabilities, manifest=None, batch_size=None):
     channels = (capabilities or {}).get("channels") or {}
     page_ok = any((channels.get(c) or {}).get("state") == "available"
                   for c in PAGE_CHANNELS)
+    ready_ids = list(report.get("ready") or [])
+    actions = ((report.get("gate") or {}).get("next_actions")
+               or report.get("next_actions") or {})
+    ordered = [str(row.get("id")) for row in actions.get("ordered") or []
+               if isinstance(row, dict) and row.get("id")]
+    if isinstance(actions.get("ordered"), list):
+        # 指纹/异常跟进只允许重排，不允许借机漏掉任何 ready 单元（含空列表裁剪）。
+        if set(ordered) != set(ready_ids) or len(ordered) != len(ready_ids):
+            raise ValueError("next_actions.ordered 与 ready 集合不一致：拒绝裁剪探索单元")
+        ready_ids = ordered
     ready, blocked = [], []
-    for ident in report.get("ready") or []:
+    for ident in ready_ids:
         if page_ok:
             ready.append(ident)
         else:
@@ -377,7 +435,9 @@ def build_batch_plan(report, capabilities, manifest=None, batch_size=None):
         "writeback_commands": _writeback_commands(ready),
         "honest_exits": _honest_exits(report.get("items") or []),
         "source": {
-            "ready_from": "exploration_state.summarize()[\"ready\"]（唯一事实源，不另建排序）",
+            "ready_from": ("exploration_state.summarize()[\"ready\"] 完整集合；"
+                           "顺序采用 gate.next_actions.ordered（风险→异常跟进→指纹新颖度→ID），"
+                           "只重排不裁剪"),
             "channel_gate": "页面交互类条目由 browser_selfhost/browser_mcp 门控；"
                             "清单条目无通道字段，接口类条目的门控由 Agent 按 blocked_reason 承担",
             "discipline": "只编排不执行：不点击、不代判、不重放未知写入"},
@@ -498,11 +558,13 @@ def plan_main(argv=None):
     parser.add_argument("--batch-size", type=int, default=DEFAULT_BATCH_SIZE)
     parser.add_argument("--declaration", help="只读声明 JSON（触发 X-02 自动续批判定）")
     parser.add_argument("--budget-ledger", help="budget-consumption.json 路径（新建或追加）")
+    parser.add_argument("--history-report", action="append", default=[],
+                        help="显式历史摘要/gate/指纹 JSON，可重复；只影响排序，不裁剪 ready")
     parser.add_argument("--out", required=True, help="batch-plan.json 输出路径")
     args = parser.parse_args(argv)
 
     data = json.loads(Path(args.exploration).read_text(encoding="utf-8-sig"))
-    report = _EXP.summarize(data)
+    report = _EXP.summarize(data, seen_fingerprints=_history_reports(args.history_report))
     capabilities = _load(args.capabilities) or {}
     manifest = _load(args.runtime_manifest)
     plan = build_batch_plan(report, capabilities, manifest, args.batch_size)
@@ -671,6 +733,8 @@ def loop_main(argv=None):
                         action="store_true",
                         help="上一轮产物作废（含判定字段）时，人工核对后凭此标志才可推进下一轮")
     parser.add_argument("--runtime-manifest", dest="runtime_manifest")
+    parser.add_argument("--history-report", action="append", default=[],
+                        help="显式历史摘要/gate/指纹 JSON，可重复；只影响排序，不裁剪 ready")
     args = parser.parse_args(argv)
 
     n_zero = args.n_zero_rounds
@@ -706,8 +770,9 @@ def loop_main(argv=None):
         return 2
 
     capabilities = _load(args.capabilities) or {}
-    report = _EXP.summarize(json.loads(
-        Path(args.exploration).read_text(encoding="utf-8-sig")))
+    report = _EXP.summarize(
+        json.loads(Path(args.exploration).read_text(encoding="utf-8-sig")),
+        seen_fingerprints=_history_reports(args.history_report))
     queue = queue_state(report, capabilities)
     plan = _load_json(args.plan)
     try:
@@ -817,6 +882,10 @@ def loop_main(argv=None):
         "requires_human": invalid,
         "product_violations": violations,
         "queue": queue,
+        "next_actions": {
+            "ordered_ids": [row["id"] for row in
+                            report["gate"]["next_actions"]["ordered"]],
+            "note": "仅按风险/异常跟进/历史指纹排序，不裁剪 ready"},
         "budget": budget,
         "stop": stop,
         "since_seq": delta["since_seq"],

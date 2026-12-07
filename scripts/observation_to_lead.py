@@ -72,7 +72,39 @@ def _facts_from(collect):
     return {"console": errors, "network": _network_from(new_events.get("requests"))}
 
 
-def convert(collect, action_id, tc_ref, page_url, evidence, report_class):
+def _context_text(value, name):
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValueError(f"{name}: 必须为字符串")
+    return value.strip()
+
+
+def _context_object(value, name):
+    if value is None:
+        return None
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{name}: 必须是合法JSON对象") from exc
+    if not isinstance(value, dict):
+        raise ValueError(f"{name}: 必须为JSON对象")
+    return value
+
+
+def _json_object_argument(text):
+    try:
+        value = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise argparse.ArgumentTypeError(f"必须是合法JSON：{exc.msg}") from exc
+    if not isinstance(value, dict):
+        raise argparse.ArgumentTypeError("必须是JSON对象")
+    return value
+
+
+def convert(collect, action_id, tc_ref, page_url, evidence, report_class,
+            action_type=None, target_ref=None, before=None, after=None):
     """返回 (obs_record, candidates)。report_class 决定是否生成候选与盲区表述。
 
     **窗口归属（审核缺陷修复）**：优先使用 `windowFindings`（本窗口新增事件触发的判定，
@@ -87,7 +119,17 @@ def convert(collect, action_id, tc_ref, page_url, evidence, report_class):
         findings = collect.get("findings") or []
     obs_id = f"{OBS_SCHEMA_HINT}{action_id}"
     observed = _facts_from(collect)
+    action_type = _context_text(action_type, "action_type")
+    target_ref = _context_text(target_ref, "target_ref")
+    before = _context_object(before, "before")
+    after = _context_object(after, "after")
+    missing_fields = [name for name, value in (
+        ("action_type", action_type), ("target_ref", target_ref),
+        ("before", before), ("after", after)) if not value]
     blind_spot = []
+    if missing_fields:
+        blind_spot.append("动作上下文缺失：" + "、".join(missing_fields)
+                          + "；本记录只证明已提供的观察事实，不证明完整动作链")
     if not collect.get("hooksInstalled"):
         blind_spot.append("观察钩子未安装：初始加载期异常未采集")
     if collect.get("collectError"):
@@ -139,15 +181,26 @@ def convert(collect, action_id, tc_ref, page_url, evidence, report_class):
 
     record = {
         "id": obs_id,
-        "collection_state": "collected",
+        "collection_state": "partial" if missing_fields else "collected",
         "tc_ref": tc_ref,
         "action_id": action_id,
         "page_url": page_url,
         "report_class": report_class,
         "observed": observed,
         "evidence_paths": [evidence],
+        "collection_notice": ["仅本动作窗口内已返回的 console/网络事实；空结果不等于无异常或全页面覆盖"],
         "collected_at": _now(),
     }
+    if action_type:
+        record["action_type"] = action_type
+    if target_ref:
+        record["target_ref"] = target_ref
+    if before is not None:
+        record["before"] = before
+    if after is not None:
+        record["after"] = after
+    if missing_fields:
+        record["missing_fields"] = missing_fields
     if leads:
         # lead 为三键对象；多条线索按首个入 lead，其余进 acknowledged_unexplored? ——
         # 契约只有 lead 一个字段，多条线索合并 suspicion（保留完整症状清单）。
@@ -170,13 +223,21 @@ def main(argv=None):
     parser.add_argument("--page-url", required=True)
     parser.add_argument("--evidence", required=True, help="截图/DOM 证据路径（OBS 必附）")
     parser.add_argument("--class", dest="report_class", required=True, choices=CLASSES)
+    parser.add_argument("--action-type", help="动作类型，如 click/submit；缺失则记录 partial")
+    parser.add_argument("--target-ref", help="动作目标的稳定引用；缺失则记录 partial")
+    parser.add_argument("--before", type=_json_object_argument,
+                        help="动作前状态JSON对象，可含page_url/role/client_state；缺失则partial")
+    parser.add_argument("--after", type=_json_object_argument,
+                        help="动作后状态JSON对象，可含page_url/role/client_state；缺失则partial")
     parser.add_argument("--out-obs", required=True, help="OBS-ACT- JSONL 输出")
     parser.add_argument("--out-candidates", help="候选 JSONL 输出（real-failure 时有内容）")
     args = parser.parse_args(argv)
 
     collect = json.loads(Path(args.collect).read_text(encoding="utf-8-sig"))
     record, candidates = convert(collect, args.action_id, args.tc_ref,
-                                 args.page_url, args.evidence, args.report_class)
+                                 args.page_url, args.evidence, args.report_class,
+                                 action_type=args.action_type, target_ref=args.target_ref,
+                                 before=args.before, after=args.after)
     Path(args.out_obs).write_text(json.dumps(record, ensure_ascii=False) + "\n", encoding="utf-8")
     if args.out_candidates:
         text = "".join(json.dumps(c, ensure_ascii=False) + "\n" for c in candidates)

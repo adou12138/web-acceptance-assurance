@@ -24,6 +24,8 @@ python scripts/blind_eval.py verify --run runs/01-A --fixture <同一夹具>
 
 `run.json` 记录 `fixture_sha256`、`protocol_sha256`、预算与 `executor_saw_answers=false`。执行方必须保持该字段为 false；改成 true 的运行不得计入盲测（计分直接拒绝）。
 
+隔离扫描只针对执行方可见产物。`score.json`、`adjudication.json` 及 `scores/`、`adjudications/` 中经结构识别的评测结果是评测者文件，其中的答案 ID 不构成执行方泄漏；这些目录中的其他 JSON、笔记、日志和未知文件仍扫描，防止借目录名绕过。确认执行文件泄漏、执行方身份缺失或清单与矩阵身份不符的 run/pair 标 invalid 并排除汇总。仅有 score/adjudication 的结果归档目录不要求补造 `spec.json`/`run.json`；真实执行目录一旦有任一清单，仍按完整执行记录检查。
+
 **随包分发隔离**：`detection-fixtures/*.json` 是评测者侧受限资料（明文答案、匹配规则、合法反例）。把本包/仓库副本以插件、技能包、压缩包或目录形式发给执行方或使用者时，答案夹具目录必须一并排除，不得随包；执行方侧只能收到 `prepare` 生成的运行目录，对外归档只取 `--sanitized` 去敏件。含答案的完整件仅限评测者本机受限区留存。
 
 ## 二、运行治理（让"A/B 对比"真的可比）
@@ -31,8 +33,10 @@ python scripts/blind_eval.py verify --run runs/01-A --fixture <同一夹具>
 1. **同题面、同预算、同工具**：两组只允许版本不同；预算写进 `run.json`，超预算的结论单列。
 2. **至少两次独立复跑**：执行方标识不同；同一执行方跑两次只能算一次（存在学习效应），`compare` 会告警。
 3. **交错顺序**：先 A 后 B、再 B 后 A 各一轮，抵消"先跑的人更熟悉页面"的偏差。
-4. **协议冻结**：`protocol_sha256` 写进每条结果；改判据即产生新哈希，旧结果不得与新结果混算（`compare` 直接标不可比）。
-5. **留出场景一次性**：`99-holdout.json` 只在准出时跑一遍；跑过即退役并新生成一份，避免被针对性优化。
+4. **协议与评分器双冻结**：`protocol_sha256` 与 `scorer_sha256` 都写进每条结果；改判据、匹配词元、同义规则或计分实现均产生新的评分器哈希。缺评分器指纹的历史结果视为口径不明，不得与新结果或彼此直接比较；同臂内不得混算新旧评分器结果。
+5. **留出场景一次性**：`99-holdout.json` 的答案已被本轮实现者读取并用于自检，已于 2026-12-05 退役为开发回归夹具（`holdout=false`、`evaluation_status=retired_holdout_development_regression`），不得再声称是“开发未见过的独立 holdout”，也不得计入新的准出留出分母。新 holdout 必须由未参与实现、未读取答案的评测者另行冻结；仅对未见过答案的外部执行方，旧 99 仍可作盲测题。
+6. **正式检出对照不跨体系拼接**：本目录旧 E1 记录已被 `README.md` 标为不再作为检出能力证据；`bench/fixtures/` 是 M1 受控环境修复与补充回归靶场。若要把两者计入同一检出基线，须先统一 `bench/PROTOCOL.md` 与本协议的样本、分母、评分器、重复次数和版本，另立矩阵 ID，不得直接拼接分数。
+7. **矩阵是预注册的完整网格**：每个 `fixture × arm × repeat（1..repeats）` 都必须有唯一登记与唯一 `run_id`；重复坐标、重复 run_id、额外 repeat、缺 run、score/run 清单身份或预算与矩阵不一致均须解释为 invalid，不得按实际剩下的 run 缩小计划分母或静默覆盖。无效配对不进入主指标及确认误报率汇总；旧冻结矩阵的数值与阈值不因校验收紧而改写。
 
 ## 三、计分（只认可复核输入）
 
@@ -46,8 +50,9 @@ python scripts/blind_eval.py score --run runs/01-A \
 
 计分规则（机械、可复算）：
 
-- **检出**：按答案里的 `match_all`/`match_any` 词元匹配现象文本，同一答案只计一次，按 blocker/major/normal 分账。
-- **误报**：命中 `legit_near_misses` 的记为误报；未命中任何答案也非合法反例的，计入 `unmatched_findings`（可能是真缺陷，不直接算误报，但需人工复核）。
+- **检出**：按答案里的 `match_all`/`match_any`/`match_none` 条件匹配现象文本，同一答案只计一次，按 blocker/major/normal 分账。条件支持字符串词元及显式 `all_of/any_of` 组；`500↔5xx`、`Firefox/Gecko↔第二内核`、`彻底删除↔硬删除` 等仅限评分器代码中公开的确定性同义表。普通肯定词处于同一分句的“未/没有/无法…”否定语境时不命中；`match_none` 用于排除“审批被拒绝”“布局正常”等相反结论。每次命中的实际词元与条件组写入 `answer_matches`，未命中项仍进入独立复核；不得为提高召回引入无边界的整体语义相似判定。
+- **误报**：命中 `legit_near_misses` 的保留为机械 near-miss 原始计数；未命中任何答案也非合法反例的，计入 `unmatched_findings`（可能是真缺陷，不直接算误报，但需人工复核）。人工逐条裁定后按 `root_cause` 去重得到裁定后 FP；两者在汇总中分字段披露，不混称。`unmatched_findings` 兼容真实 score 的 ID 字符串与旧版对象数组，裁定必须覆盖全部条目。
+- **overall_rate 口径**：只统计与主指标相同、且所属夹具达到主指标证据要求的有效配对；无效配对和证据不足夹具不贡献 FP 或提交发现。该人群中任一 run 缺完整裁定、near-miss 计数缺失或提交分母不完整时，`false_positives`、`overall_rate` 与误报 `mean_delta` 输出 null 并在 `not_measured` 说明；未裁定不等于 0 误报。`submitted_findings` 披露同一有效人群的提交总量，`adjudicated_findings` 单列其中已完成裁定的部分。
 - **分支**：分母只能来自答案键；出现题面之外的分支名（改名/缩分母）直接报错。
 - **证据**：每条检出必须有真实存在且非空的证据文件，否则记 `evidence_issues`；`evidence_grade` 非 `E1`（模拟/未执行）的不计检出，见 `skills/case-generator/references/methodology/evidence_grading.md`。
 - **未测义务 / 无效动作**：如实计数，进入判定。
