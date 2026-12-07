@@ -2394,6 +2394,33 @@ rework_plans 审计字段、README 数字），任一回退不影响其余两项
 oracle 独立通道 / 回流两层 / 四列台账）均为运行工作区执行纪律，不涉仓库文件，
 随下一轮真实测试执行落实。
 
+### v2.0.0 · 交付-台账绑定收紧与 DOM 边界靶场（2026-12-07）
+
+本版从 `1.62.1` 跳到 `2.0.0`，分界是**结算前绑定语义变严**：交付清单与台账状态
+错配不再只是披露，而是压待核实；未决项批准加入来源限定；`check_verdict` 在结算前
+重新核验交付清单，打包后替换可被发现。
+
+**主要变更**：
+- S10 交付/台账绑定：`delivery_ledger_binding` 比对交付状态与 `FINISH` 状态，错配压
+  「待核实」；dataset CSV 纳入绑定并在摘要登记。
+- 未决项批准支持来源限定；跨文件同题号按歧义不解除；executor 统一计入 Agent 身份。
+- `check_verdict` 结算前重新 `verify` 交付清单，避免打包后替换绕过登记。
+- 新增 DOM 边界探针、浏览器旅程与夹具范围测试并接入夹具自检；`bench/fixtures/
+  deploy-record.json` 升至 `fixture-deploy-record/2`，登记 `check_results`、
+  `browser_probes` 与 `dom_boundary_probe`。
+- 同步评测/探索脚本、参考文档与靶场自检的配套修正；README 与评测基线文档更新。
+
+**准出记录**：当前 `HEAD` 全量 `1626 passed + 1 skipped + 458 subtests`；夹具部署
+记录 schema/2 已随 `2f15b61` 提交，6 夹具 28 条检查 + 8 条浏览器探针 + DOM 边界
+6 项（observed 4 / not_observed 0 / not_probed 2）。
+
+**兼容性**：旧 `ledger-headline/2`、`delivery-bundle/1` schema 未变；旧 summary 仍
+按 v1.62.1 的兼容路径渲染。**行为变化**是交付错配与未决项歧义会压档/不解除，调用
+方不能再把披露当通过。**回退**：回退 `e200a4b` 与 `2f15b61` 可恢复旧绑定与旧部署
+记录；版本发布提交只改 `plugin.json` 与本日志。
+**不宣称**：不宣称检出率或替代率提升；DOM 边界与浏览器探针只证明部署/交互可达，
+不构成正式检出基线。
+
 ### v1.62.1 · 实跑缺口回补：台账明细与交付发现（2026-12-04）
 
 来源：独立访谈模块真实项目 execute/adjudicate 收尾时暴露的三类缺口——台账把
