@@ -68,6 +68,9 @@ MANDATORY_ATTRIBUTES = ("security", "compatibility", "content", "visual", "usabi
 # 视角覆盖的最小单元数：一个"页面×状态"单元。同一页面同一状态的一条 PASS 不足以
 # 证明整个视角已覆盖——界面样式尤其容易被一张首页截图清空。
 MIN_VIEW_CELLS = 2
+# 必逛清单不带 state 时的最小状态数：省略 state 声明的是"该页全部核心状态"，
+# 一条单状态 PASS 不得清空整页义务。单状态页面请显式写 state 走精确对账。
+MUST_VISIT_MIN_STATES = 2
 ITEM_FIELDS = {"id", "requirement_ids", "page_url", "role", "viewport", "state", "action", "risk",
                "status", "observation", "evidence_paths", "blocked_reason", "side_effect_pending",
                "attributes"}
@@ -217,6 +220,10 @@ def _acknowledged(row):
     case_id 只是声明式 TC 引用，存在性与是否必选均未在本层验证。当前实现对任意
     case_id 都要求 accepted_by/accepted_at/consequence/next_review，属保守超集；
     缺任一字段仍按待执行计，避免把声明了映射的条目静默移出 ready 队列。
+
+    接受人不得与 owner 相同：脚本无法识别"接受人是否就是执行者本人"，但可以机械
+    排除"自己给自己签字"——owner 通常就是提交承认项的执行方，同名即自批。
+    自批视为未达门槛，仍按待执行计并单列，不得凭自填字段带走未测义务。
     """
     value = row.get("acknowledged_unexplored")
     if not isinstance(value, dict):
@@ -225,9 +232,18 @@ def _acknowledged(row):
             and bool(str(value.get("owner") or "").strip())):
         return False
     if row.get("case_id"):
-        return all(bool(str(value.get(key) or "").strip())
-                   for key in ACK_ACCEPTANCE_KEYS)
+        if not all(bool(str(value.get(key) or "").strip())
+                   for key in ACK_ACCEPTANCE_KEYS):
+            return False
+        return not _self_approved(value)
     return True
+
+
+def _self_approved(value):
+    """接受人与 owner 同名即自批（去空白、忽略大小写）。"""
+    accepted = str(value.get("accepted_by") or "").strip().casefold()
+    owner = str(value.get("owner") or "").strip().casefold()
+    return bool(accepted) and accepted == owner
 
 
 def _signal_probe(rows, salt, strict):
@@ -294,7 +310,9 @@ def _validate_must_visit(raw, origin):
     """校验根级 must_visit 可选字段，返回归一化条目列表（无该字段返回 []）。
 
     每条须为对象：page_url（与 target_url 同源的绝对 http/https）与 reason 必填，
-    state 可选（限定"哪个状态下的核心页"）。跨域条目拒绝——跨域用每域一份清单
+    state 可选（限定"哪个状态下的核心页"）。**不写 state 不等于"任意状态走过即可"**：
+    它声明该页全部核心状态都要走到，对账时要求 ≥MUST_VISIT_MIN_STATES 个不同状态
+    有 PASS/FAIL 记录；单状态页面请显式写 state。跨域条目拒绝——跨域用每域一份清单
     + phase_gate 多份 gate 合并的既有路径表达，不合成跨域必逛。
     """
     if raw is None:
@@ -322,24 +340,31 @@ def _validate_must_visit(raw, origin):
 def _must_visit_report(entries, rows):
     """对账必逛清单：该 page_url[+state] 出现过 PASS/FAIL 记录才算走查过。
 
-    带 state 的条目按 (page_url, state) 精确对账；不带 state 的条目只要求该页
-    出现过 PASS/FAIL（任意状态）。SKIPPED/BLOCKED/NOT_RUN 不计——"登记了没去"
-    与"去了没测"都必须显式存在。
+    带 state 的条目按 (page_url, state) 精确对账，与该状态是否真的被测到绑定。
+    不带 state 的条目是"这页的**全部核心状态**都要走到"的声明，因此要求该页出现
+    PASS/FAIL 的**不同状态数 ≥ MUST_VISIT_MIN_STATES**——否则一条轻量 PASS 就能
+    清空整页义务，"核心弹窗/失败态从未被碰"仍然算达标。只有单一状态的页面请显式
+    写 state，用精确对账表达，不要用省略 state 换取宽松匹配。
+    SKIPPED/BLOCKED/NOT_RUN 不计——"登记了没去"与"去了没测"都必须显式存在。
     """
     if not entries:
         return None
     done = [row for row in rows if row["status"] in {"PASS", "FAIL"}]
-    visited_urls = {row["page_url"] for row in done}
     visited_pairs = {(row["page_url"], row.get("state")) for row in done}
+    states_by_page = {}
+    for row in done:
+        states_by_page.setdefault(row["page_url"], set()).add(row.get("state"))
     met, unmet = [], []
     for entry in entries:
         if entry.get("state") is not None:
             visited = (entry["page_url"], entry["state"]) in visited_pairs
         else:
-            visited = entry["page_url"] in visited_urls
+            visited = len(states_by_page.get(entry["page_url"]) or set()) \
+                >= MUST_VISIT_MIN_STATES
         (met if visited else unmet).append(entry)
     return {"total": len(entries),
             "met": met,
+            "min_states_for_unqualified": MUST_VISIT_MIN_STATES,
             "unmet": [{"page_url": e["page_url"],
                        "state": e.get("state"),
                        "reason": e["reason"]} for e in unmet]}
@@ -380,6 +405,14 @@ def _gate(rows, executed_views, executed_cells=None, rulings=None, view_scope=No
                                if row["status"] == "NOT_RUN"
                                and isinstance(row.get("acknowledged_unexplored"), dict)
                                and not _acknowledged(row)]
+    # 自批单列：接受字段齐备但接受人=owner。它与"字段不全"都按待执行计，
+    # 但原因不同——前者是独立性缺失，后者是信息缺失，报告不能混成一句。
+    acknowledged_self_approved = [row["id"] for row in rows
+                                  if row["status"] == "NOT_RUN"
+                                  and isinstance(row.get("acknowledged_unexplored"), dict)
+                                  and all(str(row["acknowledged_unexplored"].get(key) or "").strip()
+                                          for key in ACK_ACCEPTANCE_KEYS)
+                                  and _self_approved(row["acknowledged_unexplored"])]
     missing = [view for view in REQUIRED_VIEWS if not executed_views[view]]
     executed_actions = {}
     for view, attrs in VIEWS.items():
@@ -449,6 +482,12 @@ def _gate(rows, executed_views, executed_cells=None, rulings=None, view_scope=No
     if ready:
         ceiling = "待核实"
         message = f"仍有{len(ready)}项可执行未执行，技术结论上限为待核实；需执行或逐项写明未执行理由与影响"
+        if acknowledged_self_approved:
+            message += ("；其中 " + str(len(acknowledged_self_approved))
+                        + " 项承认项的接受人与 owner 相同（自批），仍按待执行计："
+                        + "、".join(acknowledged_self_approved[:6])
+                        + ("…" if len(acknowledged_self_approved) > 6 else "")
+                        + "；须由独立接受人签署或补测")
     elif missing:
         ceiling = "待核实"
         message = "必查视角无实测记录（PASS/FAIL）：" + "、".join(missing) + "；需补执行或写明不适用理由"
@@ -488,6 +527,8 @@ def _gate(rows, executed_views, executed_cells=None, rulings=None, view_scope=No
         message = (f"必逛清单有 {len(unmet)}/{must_visit['total']} 个核心页面未走查：{preview}"
                    + ("…" if len(unmet) > 4 else "")
                    + "；须以 PASS/FAIL 实测记录覆盖（SKIPPED/BLOCKED 不算走过），"
+                   + f"未写 state 的条目还要求该页 ≥{MUST_VISIT_MIN_STATES} 个不同状态实测"
+                     "（单状态页面请显式写 state），"
                      "或修订清单说明为何不再必逛——只逛边角料、核心页面没碰不得写「通过」")
     elif failed:
         ceiling = "待核实"
@@ -511,6 +552,7 @@ def _gate(rows, executed_views, executed_cells=None, rulings=None, view_scope=No
         "view_actions": {view: sorted(actions) for view, actions in executed_actions.items()},
         "acknowledged_unexplored": acknowledged,
         "acknowledged_incomplete": acknowledged_incomplete,
+        "acknowledged_self_approved": acknowledged_self_approved,
         "view_cells": {view: sorted(cells) for view, cells in executed_cells.items()},
         "view_scope": {view: dict(scope) for view, scope in view_scope.items()},
         "executed_views": {view: list(ids) for view, ids in executed_views.items()},

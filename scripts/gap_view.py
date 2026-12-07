@@ -39,6 +39,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import amendment_class as _AMD
+try:
+    import case_data as _CD
+except Exception:  # noqa: BLE001
+    # 不得静默当成"方向齐全"：拿不到方向全集时只能披露未核对，不能宣布无缺口。
+    _CD = None
 
 SCHEMA_VERSION = "1.1"
 TOOL_VERSION = "gap_view/1.2"
@@ -731,20 +736,26 @@ def _open_question_entries(cases):
 
 def _coverage_direction_entries(cases):
     """覆盖方向地图（C01–C14）：pending → 未确认；not_applicable → 不适用（附理由）。
-    covered 不出条目（绑定 TC 由 case_data 校验）；地图只查漏，不设条数指标。"""
+    covered 不出条目（绑定 TC 由 case_data 校验）；地图只查漏，不设条数指标。
+
+    字段存在但方向不全时，缺失方向按 uncovered 显式入表——此前只由 case_data 产出
+    warning，而 S0 只取 errors 丢弃 warnings，"查漏地图缺一半"在缺口视图里完全不可见。
+    字段整体缺失仍按可选字段处理（旧资产兼容），不据此新增缺口。
+    """
     if not isinstance(cases, dict) or "coverage_directions" not in cases:
         return []
     rows = cases.get("coverage_directions")
     if not isinstance(rows, list):
         return [_entry("uncovered", "cases", "coverage_direction_invalid",
                        "coverage_directions", "coverage_directions 必须为数组；原字段未被静默忽略")]
-    out = []
+    out, seen = [], set()
     for index, row in enumerate(rows):
         if not isinstance(row, dict):
             out.append(_entry("uncovered", "cases", "coverage_direction_invalid",
                               f"index-{index}", "覆盖方向条目必须为对象；原条目保留在来源中"))
             continue
         cid = str(row.get("id") or f"index-{index}").strip()
+        seen.add(cid)
         state = row.get("state")
         reason = str(row.get("reason") or "").strip()
         if state == "pending":
@@ -755,11 +766,27 @@ def _coverage_direction_entries(cases):
             out.append(_entry("not_applicable", "cases", "coverage_direction_not_applicable",
                               cid, reason or "覆盖方向登记为不适用，但未写明原因",
                               direction_id=cid, state=state))
+    if _CD is None:
+        out.append(_entry("uncovered", "cases", "coverage_direction_catalog_unavailable",
+                          "coverage_directions",
+                          "无法加载 case_data 方向全集：本视图不能断定方向是否齐全，需人工核对"))
+        return out
+    missing = sorted(set(_CD.COVERAGE_DIRECTIONS) - seen)
+    for cid in missing:
+        out.append(_entry("uncovered", "cases", "coverage_direction_unregistered", cid,
+                          f"覆盖方向未登记（{_CD.COVERAGE_DIRECTIONS[cid]}）："
+                          "缺方向按未看对待，须补 TC 并标 covered 或写明 not_applicable 理由",
+                          direction_id=cid, state="unregistered"))
     return out
 
 
 def _verification_suggestion_entries(cases):
-    """V 层建议（行业方法建议、材料未给规则）：按未确认披露，不转断言、不判缺陷。"""
+    """V 层建议（行业方法建议、材料未给规则）：按未确认披露，不转断言、不判缺陷。
+
+    这类条目**永远只是提示**：没有闭环状态（既非"已执行"也非"已裁定"），
+    因此显式标 advisory_only=true，报告不得把它当作缺口计数或结论依据——
+    "有建议未落实"不等于"未覆盖"，也不因此压低技术结论。
+    """
     if not isinstance(cases, dict) or "verification_suggestions" not in cases:
         return []
     rows = cases.get("verification_suggestions")
@@ -770,7 +797,8 @@ def _verification_suggestion_entries(cases):
     for index, row in enumerate(rows):
         if not isinstance(row, dict):
             out.append(_entry("unconfirmed", "cases", "verification_suggestion_invalid",
-                              f"index-{index}", "验证建议条目必须为对象；原条目保留在来源中"))
+                              f"index-{index}", "验证建议条目必须为对象；原条目保留在来源中",
+                              advisory_only=True))
             continue
         vid = str(row.get("id") or f"index-{index}").strip()
         suggestion = str(row.get("suggestion") or "").strip()
@@ -778,7 +806,8 @@ def _verification_suggestion_entries(cases):
         out.append(_entry(
             "unconfirmed", "cases", "verification_suggestion_unresolved", vid,
             suggestion or "登记了验证建议，但未提供建议正文",
-            verification_id=vid, feature_id=row.get("feature_id"), basis=basis))
+            verification_id=vid, feature_id=row.get("feature_id"), basis=basis,
+            advisory_only=True, closure="advisory"))
     return out
 
 

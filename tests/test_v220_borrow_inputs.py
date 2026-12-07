@@ -184,13 +184,30 @@ class GapViewNewEntriesTests(unittest.TestCase):
             {"id": "C08", "state": "pending", "reason": "重复保存待补"},
             {"id": "C13", "state": "not_applicable", "reason": "无容量变更"}]}
         entries = self.gv._coverage_direction_entries(cases)
-        self.assertEqual([e["bucket"] for e in entries], ["unconfirmed", "not_applicable"])
-        self.assertEqual(entries[0]["kind"], "coverage_direction_pending")
+        registered = [e for e in entries if e["kind"] != "coverage_direction_unregistered"]
+        self.assertEqual([e["bucket"] for e in registered], ["unconfirmed", "not_applicable"])
+        self.assertEqual(registered[0]["kind"], "coverage_direction_pending")
 
     def test_covered_direction_emits_no_entry(self):
         cases = {"coverage_directions": [{"id": "C01", "state": "covered",
                                           "tc_ids": ["TC-1"]}]}
-        self.assertEqual(self.gv._coverage_direction_entries(cases), [])
+        entries = self.gv._coverage_direction_entries(cases)
+        self.assertEqual([e for e in entries if e["kind"] != "coverage_direction_unregistered"], [])
+
+    def test_missing_directions_are_disclosed_as_uncovered(self):
+        """地图只登记一个方向时，其余 13 个方向必须显式入表，不能静默当作已看。"""
+        cases = {"coverage_directions": [{"id": "C01", "state": "covered",
+                                          "tc_ids": ["TC-1"]}]}
+        entries = self.gv._coverage_direction_entries(cases)
+        unregistered = [e for e in entries
+                        if e["kind"] == "coverage_direction_unregistered"]
+        self.assertEqual(len(unregistered), 13)
+        self.assertEqual({e["bucket"] for e in unregistered}, {"uncovered"})
+        self.assertIn("C02", [e["direction_id"] for e in unregistered])
+
+    def test_absent_direction_field_stays_backward_compatible(self):
+        """字段整体缺失按可选字段处理：旧资产不因缺地图凭空多出 14 条缺口。"""
+        self.assertEqual(self.gv._coverage_direction_entries({}), [])
 
     def test_verification_suggestion_disclosed_as_unconfirmed(self):
         cases = {"verification_suggestions": [
@@ -436,7 +453,7 @@ class MustVisitTests(unittest.TestCase):
         data = base_exploration()
         data["items"] = [self._pass_row()]
         data["must_visit"] = [{"page_url": "https://example.invalid/app/checkout",
-                               "reason": "核心下单路径"}]
+                               "state": "下单页", "reason": "核心下单路径"}]
         report = self.es.summarize(data)
         self.assertEqual(report["gate"]["must_visit"]["unmet"], [])
         self.assertEqual(len(report["gate"]["must_visit"]["met"]), 1)
@@ -446,6 +463,21 @@ class MustVisitTests(unittest.TestCase):
         data["items"][0]["evidence_paths"] = []
         report = self.es.summarize(data)
         self.assertEqual(len(report["gate"]["must_visit"]["unmet"]), 1)
+
+    def test_unqualified_must_visit_needs_multiple_states(self):
+        """不写 state 声明的是"该页全部核心状态"，单状态一条 PASS 不能清空整页义务。"""
+        data = base_exploration()
+        data["items"] = [self._pass_row()]
+        data["must_visit"] = [{"page_url": "https://example.invalid/app/checkout",
+                               "reason": "核心下单路径"}]
+        report = self.es.summarize(data)
+        self.assertEqual(len(report["gate"]["must_visit"]["unmet"]), 1)
+        # 补一个不同状态的实测才达标
+        second = copy.deepcopy(data["items"][0])
+        second.update({"id": "EXP-2", "state": "支付确认弹窗"})
+        data["items"].append(second)
+        report = self.es.summarize(data)
+        self.assertEqual(report["gate"]["must_visit"]["unmet"], [])
 
     def test_state_qualified_must_visit_needs_matching_state(self):
         data = base_exploration()

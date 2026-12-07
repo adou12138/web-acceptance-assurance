@@ -149,13 +149,19 @@ class GateRunner:
         t0 = time.monotonic()
         th = self.policy.get("thresholds", {})
         tcs = [tc for tc in cases.get("testcases", []) if isinstance(tc, dict)]
-        errors, _ = cd.validate(cases)
+        errors, warnings = cd.validate(cases)
 
         # S0：结构校验先跑
         s0_issues = [f"S0 case_data.validate: {e}" for e in errors]
         self.record("S0", "结构校验（case_data.validate）", "BLOCK", s0_issues, "结构与引用合法")
         if s0_issues:
             return self._summary(cases, t0)
+        # S0-W：设计完整性告警单独成项。此前只取 errors 丢弃 warnings，
+        # 导致"覆盖方向缺一半""待补方向无理由"等查漏信号在门禁报告里完全不可见。
+        # WARN 不阻断生成，但必须出现在 checks 里，否则等于没有登记。
+        if warnings:
+            self.record("S0-W", "设计完整性告警（case_data.validate warnings）", "WARN",
+                        list(warnings), "设计字段完整，无未登记方向或占位理由")
 
         self._g1(tcs)
         self._g1_5(tcs)

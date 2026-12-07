@@ -2630,6 +2630,14 @@ findings，不改变任何判定；不宣称门面防篡改——它和 CSV 清�
 
 **验证**：全量 `pytest tests -q` → **1666 passed + 458 subtests**（新增 34 项回归：`tests/test_v220_borrow_inputs.py`，覆盖五项的合法/非法/差分上限压制/下游派生/桥接贯通）。同批复核修复另跑 `case-generator`：**131 passed**；发布治理后旧缓存守卫与专家结构校验均通过。
 
+### v2.3.0 · 消息通知 7 维检查清单（2026-12-07）
+
+来源：prd-self-check 消息通知检查表融合。只补检查维度，不改门禁与判定：
+
+- `methodology.md` 新增「消息通知维度检查」：事件 / 接收对象 / 发送时机 / 内容 / 渠道 / 跳转 / 状态七组，与业务风险行的技术副作用视角显式分工（触达完整性 vs 业务状态断言）。
+- 新需求覆盖检查表增「消息通知」维度行；`source-comparison.md` 新增第 13 节融合记录（六维已被更强实现覆盖，唯一真实缺口为通知），原「实现范围与限制」顺延为第 14 节。
+- README 文件导航同步；`plugin.json` 2.2.0 → 2.3.0；删除误入包根目录的外部垃圾 `debug.log`（从未被 git 跟踪）。
+
 ### v2.3.1 · 跳过项记录与映射语义修正（2026-12-07）
 
 本版只修文档与注释，不改任何判定逻辑、状态机或门禁阈值：
@@ -2670,3 +2678,19 @@ findings，不改变任何判定；不宣称门面防篡改——它和 CSV 清�
 - **S10 接入交付**：存在执行结果 CSV（`*执行结果*.csv`/`ledger-*.csv`）时，delivery build/verify 自动运行 S10；缺 FINISH、事件链损坏、事件缺失/轮次不唯一均形成交付缺口，旧无链事件仅 `legacy_id_only` 并产生 `s10_chain_unverified`。verify 会重新发现打包后新增/替换的 CSV，未重新总装即报 `ledger_csv_unregistered`；没有 CSV 为 `not_applicable`，不要求另造重复表格。S10 仍只做用例完成事件与链完整性核对，不重算断言/证据哈希/统计。
 - **格点证据可选验真**：`state_matrix.py` 支持 `executed_evidence` 与 `--execution ledger-summary.json`，按显式 `cell/case_id/attempt_id` 核对 `pass_fail_attempt_ids`，输出 `ledger_verified_cells/ledger_unverified_cells/evidence_issues`；无效映射进入 gap_view `unconfirmed`。不按名称猜测、不把 case 最新 PASS 摊给历史 attempt；summary 新增 `attempt_results` 保留每次 PASS/FAIL 的真实归属，旧 summary 缺该映射时 `result=null` 而非冒用当前状态。矩阵仍不证明格点内全部断言通过，`evidence_reverified=false`。
 - **DOM 边界实测**：新增独立回环 `dom_boundary_server.py`/`dom_boundary_probe.py`，同源 iframe、open Shadow DOM、翻页后延迟控件、DOM `<dialog>` 均需真实点击和 UI/服务端双读回才记 observed；跨域 iframe 与浏览器原生对话框明确 not_probed。已接入 `bench/fixtures/selfcheck.py` 和部署记录，浏览器不可用为 unprobed，不计 PASS；可用但交互失败为硬失败。该结果只证明探针可达，不证明生产采集器已穿透所有边界。
+
+### v2.4.0 · 未推送变更审计修复：自批、必逛单状态、缺口可见性（2026-12-07）
+
+来源：对 `origin/main..HEAD`（v2.1.0~v2.3.1，4 个提交、31 文件）按项目目标（完全自主 + 深度探索无遗漏）做的完整审计。审计结论是"既有硬门禁未被放宽，但存在 3 个可绕过点 + 1 处契约不一致"。本版按审计建议逐项修复，**未改动判定阈值、状态机、断言池与证据口径**。
+
+- **P1-1 禁止自批**：`accepted_by` 与 `owner` 同名（去空白、忽略大小写）视为自批；自批按未达门槛处理，条目仍留在 `ready_pending`，并在 `gate.acknowledged_self_approved` 单列、`ready` 分支的 message 显式说明。脚本仍无法识别"接受人就是执行者本人"，但能机械堵住最常见的自签形态；文档同步声明这一边界。
+- **P1-2 必逛清单状态口径**：省略 `state` 的条目声明"该页全部核心状态都要走到"，对账要求该页 PASS/FAIL 的**不同状态数 ≥ `MUST_VISIT_MIN_STATES`（2）**；单状态页面须显式写 `state` 走精确对账。此前"任意状态一条轻量 PASS 即算整页走查"，核心弹窗/失败态从未被碰也能清空缺口。`gate.must_visit` 新增 `min_states_for_unqualified` 字段。
+- **P1-3 契约与代码对齐**：`exploration-runtime.md` 的"验证进展"口径改回可机械核对的事实——新增执行签名（`iteration_delta.new_executions` 同口径）与新增 FAIL；删除"副作用核对完成"作为循环进展的表述（它触发 `side_effect_pending` 安全联锁先停机，本就不进入下一轮）。此前文档把不可实现的信号写成停机依据，与 `evaluate_stop` 只看增量分叉。
+- **P2-4 查漏地图缺口可见性**：`gate_checks` 的 S0 不再丢弃 `case_data.validate` 的 warnings，新增 `S0-W`（WARN，不阻断生成）；`gap_view` 把已登记地图里缺失的方向派生为 `coverage_direction_unregistered` 并计入 `uncovered`，无法加载方向全集时输出 `coverage_direction_catalog_unavailable` 而非静默。字段整体缺失仍按可选字段处理，旧资产不凭空多出 14 条缺口。
+- **P2-5 指纹重置差异摘要**：`batch.py fingerprint` 在重置前按上次快照输出行级差异摘要（增删行数、前 8 条变化、是否仅空白/换行/编码变化），并留存 `requirement.snapshot.txt`；只陈述事实，不改哈希口径与重跑条件。
+- **P3-8 V 层闭环语义**：`gap_view` 的 V 层条目标 `advisory_only=true` / `closure=advisory`，明确"有建议未落实"不是缺口、不压结论，避免与可闭环义务混账。
+- **P3-7 补档**：新增 v2.3.0 节（此前仅有提交信息、无变更记录）。
+
+**有意不做（P2-6）**：不在探索清单根级新增"必选 TC 集合"来自证必选性——那会与刚堵住的 `accepted_by` 自批同构（自报字段即可放宽门槛），且 `exploration_state.summarize` 不加载执行计划，无法验证集合完整性。精确必选性仍应从执行计划读取，等具备 plan 入参再落；当前保持保守超集并明示。
+
+**测试**：`tests/test_exploration_state.py` 新增自批与空白/大小写绕过 2 例；`tests/test_v220_borrow_inputs.py` 更新必逛单状态断言并新增"≥2 状态"与"缺方向入表 / 字段缺失兼容"3 例。

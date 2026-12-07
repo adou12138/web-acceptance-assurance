@@ -552,6 +552,34 @@ class ExplorationStateTests(unittest.TestCase):
         self.assertEqual(gate["acknowledged_unexplored"][0]["mapped"], True)
         self.assertEqual(gate["acknowledged_unexplored"][0]["case_id"], "TC-9")
 
+    def test_self_approved_mapping_still_counts_as_pending(self):
+        """接受人与 owner 同名即自批：字段齐备也不能把未测义务移出待执行。"""
+        items = self._passing_doc()
+        ack = {"next_action": "下轮补探针", "owner": "砺衡",
+               "accepted_by": "砺衡", "accepted_at": "2026-12-07",
+               "consequence": "审批卡片文案风险遗留", "next_review": "2026-12-14"}
+        items.append(self.item("EXP-NR-14", status="NOT_RUN", risk="high",
+                               observation="审批卡片文案可疑", case_id="TC-9",
+                               acknowledged_unexplored=ack))
+        gate = self.report()["gate"]
+        self.assertEqual(gate["ready_pending"], 1)
+        self.assertIn("EXP-NR-14", gate["acknowledged_self_approved"])
+        self.assertEqual(gate["verdict_ceiling"], "待核实")
+        self.assertIn("自批", gate["message"])
+
+    def test_self_approval_ignores_whitespace_and_case(self):
+        """自批判定按去空白、忽略大小写比较，不能靠多打空格绕过。"""
+        items = self._passing_doc()
+        ack = {"next_action": "下轮补探针", "owner": "LiHeng",
+               "accepted_by": "  liheng ", "accepted_at": "2026-12-07",
+               "consequence": "风险遗留", "next_review": "2026-12-14"}
+        items.append(self.item("EXP-NR-15", status="NOT_RUN", risk="high",
+                               observation="可疑", case_id="TC-9",
+                               acknowledged_unexplored=ack))
+        gate = self.report()["gate"]
+        self.assertEqual(gate["ready_pending"], 1)
+        self.assertIn("EXP-NR-15", gate["acknowledged_self_approved"])
+
     def test_unmapped_ack_remains_honest_exit(self):
         """没有 case_id 的探索观察仍按 next_action+owner 出口，不新增门槛。"""
         items = self._passing_doc()

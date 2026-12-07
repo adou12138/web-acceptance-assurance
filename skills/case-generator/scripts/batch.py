@@ -12,6 +12,7 @@
 """
 
 import argparse
+import difflib
 import hashlib
 import json
 import re
@@ -277,6 +278,12 @@ def cmd_fingerprint(args):
     states.append(("batches.json", str(state.get("requirement_fingerprint", ""))))
     mismatch = [name for name, fp in states if fp and fp != digest]
     if mismatch:
+        # 重置前先出差异摘要：指纹按原始字节哈希，空白/换行/编码变化同样会命中，
+        # 不披露差异就等于"格式改动静默清空全部用例与批次结论"。
+        summary = _requirement_diff(path.parent, text)
+        if summary:
+            print("需求正文差异摘要：")
+            print(summary)
         for b in state["batches"]:
             b.update({"status": "pending", "gate": "not_run", "case_ids": [],
                       "started_at": None, "finished_at": None, "gate_report": None})
@@ -286,9 +293,58 @@ def cmd_fingerprint(args):
         cases_path = _reset_cases_for_full_rerun(path.parent, review_path, state)
         print(f"指纹变化（{digest[:19]}… 与 {', '.join(mismatch)} 不一致）：全量重跑，旧批次结论作废，批次已全部重置")
         print(f"用例资产已重置：{cases_path}")
+        _save_snapshot(path.parent, text)
         sys.exit(1)
+    _save_snapshot(path.parent, text)
     print(f"指纹一致：{digest[:19]}…")
     sys.exit(0)
+
+
+SNAPSHOT_NAME = "requirement.snapshot.txt"
+
+
+def _save_snapshot(workdir, text):
+    """留存本次需求正文快照：只用于下次指纹变化时出差异摘要，不参与任何判定。"""
+    try:
+        (Path(workdir) / SNAPSHOT_NAME).write_bytes(text)
+    except OSError:
+        pass
+
+
+def _requirement_diff(workdir, text):
+    """返回与上次快照的行级差异摘要；无快照或读不到返回 None。
+
+    摘要只陈述事实（增删行数、前几条变化、是否仅空白变化），不改哈希口径、
+    不决定是否重跑——重跑条件仍是指纹不一致这一个事实。
+    """
+    snapshot = Path(workdir) / SNAPSHOT_NAME
+    if not snapshot.is_file():
+        return None
+    try:
+        old = snapshot.read_bytes()
+    except OSError:
+        return None
+    old_text = old.decode("utf-8", "replace").lstrip("\ufeff").splitlines()
+    new_text = text.decode("utf-8", "replace").lstrip("\ufeff").splitlines()
+    whitespace_only = ([" ".join(line.split()) for line in old_text]
+                       == [" ".join(line.split()) for line in new_text])
+    diff = list(difflib.unified_diff(old_text, new_text, lineterm="", n=0))
+    added = sum(1 for line in diff if line.startswith("+") and not line.startswith("+++"))
+    removed = sum(1 for line in diff if line.startswith("-") and not line.startswith("---"))
+    lines = [f"  行数：旧 {len(old_text)} → 新 {len(new_text)}；新增 {added} 行 / 删除 {removed} 行"]
+    if whitespace_only:
+        lines.append("  差异仅空白/换行/编码层面（逐行归一后一致）：内容未变但原始字节变了，"
+                     "按现有口径仍触发全量重跑")
+    shown = 0
+    for line in diff:
+        if line.startswith(("+++", "---", "@@")):
+            continue
+        lines.append("  " + line[:120])
+        shown += 1
+        if shown >= 8:
+            lines.append("  …（仅显示前 8 条变化）")
+            break
+    return "\n".join(lines)
 
 
 def _open_question_inventory(cases):

@@ -173,7 +173,7 @@ v1.26.0 之前生成的 cases 没有覆盖义务。这类资产必须显式登�
 | `tc_ids` | covered 必填非空且 TC 须存在于 testcases |
 | `note` | 可选备注 |
 
-纪律：**只查漏、不定指标**——不设条数目标，未登记方向由校验器 warning 披露（缺口显式存在，不强制凑全）；`pending` 方向经 `gap_view.py` 进入 `unconfirmed` 分账，`not_applicable` 进入 `not_applicable` 分账。
+纪律：**只查漏、不定指标**——不设条数目标，未登记方向必须显式存在、不得静默视为已看：校验器以 warning 披露，`gate_checks` 把它记为 `S0-W`（WARN，不阻断生成但必须出现在门禁报告里），`gap_view.py` 把缺失方向按 `coverage_direction_unregistered` 计入 `uncovered` 分账。`pending` 方向经 `gap_view.py` 进入 `unconfirmed` 分账，`not_applicable` 进入 `not_applicable` 分账。字段整体缺失仍按可选字段处理（旧资产兼容），不据此凭空新增 14 条缺口。
 
 ### 9.3 用例五字段补强：`failure_impact` 与 `assertions[].basis`（可选）
 
