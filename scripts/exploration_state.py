@@ -288,9 +288,64 @@ def _signal_probe(rows, salt, strict):
                        "或由该单元的 figma 7.xx 回写覆盖（逐单元计，一条回写只免它自己那页）")
 
 
+def _validate_must_visit(raw, origin):
+    """校验根级 must_visit 可选字段，返回归一化条目列表（无该字段返回 []）。
+
+    每条须为对象：page_url（与 target_url 同源的绝对 http/https）与 reason 必填，
+    state 可选（限定"哪个状态下的核心页"）。跨域条目拒绝——跨域用每域一份清单
+    + phase_gate 多份 gate 合并的既有路径表达，不合成跨域必逛。
+    """
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError("must_visit: 必须为数组")
+    out = []
+    for number, entry in enumerate(raw):
+        name = f"must_visit[{number}]"
+        _object(entry, {"page_url", "reason"}, {"state"}, name)
+        _text(entry["page_url"], name + ".page_url")
+        _text(entry["reason"], name + ".reason")
+        page_origin = _origin(entry["page_url"], name + ".page_url")
+        if page_origin != origin:
+            raise ValueError(
+                f"{name}.page_url: 必须与 target_url 同源（跨域请每域各出一份清单并各自登记 must_visit）")
+        normalized = {"page_url": entry["page_url"], "reason": entry["reason"]}
+        if "state" in entry:
+            _text(entry["state"], name + ".state")
+            normalized["state"] = entry["state"]
+        out.append(normalized)
+    return out
+
+
+def _must_visit_report(entries, rows):
+    """对账必逛清单：该 page_url[+state] 出现过 PASS/FAIL 记录才算走查过。
+
+    带 state 的条目按 (page_url, state) 精确对账；不带 state 的条目只要求该页
+    出现过 PASS/FAIL（任意状态）。SKIPPED/BLOCKED/NOT_RUN 不计——"登记了没去"
+    与"去了没测"都必须显式存在。
+    """
+    if not entries:
+        return None
+    done = [row for row in rows if row["status"] in {"PASS", "FAIL"}]
+    visited_urls = {row["page_url"] for row in done}
+    visited_pairs = {(row["page_url"], row.get("state")) for row in done}
+    met, unmet = [], []
+    for entry in entries:
+        if entry.get("state") is not None:
+            visited = (entry["page_url"], entry["state"]) in visited_pairs
+        else:
+            visited = entry["page_url"] in visited_urls
+        (met if visited else unmet).append(entry)
+    return {"total": len(entries),
+            "met": met,
+            "unmet": [{"page_url": e["page_url"],
+                       "state": e.get("state"),
+                       "reason": e["reason"]} for e in unmet]}
+
+
 def _gate(rows, executed_views, executed_cells=None, rulings=None, view_scope=None,
           measurement_gaps=None, strict=False, target_url=None, version=None,
-          seen_fingerprints=None):
+          seen_fingerprints=None, must_visit=None):
     """按已提供清单计算执行门禁：未消费候选、必查视角覆盖不足、缺控件遍历条目或存在 FAIL 时降低结论上限。
 
     SKIPPED / BLOCKED 属于"已留痕但未执行"，不能使必查视角计为已覆盖；
@@ -422,6 +477,16 @@ def _gate(rows, executed_views, executed_cells=None, rulings=None, view_scope=No
                    "observation 写明六类信号逐条结论），或让该单元出现 figma 7.xx 回写条目"
                    + ("；注意本批次只登记了 " + str(probe["page_units"])
                       + " 个单元，抽样即全量——先核对盘点是否漏页" if probe["pool_exhausted"] else ""))
+    elif must_visit and must_visit.get("unmet"):
+        unmet = must_visit["unmet"]
+        ceiling = "待核实"
+        preview = "；".join(
+            f"{e['page_url']}" + (f"（state={e['state']}）" if e.get("state") else "")
+            for e in unmet[:4])
+        message = (f"必逛清单有 {len(unmet)}/{must_visit['total']} 个核心页面未走查：{preview}"
+                   + ("…" if len(unmet) > 4 else "")
+                   + "；须以 PASS/FAIL 实测记录覆盖（SKIPPED/BLOCKED 不算走过），"
+                     "或修订清单说明为何不再必逛——只逛边角料、核心页面没碰不得写「通过」")
     elif failed:
         ceiling = "待核实"
         message = f"存在{len(failed)}项FAIL条目：不得写“通过”，须按缺陷必选性与闭环状态判为“不通过”或“待核实”"
@@ -458,6 +523,7 @@ def _gate(rows, executed_views, executed_cells=None, rulings=None, view_scope=No
         "keyboard_pending": keyboard_pending,
         "measurement_gaps": list(measurement_gaps or []),
         "signal_probe": probe,
+        "must_visit": must_visit or {"total": 0, "met": [], "unmet": []},
         "mandatory_attributes": mandatory_status,
         "verdict_ceiling": ceiling,
         "message": message,
@@ -585,7 +651,7 @@ def summarize(data, seen_fingerprints=None):
     """
     _object(data, {"schema_version", "context", "items"},
             {"attribute_rulings", "view_scope", "fingerprint_status",
-             "fingerprint_history"}, "root")
+             "fingerprint_history", "must_visit"}, "root")
     embedded_history = data.get("fingerprint_history")
     if embedded_history is not None:
         if not isinstance(embedded_history, list):
@@ -638,6 +704,10 @@ def summarize(data, seen_fingerprints=None):
     for key in ("target_url", "application_version", "environment"):
         _text(context[key], "context." + key)
     origin = _origin(context["target_url"], "context.target_url")
+    # 必逛清单（must_visit，可选）：防"只逛边角料、核心页面没碰"的兜底。
+    # 只约束"真正走查过"（该 page_url[+state] 出现过 PASS/FAIL 记录）；
+    # SKIPPED/BLOCKED/NOT_RUN 不计覆盖，延续既有口径。
+    must_visit_rows = _validate_must_visit(data.get("must_visit"), origin)
     if not isinstance(data["items"], list):
         raise ValueError("items: 必须为数组")
     rows, seen, measurement_gaps = [], set(), []
@@ -724,7 +794,8 @@ def summarize(data, seen_fingerprints=None):
                            data.get("attribute_rulings"), data.get("view_scope"),
                            measurement_gaps, strict_measurement,
                            context["target_url"], context["application_version"],
-                           seen_fingerprints=seen_fingerprints)
+                           seen_fingerprints=seen_fingerprints,
+                           must_visit=_must_visit_report(must_visit_rows, rows))
     report["gate"]["fingerprint_status"] = fingerprint_status
     if fingerprint_status == "not_collected":
         report["gate"].setdefault("disclosure", []).append(

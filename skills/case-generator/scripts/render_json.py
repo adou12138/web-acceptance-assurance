@@ -8,6 +8,7 @@
 """
 
 import argparse
+import copy
 import json
 import sys
 from datetime import datetime
@@ -58,6 +59,11 @@ def build_view(cases):
     # 缺口必须随视图走：Excel 有附页、测试点视图随行，交付 JSON 也不能丢（否则"缺口不静默"只对部分视图成立）
     if cases.get("coverage_gaps"):
         view["coverage_gaps"] = cases["coverage_gaps"]
+    # 下游自足消费所需的裁定、义务与未决项：不透传会让适用性、覆盖义务与未决项只留在事实源里
+    for key in ("applicability", "coverage_obligations", "coverage_directions",
+                "open_questions", "verification_suggestions"):
+        if cases.get(key) is not None:
+            view[key] = copy.deepcopy(cases[key])
     return view
 
 

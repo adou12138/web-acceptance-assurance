@@ -39,6 +39,28 @@ class TestBuildView(unittest.TestCase):
         view = rj.build_view(cases)
         self.assertEqual(view["coverage_gaps"], cases["coverage_gaps"])
 
+    def test_downstream_contract_fields_passthrough(self):
+        """适用性、覆盖义务与未决项必须随交付 JSON 走，下游视图不能只留用例与追溯链。"""
+        cases = load(CASES_12)
+        view = rj.build_view(cases)
+        self.assertNotIn("coverage_directions", view)
+        self.assertNotIn("open_questions", view)
+        self.assertNotIn("verification_suggestions", view)
+        cases["applicability"] = {"visual": {"state": "not_applicable", "reason": "纯接口任务"}}
+        cases["coverage_obligations"] = cases.get("coverage_obligations", []) or [{
+            "id": "OBL-01", "layer": "L1", "kind": "path", "target": "FP-01",
+            "source": "AC-01", "required": True, "tc_ids": ["TC-M01-001"],
+        }]
+        cases["coverage_directions"] = [{"id": "C01", "state": "covered", "tc_ids": ["TC-M01-001"]}]
+        cases["verification_suggestions"] = [{"id": "V-01", "description": "按行业惯例补权限矩阵核对"}]
+        cases["open_questions"] = [{"issue_id": "P-01", "status": "pending", "question": "导出上限？"}]
+        view = rj.build_view(cases)
+        self.assertEqual(view["applicability"], cases["applicability"])
+        self.assertEqual(view["coverage_obligations"], cases["coverage_obligations"])
+        self.assertEqual(view["coverage_directions"], cases["coverage_directions"])
+        self.assertEqual(view["verification_suggestions"], cases["verification_suggestions"])
+        self.assertEqual(view["open_questions"], cases["open_questions"])
+
     def test_trace_chain(self):
         view = rj.build_view(load(CASES_12))
         ac_ids = {a["id"] for a in view["trace"]["acceptance"]}

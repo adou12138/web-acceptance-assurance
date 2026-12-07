@@ -557,9 +557,11 @@ class GateRunner:
             if short_mods:
                 issues.append({"case_id": "_ratio_", "level": "BLOCK",
                                "why": f"小样本例外：模块 {short_mods} 冒烟少于每模块 {per_mod} 条（下限方向：补充真实冒烟覆盖，不灌水凑数）"})
-            if smoke_n == 0:
+            per_req = small.get("absolute_rules", {}).get("smoke_per_requirement_min", 1)
+            short_reqs = sorted(all_reqs - smoke_reqs)
+            if short_reqs:
                 issues.append({"case_id": "_ratio_", "level": "BLOCK",
-                               "why": "小样本例外：至少 1 条冒烟（每需求；下限方向：补充真实冒烟覆盖，不灌水凑数）"})
+                               "why": f"小样本例外：需求 {short_reqs} 冒烟少于每需求 {per_req} 条（下限方向：补充真实冒烟覆盖，不灌水凑数）"})
         self.record("RATIO-SMOKE", "冒烟占比（三档+两种失效方向）", "BLOCK",
                     [i for i in issues if i.get("level") == "BLOCK"],
                     "冒烟交付占比符合门禁（下限/上限两方向均不以删减必选覆盖义务来满足）")

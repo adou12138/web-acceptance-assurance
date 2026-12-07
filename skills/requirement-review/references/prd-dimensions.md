@@ -43,3 +43,15 @@ blocking 判定口径（从严）：关键状态（空态/异常态）完全未�
 - `pending[]` 涉及的 feature 可进入 `go_ahead`，但相关用例生成后标 `待确认`（`coverage_flags` 或 `remarks`），不阻塞其余部分。
 - `requirements[].confirmation` 只允许 `confirmed / provisional / ambiguous`（`case_data` 枚举）；`provisional/ambiguous` 的 requirement 相关断言按待确认处理，不得写成确定断言。
 - 每个被拆出的 requirement **必须至少有一个 `required: true` 的 acceptance**，且 AC 带 `elements` 四要素与 `oracle`——否则 `case_data.validate` 直接失败。- **证据溯源（OM3，借鉴 qa evidence_refs）**：`acceptance[]` 可选 `evidence_refs: [{source, quote}]`——source 写需求文档定位（章节/表格/条款），quote 摘录原文片段；`blocking[]`/`pending[]` 的 question/impact 须指到原文位置（章节或原句），禁止仅凭记忆虚构规则。原文缺失时按 `not_reviewed` 记，不补写。
+
+## F / V / O 三分（确认来源分层）
+
+评审产物对"这条预期从哪来"分三层，不得混账：
+
+| 层 | 含义 | 落点 | 处置 |
+|---|---|---|---|
+| **F**（已确认） | 需求原文/截图/接口文档直接证明 | `confirmed_rules[]`（R-） | 可作为确定断言的判据来源 |
+| **V**（验证建议） | 行业方法要求关注、材料未给规则 | `verification_suggestions[]`（V-，可选） | **不是需求规则也不是待产品确认的问题**：不得写成确定断言，不得进 ORC（模型自猜规则须先记待核验）；确认结论落定后应转 R- 或 P- |
+| **O**（待确认） | 不同答案会改变预期或优先级 | `pending[]`（P-） | 相关用例标待确认；闭环字段见下 |
+
+**pending 闭环字段（可选）**：`owner`（责任人；空串=待指定，但字段不得省略——闭环追踪要留列）、`status`（`open`/`resolved`；缺省同义 open）、`resolution`（确认结论；`status=resolved` 时必填）。`review_bridge` 按 status 判定是否仍压制 `needs_confirmation`，`gap_view` 把未决项列入 `unconfirmed`；`blocking[]` 不得用字段闭环——阻塞解除必须修订评审重跑。

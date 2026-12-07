@@ -1036,6 +1036,13 @@ def _exploration_check_one(gate):
     probe = gate.get("signal_probe") or {}
     if probe.get("missing"):
         gaps.append("未做 EXP-SIG- 抽样复测=" + ",".join(str(x) for x in probe["missing"][:4]))
+    mv = gate.get("must_visit") or {}
+    if mv.get("unmet"):
+        preview = "；".join(
+            str(e.get("page_url") or "") + (f"（state={e['state']}）" if e.get("state") else "")
+            for e in mv["unmet"][:4])
+        gaps.append(f"必逛页面未走查={preview}"
+                    + ("…" if len(mv["unmet"]) > 4 else ""))
     if ceiling != "通过" and not gaps:
         # 兜底：上游给出了待核实/不通过却没透出可核对缺口时，把原文带出来，不允许空白原因
         gaps.append(str(gate.get("message") or "gate 判定非通过（原因见 gate.message）"))
@@ -1051,6 +1058,7 @@ def _exploration_check_one(gate):
             "measurement_gaps": list(gate.get("measurement_gaps") or []),
             "keyboard_recorded": gate.get("keyboard_recorded"),
             "signal_probe": gate.get("signal_probe") or {},
+            "must_visit": gate.get("must_visit") or {},
             "gaps": gaps,
             "message": gate.get("message"),
             "reasons": [] if ceiling == "通过" else

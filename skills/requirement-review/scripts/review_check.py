@@ -34,11 +34,12 @@ TOP_KEYS = [
     "schema_version", "requirement", "requirements", "features", "acceptance",
     "modules", "confirmed_rules", "blocking", "pending", "go_ahead",
     "coverage_gaps", "visual_evidence", "not_reviewed", "scenarios",
+    "verification_suggestions",
 ]
 VISUAL_TYPES = {"ui_mockup", "flowchart", "state_diagram", "table_rule",
                 "annotated_screenshot", "api_snapshot", "report_chart", "unknown"}
 # 顶层必填键 = 允许键 - 可选键；visual_evidence 无原型图时不应强制出现
-OPTIONAL_TOP_KEYS = {"visual_evidence", "scenarios"}
+OPTIONAL_TOP_KEYS = {"visual_evidence", "scenarios", "verification_suggestions"}
 P_REQ = re.compile(r"^REQ-\d{2,}$")
 P_FP = re.compile(r"^FP-\d{2,}$")
 P_AC = re.compile(r"^AC-\d{2,}$")
@@ -46,6 +47,10 @@ P_MOD = re.compile(r"^M\d{2}$")
 P_RULE = re.compile(r"^R-\d{2,}$")
 P_ISSUE_B = re.compile(r"^B-\d{2,}$")
 P_ISSUE_P = re.compile(r"^P-\d{2,}$")
+P_ISSUE_V = re.compile(r"^V-\d{2,}$")
+# 待确认闭环状态：open=未决；resolved=已确认（resolution 必填）。与 review_bridge /
+# gap_view 的 _question_open 终态集合保持同口径（resolved 为终态，open 为显式未决）。
+PENDING_STATUSES = {"open", "resolved"}
 # 需求可疑点（批判需求本身）：声明值 none 表示经审阅确认需求无疑点
 REQ_ISSUE_TYPES = {"missing", "conflict", "hidden_assumption", "business_sanity"}
 REQ_ISSUE_NONE = "none"
@@ -493,6 +498,21 @@ def check(data):
         for key in ("issue_id", "feature_id", "question", "assumption"):
             if not _is_str(row.get(key)):
                 _err(errors, f"{loc}.{key}: nonempty string required")
+        extra = set(row) - {"issue_id", "feature_id", "question", "assumption",
+                            "owner", "status", "resolution"}
+        if extra:
+            _err(errors, f"{loc}: unknown keys {sorted(extra)}")
+        if "owner" in row and not isinstance(row.get("owner"), str):
+            _err(errors, f"{loc}.owner: string required（可为空串=待指定，不得缺列）")
+        status = row.get("status")
+        if status is not None and status not in PENDING_STATUSES:
+            _err(errors, f"{loc}.status: expected open/resolved，got {status!r}")
+        if "resolution" in row and not _is_str(row.get("resolution")):
+            _err(errors, f"{loc}.resolution: nonempty string required when present")
+        if status == "resolved" and not _is_str(row.get("resolution")):
+            _err(errors, f"{loc}: status=resolved 须附非空 resolution（确认结论）")
+        if "resolution" in row and status is None:
+            _warn(warnings, f"{loc}.resolution: 带 resolution 但未写 status，闭环状态不明；请补 status=open/resolved")
         iid = str(row.get("issue_id") or "")
         if iid:
             if not P_ISSUE_P.match(iid):
@@ -500,6 +520,32 @@ def check(data):
             if iid in pend_ids:
                 _err(errors, f"duplicate id {iid}: pending")
             pend_ids.add(iid)
+        fid = str(row.get("feature_id") or "")
+        if fid and fid not in feats:
+            _err(errors, f"{loc}.feature_id: unknown reference {fid}")
+
+    # 验证建议（V 层，可选）：行业方法要求关注、材料未给规则的建议方向。
+    # 与 F（confirmed_rules）/O（pending）三分：V 不是需求规则、不是待产品确认的问题，
+    # 不得写成确定断言；确认结论落定后应转 R- 或 P-，而不是留在 V。
+    seen_v = set()
+    for i, row in enumerate(data.get("verification_suggestions") or []):
+        loc = f"verification_suggestions[{i}]"
+        if not isinstance(row, dict):
+            _err(errors, f"{loc}: object required")
+            continue
+        extra = set(row) - {"id", "feature_id", "suggestion", "basis", "note"}
+        if extra:
+            _err(errors, f"{loc}: unknown keys {sorted(extra)}")
+        for key in ("id", "feature_id", "suggestion", "basis"):
+            if not _is_str(row.get(key)):
+                _err(errors, f"{loc}.{key}: nonempty string required")
+        vid = str(row.get("id") or "")
+        if vid:
+            if not P_ISSUE_V.match(vid):
+                _err(errors, f"{loc}.id: invalid pattern {vid!r}")
+            if vid in seen_v:
+                _err(errors, f"duplicate id {vid}: verification_suggestions")
+            seen_v.add(vid)
         fid = str(row.get("feature_id") or "")
         if fid and fid not in feats:
             _err(errors, f"{loc}.feature_id: unknown reference {fid}")
@@ -584,6 +630,7 @@ def check(data):
         "go_ahead": len(seen_go),
         "coverage_gaps": len(data.get("coverage_gaps") or []),
         "not_reviewed": len(data.get("not_reviewed") or []),
+        "verification_suggestions": len(seen_v),
     }
     return errors, warnings, counts
 

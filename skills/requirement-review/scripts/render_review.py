@@ -76,7 +76,32 @@ def render(data):
         for row in pending:
             fid = str(row.get("feature_id", ""))
             mod = _fid_mod(data, fid)
-            lines.append(f"- {row.get('issue_id', '')}｜{fid}（{_mod_name(modules, mod)}）：{row.get('question', '')}｜暂按假设：{row.get('assumption', '')}")
+            owner = str(row.get("owner") or "").strip() or "待指定"
+            status = str(row.get("status") or "open")
+            resolution = str(row.get("resolution") or "").strip() or "—"
+            lines.append(
+                f"- {row.get('issue_id', '')}｜{fid}（{_mod_name(modules, mod)}）：{row.get('question', '')}"
+                f"｜暂按假设：{row.get('assumption', '')}｜负责人：{owner}｜状态：{status}｜结论：{resolution}"
+            )
+        lines.append("")
+    else:
+        lines.append("无。")
+        lines.append("")
+
+    # V 层（验证建议）：行业方法建议关注、材料未给规则的方向；不是需求规则也不是待产品确认问题
+    v_sugg = [r for r in (data.get("verification_suggestions") or []) if isinstance(r, dict)]
+    lines.append(f"## 验证建议·V 层（{len(v_sugg)}）")
+    lines.append("")
+    if v_sugg:
+        for row in v_sugg:
+            fid = str(row.get("feature_id", ""))
+            mod = _fid_mod(data, fid)
+            note = str(row.get("note") or "").strip()
+            suffix = f"｜备注：{note}" if note else ""
+            lines.append(
+                f"- {row.get('id', '')}｜{fid}（{_mod_name(modules, mod)}）：{row.get('suggestion', '')}"
+                f"｜依据：{row.get('basis', '')}{suffix}"
+            )
         lines.append("")
     else:
         lines.append("无。")
@@ -140,6 +165,7 @@ def render(data):
         "对账："
         f"阻塞 {len(blocking)}==blocking[{len(data.get('blocking') or [])}]；"
         f"待确认 {len(pending)}==pending[{len(data.get('pending') or [])}]；"
+        f"验证建议 {len(v_sugg)}==verification_suggestions[{len(data.get('verification_suggestions') or [])}]；"
         f"推进 {len(go_ahead)}==go_ahead[{len(go_ahead)}]；"
         f"缺口 {len(gaps)}==coverage_gaps[{len(gaps)}]；"
         f"未评审 {len(not_rev)}==not_reviewed[{len(not_rev)}]"

@@ -2609,6 +2609,27 @@ findings，不改变任何判定；不宣称门面防篡改——它和 CSV 清�
 
 **验证**：全量 `pytest tests -q` → **1632 passed + 458 subtests**；其中承认项映射与队列一致性新增回归通过。
 
+### v2.2.0 · 外部方法五项采纳（2026-12-07）
+
+来源：两篇公众号文章（《用 Agent 做测试⑥：探索式测试》《2026 测试人最佳 AI Skills》）的综合复核结论——"方法多数已有，但覆盖地图、V 层、O 闭环、五字段、必逛清单共 5 项明确增量"。全部为**可选增量，存量资产零破坏**；只查漏不定指标，"去过不算测过"。
+
+- **覆盖方向地图 `coverage_directions[]`**（cases JSON 可选顶层）：C01–C14 定向查漏，与 L1–L4 覆盖深度正交。`covered` 须绑定已存在 TC；`pending`/`not_applicable` 须给 reason；未登记方向 warning 披露（不强制凑全）。枚举权威源 `case_data.COVERAGE_DIRECTIONS`。`gap_view` 把 pending 方向派生为 `unconfirmed`、not_applicable 派生为 `not_applicable`（TOOL_VERSION → `gap_view/1.2`）。
+- **V 层验证建议**：`review-result` 可选 `verification_suggestions[]`（V- 前缀），与 F（confirmed_rules）/O（pending）三分；V 不是需求规则也不是待产品确认问题，不得写成确定断言、不得进 ORC。`review_check` 校验结构与引用；`render_review` 新增"验证建议·V 层"章节并入对账行；`review_bridge` 透传进 cases JSON；`gap_view` 按 `verification_suggestion_unresolved` 披露。
+- **pending 闭环贯通**：pending 项可选 `owner`（空串=待指定，留列不省略）/`status`（open/resolved）/`resolution`（resolved 必填）。下游 `review_bridge._question_open`/`gap_view` 早已按 status 判闭环，本次补齐生产端 schema 与 `review_check` 校验；resolved 的 pending 不再把 AC 压成 needs_confirmation。`blocking[]` 不开放字段闭环——阻塞解除必须修订评审重跑。
+- **五字段补强**：`testcases[].failure_impact` 与 `testcases[].assertions[].basis`（均可选，写则非空、禁占位）；触发/数据/核对由既有 elements+data+oracle 承担，依据缺省仍由追溯链承担，basis 是逐断言粒度的显式化。
+- **探索必逛清单 `must_visit[]`**（exploration 清单根级可选）：`{page_url, reason, state?}`，严格同源；该页出现过 PASS/FAIL 才算走查（SKIPPED/BLOCKED/NOT_RUN 不计）。未走查项进 `gate.must_visit.unmet` 并压上限"待核实"；`phase_gate._exploration_check_one` 并入 gaps，自报 ceiling=通过 被缺口从严压回。放弃必逛须改 reason 留痕，不得删条目洗缺口。
+- **有意不做**：不引入"不少于 100 条"数量目标与 S0–S3 严重度标签（与"用例数不是战果""优先级与严重度分账"冲突）；不照搬文章示例脚本（其日志模板仅 8 标签、脚本只记 5 字段且未实现地图/必逛）；不给 must_visit 做"逛过即覆盖"的口径。
+
+**同批复核修复（并入 v2.2.0，未单独发版）**：
+
+- 小样本冒烟绝对规则补全：RATIO-SMOKE 按需求维度逐一核对 `all_reqs - smoke_reqs`，不再只看全集 `smoke_n == 0`；新增多需求零冒烟回归。
+- 指纹变化重置用例资产：`batch.py fingerprint` 在批次重置的同时重建/清空 cases 与 scope（有 review 时重建骨架；无 review 时清空 `testcases[]` 并回空 AC `case_ids`），防止旧用例混入新需求。
+- 交付 JSON 下游契约补全：透传 `applicability`、`coverage_obligations`、`coverage_directions`、`open_questions`、`verification_suggestions`；`output-json.md` 同步契约。
+- COV-PATH 小样本口径纠偏：policy 注明"比例降告警、必选路径缺失仍硬阻断"，与实现一致。
+- 发布治理：同步当前版本运行缓存并禁用旧缓存启用态 SKILL.md。
+
+**验证**：全量 `pytest tests -q` → **1666 passed + 458 subtests**（新增 34 项回归：`tests/test_v220_borrow_inputs.py`，覆盖五项的合法/非法/差分上限压制/下游派生/桥接贯通）。同批复核修复另跑 `case-generator`：**131 passed**；发布治理后旧缓存守卫与专家结构校验均通过。
+
 本轮以“完全自主测试、深度探索且不遗漏需求问题”为目标，修复审核发现的 9 项问题；**未改变缺陷判定上限、required 断言池、默认抽样率、0.8 杀伤阈值、证据哈希或停机条件**。
 
 - **评分可信度**：`blind_eval.py` 升至 `blind-eval/2.0`，支持显式 `all_of/any_of/match_none`、有限同义表、同分句否定语境和逐条命中轨迹；score 增加 `scorer_version/scorer_sha256/answer_matches`，compare/AB/pair 对评分器缺失、评分器不一致、当前夹具哈希不匹配给出结构化不可比原因。历史 score 不回写、不重算。

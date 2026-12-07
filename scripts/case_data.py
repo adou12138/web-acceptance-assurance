@@ -26,6 +26,21 @@ OBLIGATION_KINDS = {"path", "field_boundary", "element", "combination", "state_e
 OBLIGATION_LAYERS = ("L1", "L2")
 GAP_ID_RE = re.compile(r"^GAP-\d{2,}$")
 
+# 覆盖方向地图（C01–C14）：设计期的定向查漏坐标系，与 L1–L4 覆盖深度正交。
+# L1–L4 回答"挖了多深"，C01–C14 回答"哪些风险方向看过没有"。来源：外部方法
+# （2026-11 文章《2026 测试人最佳 AI Skills》的 14 方向覆盖地图），2026-12-07 采纳。
+# 只查漏、不定指标：每个方向标记 covered/pending/not_applicable，pending/not_applicable
+# 必须给理由；covered 必须绑定至少一条已存在的 TC（"去过"不算"测过"）。
+COVERAGE_DIRECTIONS = {
+    "C01": "成功路径", "C02": "失败反馈", "C03": "临界条件", "C04": "访问控制",
+    "C05": "数据约束", "C06": "生命周期", "C07": "同时操作", "C08": "重复与重试",
+    "C09": "服务契约", "C10": "持久化", "C11": "追溯能力", "C12": "运行环境",
+    "C13": "容量指标", "C14": "变更影响",
+}
+COVERAGE_DIRECTION_STATES = {"covered", "pending", "not_applicable"}
+# 验证建议（V 层）ID 规则：与 requirement-review 的 V- 前缀同源
+VERIFICATION_ID_RE = re.compile(r"^V-\d{2,}$")
+
 
 def bare(value):
     """去掉空白与常见标点，用于判断整句是否为纯空话。"""
@@ -298,6 +313,12 @@ def validate(data):
         boolean(tc, "required", ident)
         if has_placeholder(str(tc.get("classification_reason") or "")):
             errors.append(f"{ident}.classification_reason: 含未落实占位内容")
+        if "failure_impact" in tc:
+            impact = str(tc.get("failure_impact") or "")
+            if not impact.strip():
+                errors.append(f"{ident}.failure_impact: 非空字符串 required（写该用例失败时的业务影响；不填则整个字段不写）")
+            elif has_placeholder(impact):
+                errors.append(f"{ident}.failure_impact: 含未落实占位内容")
         reason_text = str(tc.get("classification_reason") or "")
         if any(word in reason_text for word in METHOD_CLAIMS):
             if not isinstance(tc.get("data"), dict) or not tc.get("data"):
@@ -338,6 +359,12 @@ def validate(data):
                 errors.append(f"{ident}.assertions.oracle: 空话，需写出观测入口")
             if isinstance(assertion.get("expect"), str) and has_placeholder(assertion["expect"]):
                 errors.append(f"{ident}.assertions.expect: 含未落实占位内容")
+            if "basis" in assertion:
+                basis = str(assertion.get("basis") or "")
+                if not basis.strip():
+                    errors.append(f"{ident}.assertions.basis: 非空字符串 required（写该断言预期值的独立依据来源；不填则整个字段不写）")
+                elif has_placeholder(basis):
+                    errors.append(f"{ident}.assertions.basis: 含未落实占位内容")
         scene_id, path_id = tc.get("scenario_id"), tc.get("path_id")
         if scene_id is not None or path_id is not None:
             if not isinstance(scene_id, str) or scene_id not in scenes:
@@ -418,6 +445,82 @@ def validate(data):
                     errors.append(f"{loc}.status: expected open/in_progress/closed")
                 if "closed_by" in gap and not isinstance(gap["closed_by"], dict):
                     errors.append(f"{loc}.closed_by: object required（须给出证据或补测用例）")
+    # 覆盖方向地图（C01–C14，可选）：定向查漏，不设条数指标。
+    directions = data.get("coverage_directions")
+    if directions is not None:
+        if not isinstance(directions, list):
+            errors.append("coverage_directions: array required")
+        else:
+            seen_dir = set()
+            for i, row in enumerate(directions):
+                loc = f"coverage_directions[{i}]"
+                if not isinstance(row, dict):
+                    errors.append(f"{loc}: object required")
+                    continue
+                extra = set(row) - {"id", "state", "reason", "tc_ids", "note"}
+                if extra:
+                    errors.append(f"{loc}: unknown keys {sorted(extra)}")
+                cid = str(row.get("id") or "").strip()
+                if not cid:
+                    errors.append(f"{loc}.id: nonempty string required")
+                elif cid not in COVERAGE_DIRECTIONS:
+                    errors.append(f"{loc}.id: unknown direction {cid}（允许 {sorted(COVERAGE_DIRECTIONS)}）")
+                elif cid in seen_dir:
+                    errors.append(f"{loc}.id: duplicate {cid}")
+                else:
+                    seen_dir.add(cid)
+                state = row.get("state")
+                if state not in COVERAGE_DIRECTION_STATES:
+                    errors.append(f"{loc}.state: expected covered/pending/not_applicable，got {state!r}")
+                reason = str(row.get("reason") or "").strip()
+                if state in {"pending", "not_applicable"} and not reason:
+                    errors.append(f"{loc}.reason: required for {state}（查漏地图的待补充/不适用必须写明原因）")
+                if reason and has_placeholder(reason):
+                    errors.append(f"{loc}.reason: 含占位词，须写明具体原因")
+                tc_ids = row.get("tc_ids")
+                if state == "covered":
+                    if not isinstance(tc_ids, list) or not tc_ids or any(not isinstance(x, str) or not x.strip() for x in tc_ids):
+                        errors.append(f"{loc}.tc_ids: covered 须绑定至少一条已存在的 TC（去过不算测过）")
+                    else:
+                        for tid in tc_ids:
+                            if tid not in cases:
+                                errors.append(f"{loc}.tc_ids: unknown testcase {tid}")
+                elif tc_ids is not None and (not isinstance(tc_ids, list) or any(not isinstance(x, str) for x in tc_ids)):
+                    errors.append(f"{loc}.tc_ids: string array required")
+            missing_dirs = sorted(set(COVERAGE_DIRECTIONS) - seen_dir)
+            if missing_dirs:
+                warnings.append(
+                    "coverage_directions: 未登记方向 "
+                    + "、".join(missing_dirs)
+                    + "；查漏地图不完整，缺方向按未看对待（不强制补全，但缺口须显式存在）")
+    # 验证建议（V 层，可选；评审侧经 review_bridge 透传）：行业方法建议、材料未给规则。
+    v_sugg = data.get("verification_suggestions")
+    if v_sugg is not None:
+        if not isinstance(v_sugg, list):
+            errors.append("verification_suggestions: array required")
+        else:
+            seen_v = set()
+            for i, row in enumerate(v_sugg):
+                loc = f"verification_suggestions[{i}]"
+                if not isinstance(row, dict):
+                    errors.append(f"{loc}: object required")
+                    continue
+                extra = set(row) - {"id", "feature_id", "suggestion", "basis", "note"}
+                if extra:
+                    errors.append(f"{loc}: unknown keys {sorted(extra)}")
+                for key in ("id", "feature_id", "suggestion", "basis"):
+                    if not str(row.get(key) or "").strip():
+                        errors.append(f"{loc}.{key}: nonempty string required")
+                vid = str(row.get("id") or "").strip()
+                if vid:
+                    if not VERIFICATION_ID_RE.match(vid):
+                        errors.append(f"{loc}.id: expected ^V-\\d{{2,}}$, got {vid!r}")
+                    if vid in seen_v:
+                        errors.append(f"{loc}.id: duplicate {vid}")
+                    seen_v.add(vid)
+                fid = str(row.get("feature_id") or "").strip()
+                if fid and fid not in leaves:
+                    errors.append(f"{loc}.feature_id: unknown reference {fid}")
     stats = {"requirements": len(reqs), "functions": len(tops), "feature_points": len(leaves), "acceptance": len(acs), "scenarios": len(scenes), "testcases": len(cases)}
     if "stats" in meta and meta["stats"] != stats:
         errors.append(f"meta.stats mismatch; computed {stats}")

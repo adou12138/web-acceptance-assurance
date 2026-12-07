@@ -242,6 +242,29 @@ def cmd_resume(args):
     sys.exit(0)
 
 
+def _reset_cases_for_full_rerun(workdir, review_path, state):
+    """指纹变化时同步重置用例资产，防止“全量重跑”后旧用例混入新批次。"""
+    short = re.sub(r"[^\w-]", "", str(state.get("task_id", "")))[-12:] or "task"
+    cases_path = Path(workdir) / f"cases-{short}.json"
+    scope_path = Path(workdir) / f"scope-{short}.json"
+    if review_path is not None:
+        rv = load_json(review_path)
+        cases = load_json(cases_path) if cases_path.is_file() else {}
+        flow_kind = str((cases.get("meta") or {}).get("flow_kind", "simple")) or "simple"
+        skeleton, scope = rb.build_skeleton(rv, flow_kind)
+        save_json(cases_path, skeleton)
+        save_json(scope_path, scope)
+        return cases_path
+    if cases_path.is_file():
+        cases = load_json(cases_path)
+        for ac in cases.get("acceptance") or []:
+            if isinstance(ac, dict):
+                ac["case_ids"] = []
+        cases["testcases"] = []
+        save_json(cases_path, cases)
+    return cases_path
+
+
 def cmd_fingerprint(args):
     state, path = load_batches(args.workdir)
     review_path = Path(args.review) if args.review else None
@@ -260,7 +283,9 @@ def cmd_fingerprint(args):
         state["current"] = None
         state["requirement_fingerprint"] = digest
         save_json(path, state)
+        cases_path = _reset_cases_for_full_rerun(path.parent, review_path, state)
         print(f"指纹变化（{digest[:19]}… 与 {', '.join(mismatch)} 不一致）：全量重跑，旧批次结论作废，批次已全部重置")
+        print(f"用例资产已重置：{cases_path}")
         sys.exit(1)
     print(f"指纹一致：{digest[:19]}…")
     sys.exit(0)

@@ -84,6 +84,14 @@ python scripts/exploration_state.py <本轮exploration.json> --output <新的检
 
 控件遍历是对本次需求触达的每个页面/弹窗做一次系统性控件清点（输入项、按钮、开关、链接、下拉），逐个记录可交互性与当前态，ID 使用 `EXP-TRAV-` 前缀以便门禁识别。属性用 `functional+visual+usability` 组合（遍历同时服务功能可用性、界面样式与交互易用性三个视角）。每个产出技术结论的批次，清单中必须至少有一条已记录（非 NOT_RUN）的遍历条目：没有时 `gate.traversal_recorded` 为假，`verdict_ceiling` 上限为待核实；仍为 NOT_RUN 的遍历条目数单列在 `gate.traversal_pending`。确无控件可遍历（如纯接口批次）时写一条 SKIPPED 遍历条目并给出原因，不静默缺席。遍历条目是观察记录，不替代逐控件断言用例，也不把“清点过”当作“测过”。
 
+## 必逛清单（must_visit，根级可选）
+
+防"只逛边角料（帮助页/设置页）、核心下单支付登录没碰"的兜底。根对象可选 `must_visit` 数组，每条 `{page_url, reason, state?}`：page_url 与 target_url 严格同源（跨域每域各出一份清单并各自登记），reason 写明为什么必逛，state 可选（限定"哪个状态下的核心页"）。
+
+对账口径：该 `page_url[+state]` 出现过 **PASS/FAIL** 记录才算走查过——SKIPPED/BLOCKED/NOT_RUN 不计（"登记了没去"与"去了没测"都必须显式存在）。未走查项进入 `gate.must_visit.unmet`，`verdict_ceiling` 压"待核实"；`phase_gate._exploration_check_one` 将其并入 gaps（自报 ceiling=通过 会被缺口从严压回）。修订清单放弃某条必逛须改 reason 留痕，不得删条目洗掉缺口。
+
+必逛清单是**下限保证而非覆盖证明**：逛到核心页 ≠ 核心页已测，逐页断言仍由正式用例与探索条目承担。
+
 ## 键盘遍历条目（EXP-KBD-）
 
 量化仪器测不出「键盘走不通」与「焦点不可见」——这两类只能靠真的按 Tab。schema 1.1 清单要求至少一条 `EXP-KBD-` 条目（状态非 NOT_RUN），记录 Tab 顺序、焦点是否可见、有无焦点陷阱；缺失时 `gate.keyboard_recorded` 为假、上限压待核实。纯接口批次在 `attribute_rulings` 裁 `accessibility=not_applicable` 后可省略。schema 1.0 清单只披露、不压档（兼容旧批次）。

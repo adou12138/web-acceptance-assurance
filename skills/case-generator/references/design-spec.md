@@ -160,6 +160,27 @@ v1.26.0 之前生成的 cases 没有覆盖义务。这类资产必须显式登�
 | `target` | 缺口指向的功能点、元素、场景或方法，可定位 |
 | `reason` | 为什么补不上（缺材料/缺环境/缺实现），不得写"待补充"等占位 |
 | `obligation` | 补齐动作或责任方，含占位词即校验失败 |
+
+### 9.2 覆盖方向地图 `coverage_directions[]`（可选，设计期定向查漏）
+
+与 L1–L4 **正交**：L1–L4 回答"挖了多深"，C01–C14 回答"哪些风险方向看过没有"。14 个方向固定枚举（`case_data.COVERAGE_DIRECTIONS` 为权威源）：C01 成功路径 / C02 失败反馈 / C03 临界条件 / C04 访问控制 / C05 数据约束 / C06 生命周期 / C07 同时操作 / C08 重复与重试 / C09 服务契约 / C10 持久化 / C11 追溯能力 / C12 运行环境 / C13 容量指标 / C14 变更影响。
+
+| 键 | 要求 |
+|---|---|
+| `id` | 上述 14 枚举之一，批内唯一 |
+| `state` | `covered`（须绑定 `tc_ids`，"去过不算测过"）/ `pending`（须给 reason）/ `not_applicable`（须给 reason） |
+| `reason` | pending/not_applicable 必填；可引用 V- 编号（如「V-01 建议核验验证码重用 → C08」） |
+| `tc_ids` | covered 必填非空且 TC 须存在于 testcases |
+| `note` | 可选备注 |
+
+纪律：**只查漏、不定指标**——不设条数目标，未登记方向由校验器 warning 披露（缺口显式存在，不强制凑全）；`pending` 方向经 `gap_view.py` 进入 `unconfirmed` 分账，`not_applicable` 进入 `not_applicable` 分账。
+
+### 9.3 用例五字段补强：`failure_impact` 与 `assertions[].basis`（可选）
+
+在既有四要素 + data + oracle（触发情况/样本数据/核对结果）之上，补齐外部方法的另两字段：
+
+- `testcases[].failure_impact`（可选）：该用例失败时的业务影响（一句话）。写则必须非空、不得占位。
+- `testcases[].assertions[].basis`（可选）：该断言预期值的**独立依据来源**（REQ/AC 编号、契约原文定位、确认记录）。写则必须非空、不得占位；缺省时依据仍由 `feature_ids/acceptance_ids` 追溯链承担，本字段是"逐条断言"粒度的显式化，推荐对关键断言填写。
 | `severity` / `required` | 可选；`required=true` 的缺口参与覆盖判定，不得只在附页出现 |
 | `status` | 可选：`open` / `in_progress` / `closed`（缺省 open） |
 | `closed_by` | 关闭证据对象（补测用例 ID、复测记录或产品确认）；有它才算关闭 |

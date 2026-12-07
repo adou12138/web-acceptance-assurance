@@ -41,7 +41,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import amendment_class as _AMD
 
 SCHEMA_VERSION = "1.1"
-TOOL_VERSION = "gap_view/1.1"
+TOOL_VERSION = "gap_view/1.2"
 
 # 缺产物时在 workspace 中查找的默认文件名（与既有单源产物同名，不另造）
 DEFAULT_FILES = {
@@ -729,6 +729,59 @@ def _open_question_entries(cases):
     return out
 
 
+def _coverage_direction_entries(cases):
+    """覆盖方向地图（C01–C14）：pending → 未确认；not_applicable → 不适用（附理由）。
+    covered 不出条目（绑定 TC 由 case_data 校验）；地图只查漏，不设条数指标。"""
+    if not isinstance(cases, dict) or "coverage_directions" not in cases:
+        return []
+    rows = cases.get("coverage_directions")
+    if not isinstance(rows, list):
+        return [_entry("uncovered", "cases", "coverage_direction_invalid",
+                       "coverage_directions", "coverage_directions 必须为数组；原字段未被静默忽略")]
+    out = []
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict):
+            out.append(_entry("uncovered", "cases", "coverage_direction_invalid",
+                              f"index-{index}", "覆盖方向条目必须为对象；原条目保留在来源中"))
+            continue
+        cid = str(row.get("id") or f"index-{index}").strip()
+        state = row.get("state")
+        reason = str(row.get("reason") or "").strip()
+        if state == "pending":
+            out.append(_entry("unconfirmed", "cases", "coverage_direction_pending",
+                              cid, reason or "覆盖方向登记为待补充，但未写明原因",
+                              direction_id=cid, state=state, tc_ids=row.get("tc_ids")))
+        elif state == "not_applicable":
+            out.append(_entry("not_applicable", "cases", "coverage_direction_not_applicable",
+                              cid, reason or "覆盖方向登记为不适用，但未写明原因",
+                              direction_id=cid, state=state))
+    return out
+
+
+def _verification_suggestion_entries(cases):
+    """V 层建议（行业方法建议、材料未给规则）：按未确认披露，不转断言、不判缺陷。"""
+    if not isinstance(cases, dict) or "verification_suggestions" not in cases:
+        return []
+    rows = cases.get("verification_suggestions")
+    if not isinstance(rows, list):
+        return [_entry("unconfirmed", "cases", "verification_suggestion_invalid",
+                       "verification_suggestions", "verification_suggestions 必须为数组；原字段未被静默忽略")]
+    out = []
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict):
+            out.append(_entry("unconfirmed", "cases", "verification_suggestion_invalid",
+                              f"index-{index}", "验证建议条目必须为对象；原条目保留在来源中"))
+            continue
+        vid = str(row.get("id") or f"index-{index}").strip()
+        suggestion = str(row.get("suggestion") or "").strip()
+        basis = str(row.get("basis") or "").strip()
+        out.append(_entry(
+            "unconfirmed", "cases", "verification_suggestion_unresolved", vid,
+            suggestion or "登记了验证建议，但未提供建议正文",
+            verification_id=vid, feature_id=row.get("feature_id"), basis=basis))
+    return out
+
+
 def _applicability_entries(cases, keywords):
     """四态适用性分账 + req_issue 候选。
 
@@ -893,6 +946,8 @@ def build(coverage=None, state=None, exploration=None, attack=None, cases=None,
     app_entries, req_issue_candidates = _applicability_entries(cases, keywords)
     entries += app_entries
     entries += _open_question_entries(cases)
+    entries += _coverage_direction_entries(cases)
+    entries += _verification_suggestion_entries(cases)
 
     buckets = {"uncovered": [], "unconfirmed": [], "not_applicable": []}
     for item in entries:

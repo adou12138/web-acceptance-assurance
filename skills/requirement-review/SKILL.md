@@ -32,9 +32,11 @@ description: 砺衡专家包内 skill：需求评审。收到需求文档/正文
    - 每个功能点归属唯一模块；`modules[].estimated_case_count` 给粗估（唯一用途是 case-generator 判「要不要分批」，不要求精确）。
    - 每条 AC 必须带 `elements` 四要素（scene/object/condition/focus，具体到可观测对象，禁空话与占位）与 `oracle`（可判定的观测入口或通过标准）。
    - **每个 requirement 至少有一个 `required: true` 的 AC**——这是 `case_data.validate` 的硬校验，缺失则下游必然失败。
-4. **写 `review-result.json`**（字段契约：`references/review-result.schema.json`；`requirements[].confirmation` 只允许 `confirmed/provisional/ambiguous`）。
+4. **写 `review-result.json`**（字段契约：`references/review-result.schema.json`；`requirements[].confirmation` 只允许 `confirmed/provisional/ambiguous`）。可选携带两类增量：
+   - **pending 闭环字段**：每条 P- 可带 `owner`（空串=待指定，留列不省略）/`status`（open/resolved）/`resolution`（resolved 必填）；
+   - **验证建议 `verification_suggestions[]`（V- 前缀）**：行业方法要求关注、材料未给规则的方向。F/V/O 三分边界与处置纪律见 `references/prd-dimensions.md`「F / V / O 三分」节；V 不得写成确定断言。
 5. **校验**：`python scripts/review_check.py --input <review-result.json 绝对路径>`。errors 非空 → 修订后重跑；本脚本**只报不改**，不自动修订评审结论。
-6. **渲染摘要**：`python scripts/render_review.py --input <review-result.json 绝对路径> --out <review-summary.md 路径>`。摘要章节固定：需求信息 → 阻塞项（按 feature_id 分组）→ 待确认项 → 可直接推进 → 覆盖缺口 → 未评审维度；**摘要中不得出现 JSON 里没有的条目或结论**。用户在会话里看到的文字可以是摘要的复述，但归档与转发的交付物是这份文件。
+6. **渲染摘要**：`python scripts/render_review.py --input <review-result.json 绝对路径> --out <review-summary.md 路径>`。摘要章节固定：需求信息 → 阻塞项（按 feature_id 分组）→ 待确认项（含 owner/status/resolution 闭环列）→ 验证建议·V 层 → 可直接推进 → 覆盖缺口 → 未评审维度；**摘要中不得出现 JSON 里没有的条目或结论**。用户在会话里看到的文字可以是摘要的复述，但归档与转发的交付物是这份文件。
 7. **交接**：把 `review-result.json` 的**绝对路径**交给 case-generator（`review_bridge.py` 按此读）；不共享代码、不共享运行时。
 
 ## blocking 与 go_ahead 的关系

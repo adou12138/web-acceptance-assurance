@@ -154,6 +154,24 @@ class TestSingleChecks(unittest.TestCase):
         report = run_gate(cases, policy)
         self.assertIn("RATIO-SMOKE", failed_ids(report))
 
+    def test_small_sample_smoke_per_requirement(self):
+        """小样本绝对规则按需求生效：一个需求零冒烟也必须 BLOCK，不能只看全集为 0。"""
+        cases = load(CASES_12)
+        cases["requirements"].append({
+            "id": "REQ-02", "name": "彻底删除", "source": "需求正文第4节",
+            "description": "二次确认后彻底删除且不可恢复", "confirmation": "confirmed",
+        })
+        for feature in cases["features"][0]["children"]:
+            if feature["id"] == "FP-03":
+                feature["requirement_ids"] = ["REQ-02"]
+        for ac in cases["acceptance"]:
+            if ac["id"] == "AC-03":
+                ac["requirement_id"] = "REQ-02"
+        report = run_gate(cases)
+        check = next(c for c in report["checks"] if c["id"] == "RATIO-SMOKE")
+        self.assertEqual(check["status"], "failed")
+        self.assertTrue(any("REQ-02" in issue["why"] for issue in check["issues"]))
+
     def test_p0_delivery_gate(self):
         cases = load(CASES_12)
         for tc in cases["testcases"][6:12]:

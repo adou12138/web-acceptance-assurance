@@ -145,7 +145,35 @@
           "issue_id": {"type": "string", "pattern": "^P-\\d{2,}$"},
           "feature_id": {"type": "string", "pattern": "^FP-\\d{2,}$"},
           "question": {"type": "string", "minLength": 1},
-          "assumption": {"type": "string", "minLength": 1}
+          "assumption": {"type": "string", "minLength": 1},
+          "owner": {
+            "type": "string",
+            "description": "确认责任人；可空串表示待指定，但字段不得省略——闭环追踪要留列"
+          },
+          "status": {
+            "enum": ["open", "resolved"],
+            "description": "闭环状态：open=未决（缺省同义）；resolved=已确认，须附 resolution"
+          },
+          "resolution": {
+            "type": "string", "minLength": 1,
+            "description": "确认结论；status=resolved 时必填"
+          }
+        }
+      }
+    },
+    "verification_suggestions": {
+      "type": "array",
+      "description": "验证建议（V 层，可选）：行业方法要求关注、但材料未给规则的方向。与 F（confirmed_rules）/O（pending）三分：V 不是需求规则也不是待产品确认的问题，不得写成确定断言；确认结论落定后应转 R- 或 P-。",
+      "items": {
+        "type": "object",
+        "required": ["id", "feature_id", "suggestion", "basis"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {"type": "string", "pattern": "^V-\\d{2,}$"},
+          "feature_id": {"type": "string", "pattern": "^FP-\\d{2,}$"},
+          "suggestion": {"type": "string", "minLength": 1},
+          "basis": {"type": "string", "minLength": 1, "description": "建议依据：行业惯例/历史需求对照/方法学出处等，禁止只写经验"},
+          "note": {"type": "string"}
         }
       }
     },

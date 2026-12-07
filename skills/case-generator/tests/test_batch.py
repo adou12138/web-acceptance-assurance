@@ -143,13 +143,21 @@ class TestFingerprint(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             text_path = self.prepare(tmp)
             run_batch("start", "--workdir", tmp, "--unit", "M01")
+            cases_path = Path(tmp) / "cases-T-FP.json"
+            cases = json.loads(cases_path.read_text(encoding="utf-8"))
+            cases["testcases"] = [{"id": "TC-M01-999", "title": "旧需求用例", "feature_ids": ["FP-01"]}]
+            cases_path.write_text(json.dumps(cases, ensure_ascii=False), encoding="utf-8")
             text_path.write_text("需求正文被修改后的新内容", encoding="utf-8")
             p = run_batch("fingerprint", "--workdir", tmp,
                           "--requirement-text", str(text_path), "--review", str(Path(tmp) / "review.json"))
             self.assertEqual(p.returncode, 1)
             self.assertIn("全量重跑", p.stdout)
+            self.assertIn("用例资产已重置", p.stdout)
             state = json.loads((Path(tmp) / "batches.json").read_text(encoding="utf-8"))
             self.assertTrue(all(b["status"] == "pending" and not b["case_ids"] for b in state["batches"]))
+            reset_cases = json.loads(cases_path.read_text(encoding="utf-8"))
+            self.assertEqual(reset_cases["testcases"], [])
+            self.assertTrue(all(not ac.get("case_ids") for ac in reset_cases["acceptance"]))
 
 
 class TestAggregate(unittest.TestCase):

@@ -284,7 +284,7 @@ def build_skeleton(review, flow_kind):
     # 否则直接透传会触发 case_data 契约校验错误（缺口反而丢得更快）。
     if review.get("coverage_gaps") is not None:
         skeleton["coverage_gaps"] = translate_gaps(review["coverage_gaps"])
-    for key in ("visual_evidence", "not_reviewed", "confirmed_rules"):
+    for key in ("visual_evidence", "not_reviewed", "confirmed_rules", "verification_suggestions"):
         if key in review and review[key] is not None:
             skeleton[key] = copy.deepcopy(review[key])
     if flow_kind in {"workflow", "stateful"}:
