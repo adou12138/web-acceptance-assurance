@@ -1,0 +1,4 @@
+[tool.pytest.ini_options]
+# 方案冻结项：只含 import 模式与 pythonpath；禁 testpaths / addopts。
+# importlib 由根 conftest.py 的早期钩子设置（pytest 9 无 importmode ini 键）。
+pythonpath = ["."]

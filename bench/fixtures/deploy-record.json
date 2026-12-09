@@ -1,7 +1,7 @@
 {
   "schema": "fixture-deploy-record/2",
   "tool_version": "fixtures-1",
-  "probed_at": "2026-12-07T01:11:37+00:00",
+  "probed_at": "2026-12-07T05:00:30+00:00",
   "fixtures": [
     {
       "fixture": "01",
@@ -481,8 +481,8 @@
   "notes": "逐夹具实测：健康检查 + 正常路径读回 + reset 后读回一致；浏览器交互按 browser_probes 单列，unprobed 不是 PASS。本记录只证明部署/交互可达，不证明检出率或有效基线；首页 200 不单独算就绪。",
   "dom_boundary_probe": {
     "schema": "dom-boundary-probe/1",
-    "probed_at": "2026-12-07T01:12:08+00:00",
-    "base_url": "http://127.0.0.1:5692",
+    "probed_at": "2026-12-07T05:00:59+00:00",
+    "base_url": "http://127.0.0.1:36181",
     "scope": {
       "target": "controlled_same_origin_loopback_fixture_only",
       "external_network": "not_used",
@@ -497,18 +497,18 @@
       "headless": true
     },
     "requests": [
-      "http://127.0.0.1:5692/",
-      "http://127.0.0.1:5692/frame",
-      "http://127.0.0.1:5692/api/click",
-      "http://127.0.0.1:5692/",
-      "http://127.0.0.1:5692/frame",
-      "http://127.0.0.1:5692/api/click",
-      "http://127.0.0.1:5692/",
-      "http://127.0.0.1:5692/frame",
-      "http://127.0.0.1:5692/api/click",
-      "http://127.0.0.1:5692/",
-      "http://127.0.0.1:5692/frame",
-      "http://127.0.0.1:5692/api/click"
+      "http://127.0.0.1:36181/",
+      "http://127.0.0.1:36181/frame",
+      "http://127.0.0.1:36181/api/click",
+      "http://127.0.0.1:36181/",
+      "http://127.0.0.1:36181/frame",
+      "http://127.0.0.1:36181/api/click",
+      "http://127.0.0.1:36181/",
+      "http://127.0.0.1:36181/frame",
+      "http://127.0.0.1:36181/api/click",
+      "http://127.0.0.1:36181/",
+      "http://127.0.0.1:36181/frame",
+      "http://127.0.0.1:36181/api/click"
     ],
     "external_requests": [],
     "checks": [

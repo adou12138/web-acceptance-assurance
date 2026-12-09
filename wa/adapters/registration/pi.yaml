@@ -1,0 +1,20 @@
+schema: wa-host-registration/1
+host: pi
+host_kind: local_agent_sdk
+deferred: true
+template_status: not_a_manifest
+contract_status: documented_partial
+source_ref: "v5.1 §8 逐宿主激活机制（SDK 层）"
+placement:
+  skills: .agents/skills/              # 与 Codex 共用
+  hook_config: pending_contract        # 会话级必须走 SDK / pi-web-ui
+  persona: forbidden_persistent
+hook_events: pending_contract
+activation_mechanism: [hook_conditional]
+limits: {}
+permission_model: none
+notes:
+  - "before_agent_start 每 run 渲染；systemPromptOverride 为 per-session。"
+  - "permission_model: none —— 同权限域最强例证，不宣称隔离成立。"
+conversion_checklist:
+  - "WorkBuddy P0 通过后，经 SDK 通道实测注入与去重。"

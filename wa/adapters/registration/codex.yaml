@@ -1,0 +1,24 @@
+schema: wa-host-registration/1
+host: codex
+host_kind: local_cli
+deferred: true
+template_status: not_a_manifest
+contract_status: documented_partial
+source_ref: "v5.1 §8 逐宿主激活机制 / Codex Hooks（文档级）"
+placement:
+  skills: .agents/skills/              # 与 Pi 共用的能力注册根
+  hook_config: pending_contract
+  persona: forbidden_persistent
+hook_events: pending_contract
+activation_mechanism: [hook_conditional]
+limits:
+  additional_context_limit_tokens: unknown
+injection_fidelity_intent: artifact_only
+subagent_policy: unknown
+notes:
+  - "additionalContextLimit ≈2,500 token，首次交付必须走 (b) 落盘 + 路径 + core_context_incomplete。"
+  - "预期 accumulating 仅是文档推论，字段值维持 unverified；不得写成终态。"
+  - "子代理即使携带有效 grant 也只输出 --list（正面门禁）。"
+conversion_checklist:
+  - "WorkBuddy P0 通过后，按本骨架生成 Codex 清单并实测 resume/fork matcher。"
+  - "artifact_only 属空壳接入，不纳入兼容宣称。"

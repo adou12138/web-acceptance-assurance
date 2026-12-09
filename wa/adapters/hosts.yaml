@@ -1,0 +1,9 @@
+schema: wa-hosts/1
+hosts: [trae, hermes, workbuddy, dsh, codex, pi, doubao_work]
+aliases:
+  trea: trae
+  hernes: hermes
+  harness: dsh
+  豆包工作: doubao_work
+normalization: 拼写变体归形近实体；显式命名归指定实体；二者不合并。
+first_release: workbuddy

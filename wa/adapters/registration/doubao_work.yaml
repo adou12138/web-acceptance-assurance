@@ -1,0 +1,20 @@
+schema: wa-host-registration/1
+host: doubao_work
+host_kind: local_work_client
+deferred: true
+template_status: not_a_manifest
+contract_status: documented_partial
+source_ref: "v5.1 §8 逐宿主激活机制"
+placement:
+  plugin_bundle: pending_contract       # plugin.json / Skills / MCP / CLI / hooks（仅个人插件）
+  persona: forbidden_persistent
+hook_events: pending_contract
+activation_mechanism: [host_native_manual]
+limits: {}
+capability_registration_only: true
+notes:
+  - "唯一纯 host_native_manual：新工作任务 → @ 选择工作伙伴。"
+  - "Skills + CLI 由简介匹配，只作能力注册；不宣称已可安装。"
+  - "docs_status 仍为 pending。"
+conversion_checklist:
+  - "取得个人插件安装契约后补全 bundle，并实测 @ 选择是否产生显式 grant。"

@@ -2,6 +2,27 @@
 
 面向 Web 网站新功能提测与既有功能改版，根据需求说明、原型和测试网址，完成需求分析、用例设计、实际执行、影响面回归及缺陷复测。
 
+## 跨宿主 wa 入口（v5.1）
+
+`wa/` 是薄兼容层，不替代或改写 `scripts/` 下的验收门禁。首次在插件根执行：
+
+```powershell
+python -m wa install --host workbuddy
+python -m wa doctor --context --all-hosts --check-registry
+```
+
+- `install_command`：`python -m wa install --host workbuddy`。安装只重算双锁并写受管状态；升级白名单后需重跑 install，旧结论不会被回溯改写。
+- 默认状态文件位于用户本地应用数据目录；测试或权限受限环境可用 `WAA_STATE_FILE=<路径>` 指向独立状态文件。锁文件、activation artifact 与 epoch 均在受管目录，不进入 core/wa 白名单。
+- WorkBuddy 的 SessionStart 只有在事件显式携带 grant，或 `WAA_ACTIVATION_GRANT=granted` 且存在会话 id 时才注入；未选择砺衡的会话输出空上下文并以 0 退出。`WAA_SESSION_ID` 可在宿主未提供会话 id 时显式提供。grant 只作记录性证据，不提升 `verified`。
+- 业务项目无需包含本仓库的 `agents/` 或 `scripts/`；wa 从插件安装根读取方法论，调用方 cwd 原样保留，不要由 wa 注入 `--workspace`。
+- 35 条 A 层命令经 `python -m wa <command> ...` 原样转发；`python -m wa guide --list` 查看按需索引，`wa capabilities` 查看五通道状态。`wa verdict`（同义 `wa report`）是唯一 `wa_sign` 签发通道，不经 MCP 暴露；绕过它直接运行脚本得到的结论按未签发处理。
+- 当前只有 workbuddy 为首发实现且 `impl_status: pending` / `runtime_status: unverified`，其余六家为 `[DEFERRED]`。P0 必须在真实 WorkBuddy 双会话中人工执行；模拟测试只能证明 `wa_binding_logic`，不能证明真机多会话隔离。L2 的 HMAC 清单只验证受管密钥下的绑定关系，不代表 OS 级密钥隔离或防有意伪造。
+- **行尾与重装**：仓库根 `.gitattributes` 统一 `eol=lf`；双锁按 rb 原始字节哈希，切换分支或执行 `git checkout` / `stash` 等改写行尾的操作后，必须重跑 `python -m wa install`，否则 `wa verdict` 会以 `expected_sha_stale` 拒签（`wa doctor` 的 `eol_notice` 会提示工作区 CRLF 文件数）。
+- **重装后重新激活**：`install` 只刷新锁值与锚点登记，不继承旧上下文交付；哈希口径变化或版本升级后需重新执行 `python -m wa activate`，`core_context` 才能达到可签发状态。
+- **签发字段分层**：`wa verdict` / `wa report` 输出文件的顶层只保留 `verified` 与 `结论上限`；`trust_level`、`approver_evidence`、`anchor_source`、`anchor_errors` 等派生字段统一在 `wa_sign.*` 下读取（命令行 stdout 摘要仍带 `trust_level`）。
+- **Hook 调用器**：`hooks/hooks.json` 使用 `python3`（WorkBuddy 官方推荐写法），需保证 PATH 中存在 `python3`；缺失时 SessionStart 不会注入主提示词，只能由模型自行运行 `wa guide` 兜底。
+- **其余 6 家宿主注册骨架**：`wa/adapters/registration/*.yaml` 预置了 Trae / Codex / Pi / Hermes / DSH / Doubao Work 的注册契约与投放位置，`template_status: not_a_manifest`（不是宿主可直接加载的清单），`deferred` 保持 `true`；WorkBuddy P0 四项通过后逐家翻转并实测。Hermes 的 `format_contract` 标注 `pending_user_supplied`，未臆造字段。
+
 ## 定位与证伪立场
 
 - 花名：砺衡（Li Heng）。职业：Web 新需求测试专家。类型：Agent 型单角色。唯一标识与 Agent 文件名：`web-acceptance-assurance`，版本以 `.codebuddy-plugin/plugin.json` 为准。

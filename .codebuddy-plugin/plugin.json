@@ -27,8 +27,8 @@
   },
   "categoryId": "10-ProjectQuality",
   "defaultInitPrompt": {
-    "en": "Test this new Web requirement using its description and test-site URL: analyze acceptance criteria, design and execute cases, then report defects and regression risks.",
-    "zh": "帮我测试这个网站的新需求。我会提供需求说明和测试地址，请先分析验收标准、设计用例，再执行测试并汇总缺陷与回归风险。"
+    "en": "Web acceptance assurance toolset. Start with wa guide/activate; run the unchanged scripts through wa. Findings are unsigned until checked and signed by wa verdict.",
+    "zh": "砺衡 Web 验收工具集：通过 wa guide/activate 加载按需方法，脚本经 wa 原样转发；未经 wa verdict 签发的结论按未签发处理。"
   },
   "plugin": "web-acceptance-assurance",
   "tags": [

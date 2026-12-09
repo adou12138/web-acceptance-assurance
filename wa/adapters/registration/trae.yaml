@@ -1,0 +1,20 @@
+schema: wa-host-registration/1
+host: trae
+host_kind: local_ide
+deferred: true
+template_status: not_a_manifest   # 骨架：不是宿主可直接加载的清单
+contract_status: documented_partial
+source_ref: "v5.1 §8 逐宿主激活机制（文档级核实）"
+placement:
+  hook_config: pending_contract        # 宿主官方 hook 配置路径待契约确认
+  capability_entry: pending_contract
+  persona: forbidden_persistent        # 人格正文不得落常驻文件
+hook_events: pending_contract
+activation_mechanism: [hook_conditional, host_native_manual]
+limits: {}
+notes:
+  - "项目级 rules 只做工具索引，不承载人格正文。"
+  - "TRAE_ENV_FILE 仅对当前会话的后续调用生效。"
+conversion_checklist:
+  - "WorkBuddy P0 四项通过后，按本骨架生成宿主清单并逐家真机实测。"
+  - "实测通过前 deferred 保持 true，doctor 维持 [DEFERRED]。"

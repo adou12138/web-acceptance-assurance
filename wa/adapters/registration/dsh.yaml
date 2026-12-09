@@ -1,0 +1,20 @@
+schema: wa-host-registration/1
+host: dsh
+host_kind: local_harness
+deferred: true
+template_status: not_a_manifest
+contract_status: documented_partial
+source_ref: "v5.1 §8 逐宿主激活机制"
+placement:
+  plugin_entry: pending_contract        # Cordis 插件投放
+  hook_config: pending_contract
+  persona: forbidden_persistent
+hook_events: pending_contract
+activation_mechanism: [hook_conditional]
+limits: {}
+dispatch: unknown
+session_log: unknown
+notes:
+  - "机制上最接近 session_bound，但未实测仍标 unverified。"
+conversion_checklist:
+  - "WorkBuddy P0 通过后，按 Cordis 插件形式投放并实测 scope-filtered dispatch。"

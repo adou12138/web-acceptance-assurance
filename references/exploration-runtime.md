@@ -90,7 +90,7 @@ python scripts/exploration_state.py <本轮exploration.json> --output <新的检
 
 对账口径：该 `page_url[+state]` 出现过 **PASS/FAIL** 记录才算走查过——SKIPPED/BLOCKED/NOT_RUN 不计（"登记了没去"与"去了没测"都必须显式存在）。**省略 state 不等于任意状态走过即可**：它声明该页全部核心状态都要走到，因此要求该页出现 PASS/FAIL 的**不同状态数 ≥ 2**；只有单一状态的页面请显式写 `state` 走精确对账。这条规则挡的是"核心弹窗/失败态从未被碰、一条首页轻量 PASS 就清空整页义务"。未走查项进入 `gate.must_visit.unmet`，`verdict_ceiling` 压"待核实"；`phase_gate._exploration_check_one` 将其并入 gaps（自报 ceiling=通过 会被缺口从严压回）。修订清单放弃某条必逛须改 reason 留痕，不得删条目洗掉缺口。
 
-必逛清单是**下限保证而非覆盖证明**：逛到核心页 ≠ 核心页已测，逐页断言仍由正式用例与探索条目承担。
+必逛清单是**下限保证而非覆盖证明**：逛到核心页 ≠ 核心页已测，逐页断言仍由正式用例与探索条目承担。机器对账结果中的 `min_states_for_unqualified` 是“未限定 state 时要求的最少不同状态数”（当前为 2），不是新增的探索预算或剪枝开关。
 
 ## 键盘遍历条目（EXP-KBD-）
 

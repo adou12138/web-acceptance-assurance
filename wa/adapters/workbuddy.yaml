@@ -1,0 +1,81 @@
+host: workbuddy
+host_kind: local_ide_cli_desktop
+deferred: false
+profile: [ide, cli, desktop]
+expected_values_ref: state:expected_core_sha+expected_wa_self_sha
+install_command: python -m wa install --host workbuddy
+activation_command: python -m wa activate --host workbuddy
+context_budget: unknown
+max_injection_bytes: unknown
+capability:
+  http_contract: provided_by_host
+  browser_selfhost: provided_by_host_runtime
+  browser_mcp: provided_by_host
+  auth_state: user_supplied_profile
+  design_data: host_mcp_or_user_export
+session:
+  mode: explicit_activation_session
+  same_session_disclosure: true
+trust_level: L1
+expected_anchor: hook_env
+disclosure:
+  headline_contract: ledger-headline/2
+  session_fidelity: gated|autonomous
+  verified: false
+core_context:
+  scope: session_bound
+  injection_trigger: explicit_activation
+  grant_source: expert_picker
+  grant_scope: pending
+  grant_trust: L1_equivalent
+  activation_reentrant: true
+  reentry_trigger: pending
+  isolation_level: unverified
+  injection_fidelity: full
+  injection_persistence: unverified
+  resident_within_session: derived
+  persists_across_sessions: false
+  writes_to_global_paths: false
+  binding: [session_id, workspace, core_context_sha, activation_grant, WAA_CORE_CONTEXT_V1]
+  derived_from: agents/web-acceptance-assurance.md
+  marker: WAA_CORE_CONTEXT_V1
+  required_docs: [references/runbook-gates.md, references/self-check.md]
+  first_call: required_set
+  index_source: [agents/web-acceptance-assurance.md#按需读取表, references/route-prompts.json]
+activation_mechanism: [hook_conditional, host_native_manual]
+activation_grant_source: expert_picker
+grant_scope: pending
+grant_trust: L1_equivalent
+activation_reentrant: true
+reentry_trigger: pending
+session_identity_contract:
+  session_id_on_resume: pending
+  grant_inherited_on_resume: pending
+  session_id_on_fork: pending
+  grant_inherited_on_fork: pending
+  resume_changed_id_and_inherited_grant: separate_binding_no_stack
+activation_output_format:
+  hookSpecificOutput:
+    hookEventName: SessionStart
+    additionalContext: envelope
+isolation_level: unverified
+injection_fidelity: full
+injection_persistence: unverified
+channel_declaration_ref: https://www.workbuddy.ai/docs/cli/hooks
+docs_status: verified
+impl_status: pending
+runtime_status: unverified
+multi_session_isolation: unverified
+wa_binding_logic: simulated_only
+activation_exit_contract: unknown
+wa_forwarding: passthrough
+gate_mode: no_default
+confirm_params: passthrough_only
+discovery_autonomy: full
+p0:
+  test_file: tests/test_wa_session_isolation.py
+  manual_real_host_required: true
+  item_0_reentry_trigger: pending
+  persistence: pending
+  isolation: pending
+  max_injection_bytes: pending
