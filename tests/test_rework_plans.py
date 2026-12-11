@@ -152,6 +152,27 @@ class ShrinkPlan(unittest.TestCase):
             rw.shrink_plan(self.EVENTS, "FIND-9", "reproduced", "EVT-9",
                            self.CONDITIONS)
 
+    def test_seed_fixed_policy_recorded(self):
+        """E 项定案补残差：seed 固定须留痕，输入重放核验必须进计划。"""
+        plan, _ = rw.shrink_plan(self.EVENTS, "FIND-1", "reproduced", "EVT-9",
+                                 self.CONDITIONS, seed="20261211")
+        self.assertTrue(plan["seed_policy"]["fixed"])
+        self.assertEqual(plan["seed_policy"]["seed"], "20261211")
+        self.assertIn("同一固定 seed", plan["seed_policy"]["requirement"])
+        residual = plan["input_replay_residual"]
+        self.assertEqual(residual["replay_inputs"], ["EVT-1", "EVT-2"])
+        self.assertIn("input_replay_not_reproduced", residual["outcome_enum"])
+        self.assertIn("verified_minimal", residual["requirement"])
+
+    def test_seed_absent_marks_unfixed_and_forbids_execution(self):
+        """seed 缺省＝未固定：计划不得默认可执行，声明先固定 seed。"""
+        plan, _ = rw.shrink_plan(self.EVENTS, "FIND-1", "reproduced", "EVT-9",
+                                 self.CONDITIONS)
+        self.assertFalse(plan["seed_policy"]["fixed"])
+        self.assertIsNone(plan["seed_policy"]["seed"])
+        self.assertIn("不得执行缩减验证", plan["seed_policy"]["requirement"])
+        self.assertIn("非 Node 环境降级另落", plan["seed_policy"]["requirement"])
+
     def test_bad_conditions_rejected(self):
         with self.assertRaises(ValueError):
             rw.shrink_plan(self.EVENTS, "FIND-1", "reproduced", "EVT-9",

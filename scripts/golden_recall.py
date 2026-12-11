@@ -164,7 +164,24 @@ def build(seeds_doc, artifacts_dir, recall_doc=None):
     if ids and recall_rate is not None and recall_rate < 1.0:
         disclosure.append(
             f"未全数召回：{len(missing)}/{len(ids)} 条未召回 —— "
-            + "、".join(missing) + "（条件 5 要求全数召回）")
+            + "、".join(missing) + "（未命中种子**保留**并触发判据修复，不是退役理由）")
+
+    # 轮换原则（2026-12-11 C 项定案）：用满即换／未命中保留触发判据修复／退役只看额度
+    run_completed = recall_doc is not None or bool(artifacts_dir)
+    rotation_directive = {
+        "used_swap": run_completed,
+        "directive": ("本表已完成一次回测：按「用满即换」应轮换——换新种子表并 "
+                      "version+1；**未命中种子保留**（它们驱动判据修复），"
+                      "新表从额度内补入新种子"
+                      if run_completed else
+                      "种子表尚未用于回测：无需轮换"),
+        "keep_unrecalled": missing,
+        "retire_rule": ("退役只看额度：仅当种子额度用尽才退役；"
+                        "未命中、类型、难度等其它理由均不得退役"),
+    }
+    if run_completed:
+        disclosure.append("轮换提示：用满即换——本表已用于回测，应轮换换新种子；"
+                          "未命中种子保留并触发判据修复")
     if not ids:
         disclosure.append("无种子可统计：不得声明召回率")
     return {
@@ -182,6 +199,7 @@ def build(seeds_doc, artifacts_dir, recall_doc=None):
         "seed_table": {"version": check["version"],
                        "rotation_due": check["rotation_due"],
                        "rotation_passed": check["rotation_passed"]},
+        "rotation_directive": rotation_directive,
         "recall_rate": recall_rate,
         "found_ids": sorted(found) if found is not None else None,
         "missing_ids": missing,
@@ -189,7 +207,8 @@ def build(seeds_doc, artifacts_dir, recall_doc=None):
         "invisibility_leaks": leaks,
         "disclosure": disclosure,
         "note": ("协议侧统计：注入属环境侧执行；召回率是回测指标不是产品结论；"
-                 "不可见性违规时回测作废；种子表落点由用户拍板，本工具不预设"),
+                 "不可见性违规时回测作废；轮换原则＝用满即换／未命中保留触发判据修复／"
+                 "退役只看额度；种子表落点由用户拍板，本工具不预设"),
     }
 
 

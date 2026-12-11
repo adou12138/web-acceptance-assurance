@@ -22,6 +22,11 @@
 - 证据绑定：verified_minimal 必须绑定 minimization_evidence（引用验证复跑的
   样本事件），缺证据不冒充已最小化（与 finding_summary 口径一致）；
   任一缩减候选验证失败记 reduce_failed，不撤销首败。
+- **残差核验（E 项定案，fast-check shrink 对齐）**：验证复跑须 seed 固定
+  （--seed 留痕），且最小化确认前必须用固定 seed 逐条重放原始输入
+  （input_replay_residual）——重放不复现记 input_replay_not_reproduced，
+  不撤销首败、由裁决区分。seed 缺省时计划声明未固定、不得执行缩减验证；
+  非 Node 环境降级另落。
 
 边界（红线）：产物为计划/候选，无判定字段（过 scan_loop_products 口径）；
 不新增停机条件、不改门禁；判定只发生在裁决。
@@ -112,11 +117,14 @@ def replay_plans(events, reviews, max_reruns=DEFAULT_MAX_RERUNS,
 
 
 def shrink_plan(events, finding_id, repro_status, repro_ref,
-                conditions, max_removals=DEFAULT_MAX_REMOVALS):
+                conditions, max_removals=DEFAULT_MAX_REMOVALS, seed=None):
     """生成最小化计划。前置硬门槛：原失败必须已确认可复现。
 
     conditions: [{id, kind(step|input|precondition), desc, required?}]——
     必要前置（required=true 或 kind=precondition）不进缩减集合。
+    seed：验证复跑的固定种子（E 项定案补残差）——提供时计划要求全部验证复跑
+    使用同一 seed 并在计划中留痕；缺省时计划声明 seed 未固定、验证复跑须先补
+    seed 再执行（非 Node 环境的降级方案另落，不在本计划范围）。
     返回 (plan, reason)：未复现/前置不满足时 plan 为 None，reason 说明
     不缩减且不撤销首败。
     """
@@ -164,6 +172,24 @@ def shrink_plan(events, finding_id, repro_status, repro_ref,
         "required_preconditions_kept": [str(c["id"]) for c in conditions
                                         if c.get("required") or c.get("kind") == "precondition"],
         "single_variable": True,
+        # E 项定案补残差（fast-check shrink 对齐）：seed 固定＋输入重放。
+        # 残差核验是计划的执行要求，不判定——结果三态与翻案口径同 replay。
+        "seed_policy": {
+            "seed": str(seed) if seed is not None else None,
+            "fixed": seed is not None,
+            "requirement": ("全部验证复跑必须使用同一固定 seed，"
+                            "计划留痕 seed 值；seed 缺省时不得执行缩减验证，"
+                            "须先固定 seed（非 Node 环境降级另落，不在本计划）"),
+        },
+        "input_replay_residual": {
+            "requirement": ("最小化确认前必须用固定 seed 逐条重放 original_samples "
+                            "原始输入：重放仍失败才允许登记 verified_minimal；"
+                            "重放不复现记 input_replay_not_reproduced——"
+                            "可能是最小化误删条件或复现本身不稳定，"
+                            "不撤销首败、由裁决区分"),
+            "replay_inputs": samples,
+            "outcome_enum": list(REPRO_STATES) + ["input_replay_not_reproduced"],
+        },
         "evidence_binding_required": "verified_minimal 必须绑定 minimization_evidence"
                                      "（引用验证复跑的样本事件），缺证据不冒充已最小化",
         "reduce_failed_semantics": "任一缩减候选验证失败记 reduce_failed，不撤销首败",
@@ -200,6 +226,9 @@ def main(argv=None):
                           help="复现条件 JSON（[{id, kind, desc, required?}]）")
     p_shrink.add_argument("--max-removals", dest="max_removals", type=int,
                           default=DEFAULT_MAX_REMOVALS)
+    p_shrink.add_argument("--seed",
+                          help="验证复跑固定种子（留痕进计划；缺省＝未固定，"
+                               "计划声明不得执行缩减验证）")
     p_shrink.add_argument("--out", help="计划 JSON 输出路径")
     args = parser.parse_args(argv)
 
@@ -221,7 +250,8 @@ def main(argv=None):
         conditions = json.loads(Path(args.conditions).read_text(encoding="utf-8-sig"))
         plan, reason = shrink_plan(events, args.finding, args.repro_status,
                                    args.repro_ref, conditions,
-                                   max_removals=args.max_removals)
+                                   max_removals=args.max_removals,
+                                   seed=args.seed)
         if plan is None:
             print(json.dumps({"plan": None, "refused_reason": reason},
                              ensure_ascii=False))

@@ -2800,8 +2800,28 @@ cases 跑批出沉默格结论。
    列出。**种子表落点不预设**（仓库内/外待拍板，包内预置种子表本身即不可见性违规）；
    注入属环境侧执行，不在本工具。
 
-**测试**：根 1758 passed + 458 subtests、case-generator 131 passed（全绿）；README scripts
-登记 49 项（计数守卫同步）。
+**九、终裁第二批六项定案落地（同日，执行定稿第七节"终裁第二批"有全表）**
+
+- **A＋J1（选项 1）**：G3 只出候选，裁决在 phase_gate check-verdict；变形引擎经既有字段
+  （method / oracle_source / adv_id→ORC.source）喂入，不新增字段；mutation_adjudicate
+  否决不建。
+- **C（黄金集三要件＋轮换原则）**：`golden_recall.py` 落地 `rotation_directive`——
+  用满即换（完成一次回测即提示轮换 version+1）、未命中保留触发判据修复（missing 不进
+  退役理由）、退役只看额度；**禁读通道＋注入身份分离挂⑩核验后落地（挂账）**。
+- **E（rework_plans 契约放行）**：shrink 计划新增 `seed_policy`（--seed 留痕；缺省声明
+  未固定、不得执行缩减验证）＋`input_replay_residual`（最小化确认前须固定 seed 逐条
+  重放原始输入，重放不复现记 input_replay_not_reproduced、不撤销首败）；修订分类＝
+  契约扩展（执行定稿"变更清单"登记）；**非 Node 降级另落**。
+- **D**：G1 三项维持 ⏳，升格判据＝⑩核验＋最小原型。
+- **gap_view 口径（选②）**：uncovered 真缺口透传 `next_action`/`deadline`（coverage/
+  state/attack 三源）＋字段级守卫：须成对登记、期限 ISO 日期、两者皆缺计
+  `uncovered_without_remediation`——只披露不阻断。
+- **G1 边界假设（P0）**：方案 0.3/G1 定义按"只读 autonomous / 写授权 gated"风险分级
+  重写；核对确认 agents 既有口径已一致（只读探针自主、写操作只生成不执行、
+  autonomous 仅限只读任务），本次为方案文档层对齐。
+
+**测试**：根 1765 passed + 458 subtests、case-generator 131 passed（全绿）；README scripts
+登记 49 项不变（本轮无新脚本，守卫照常）。
 
 **审核修复（同日）**：A1 零方向登记不得报"孤岛 0"→ 增 `direction_gaps`＋covered 未绑用例
 披露（防虚假"双向矩阵无孤岛"声明）；A2 盲区关闭原仅校验 `release_confirmed` 布尔，智能体

@@ -117,7 +117,9 @@ def _coverage_entries(matrix):
         else:
             out.append(_entry("uncovered", "coverage", gap.get("kind") or "gap",
                               gap.get("target"), gap.get("reason"),
-                              layer=gap.get("layer")))
+                              layer=gap.get("layer"),
+                              next_action=gap.get("next_action"),
+                              deadline=gap.get("deadline")))
     return out
 
 
@@ -135,7 +137,9 @@ def _state_entries(matrix):
                               values=cell.get("values")))
         else:
             out.append(_entry("uncovered", "state", "cell_uncovered", cell.get("cell_id"),
-                              "状态格点未执行且未豁免", values=cell.get("values")))
+                              "状态格点未执行且未豁免", values=cell.get("values"),
+                              next_action=cell.get("next_action"),
+                              deadline=cell.get("deadline")))
     for index, cell in enumerate(matrix.get("pending_exclusions") or []):
         if not isinstance(cell, dict):
             continue
@@ -249,7 +253,9 @@ def _attack_entries(payload):
     for gap in payload.get("gaps") or []:
         out.append(_entry("uncovered", "attack", gap.get("code") or "gap",
                           gap.get("surface") or gap.get("target") or gap.get("role") or "",
-                          gap.get("message") or ""))
+                          gap.get("message") or "",
+                          next_action=gap.get("next_action"),
+                          deadline=gap.get("deadline")))
     # notices 是披露（不弱化结论），不进三类缺口；计入披露计数即可
     return out
 
@@ -1118,6 +1124,32 @@ def build(coverage=None, state=None, exploration=None, attack=None, cases=None,
     for item in entries:
         buckets.setdefault(item["bucket"], []).append(item)
 
+    # 口径②（2026-12-11 定案）：真缺口（uncovered）补「补测动作＋期限」字段＋字段级守卫。
+    # 字段级守卫只校验**已给值**的形态（动作非空、期限为 ISO 日期）——
+    # 给了空值不算给了计划；两者皆缺只计数披露，不阻断（判定属裁决）。
+    uncovered_no_remediation = 0
+    uncovered_field_issues = []
+    for item in buckets["uncovered"]:
+        action = str(item.get("next_action") or "").strip()
+        deadline = str(item.get("deadline") or "").strip()
+        item["next_action"] = action
+        item["deadline"] = deadline
+        if not action and not deadline:
+            uncovered_no_remediation += 1
+            continue
+        if action and not deadline or deadline and not action:
+            item["remediation_field_issue"] = (
+                "补测计划不完整：next_action 与 deadline 必须成对登记"
+                + ("" if action else "（缺 next_action）")
+                + ("" if deadline else "（缺 deadline）"))
+            uncovered_field_issues.append(item["gap_id"])
+        if deadline:
+            try:
+                datetime.date.fromisoformat(deadline)
+            except ValueError:
+                item["remediation_field_issue"] = f"deadline 非法日期：{deadline}"
+                uncovered_field_issues.append(item["gap_id"])
+
     attributions, attribution_gaps = _attribution_check(
         attribution, {item["gap_id"] for item in entries})
     # 归因回填：命中的缺口挂上缺陷 id（只增标注，不改分账类别——分类修正归裁决）
@@ -1310,6 +1342,8 @@ def build(coverage=None, state=None, exploration=None, attack=None, cases=None,
             "uncovered": len(buckets["uncovered"]),
             "unconfirmed": len(buckets["unconfirmed"]),
             "not_applicable": len(buckets["not_applicable"]),
+            "uncovered_without_remediation": uncovered_no_remediation,
+            "uncovered_remediation_field_issues": len(set(uncovered_field_issues)),
             "req_issue_candidates": len(req_issue_candidates),
             "attributions": len(attributions),
             "attribution_gaps": len(attribution_gaps),
@@ -1326,9 +1360,16 @@ def build(coverage=None, state=None, exploration=None, attack=None, cases=None,
         "oracle_cross": oracle_cross or None,
         "blind_spots": blind_spots or None,
         "frontier": frontier,
+        "remediation_guard": {
+            "rule": ("真缺口（uncovered）须成对登记 next_action＋deadline；"
+                     "只给其一或期限非法计字段问题，两者皆缺计入待补计划数"),
+            "uncovered_without_remediation": uncovered_no_remediation,
+            "field_issue_gap_ids": sorted(set(uncovered_field_issues)),
+        },
         "disclosure": disclosure,
         "note": ("派生视图：三类分账只做聚合，不判缺陷、不改任何门禁结论上限；"
-                 "gap_id 由来源门禁+种类+目标稳定派生，可复算"),
+                 "gap_id 由来源门禁+种类+目标稳定派生，可复算；"
+                 "补测计划字段守卫只披露，不阻断"),
     }
 
 
@@ -1428,6 +1469,8 @@ def main(argv=None):
     c = view["counts"]
     print(f"缺口视图：应覆盖未覆盖 {c['uncovered']} · 未确认 {c['unconfirmed']} · "
           f"不适用 {c['not_applicable']} · 需求问题候选 {c['req_issue_candidates']}")
+    print(f"补测计划守卫：待补计划 {c['uncovered_without_remediation']}"
+          f" · 字段问题 {c['uncovered_remediation_field_issues']}")
     for line in view["disclosure"]:
         print(f"披露：{line}")
     return 0

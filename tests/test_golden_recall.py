@@ -54,6 +54,30 @@ class RecallTests(unittest.TestCase):
         view = gr.build(_seeds(), None, {"found": ["GOLD-01"]})
         self.assertEqual(view["missing_ids"], ["GOLD-02"])
         self.assertTrue(any("未全数召回" in line for line in view["disclosure"]))
+        # C 项定案：未命中种子保留，触发判据修复，不是退役理由
+        self.assertIn("未命中种子保留", view["disclosure"][-1]
+                      if "未命中" in view["disclosure"][-1] else
+                      " ".join(view["disclosure"]))
+        rotation = view["rotation_directive"]
+        self.assertEqual(rotation["keep_unrecalled"], ["GOLD-02"])
+        self.assertIn("退役只看额度", rotation["retire_rule"])
+
+    def test_rotation_directive_used_swap(self):
+        """C 项定案：用过即算'用满'，应轮换；未用则无需轮换。"""
+        used = gr.build(_seeds(), None, {"found": ["GOLD-01", "GOLD-02"]})
+        self.assertTrue(used["rotation_directive"]["used_swap"])
+        self.assertIn("用满即换", used["rotation_directive"]["directive"])
+        self.assertTrue(any("轮换提示" in line for line in used["disclosure"]))
+        unused = gr.build(_seeds(), None)
+        self.assertFalse(unused["rotation_directive"]["used_swap"])
+        self.assertIn("无需轮换", unused["rotation_directive"]["directive"])
+
+    def test_weak_inference_counts_as_used(self):
+        """弱口径（按产物推断）也是一次回测行为：用满即换生效。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "report.md").write_text("探索报告：无种子相关内容", encoding="utf-8")
+            view = gr.build(_seeds(), tmp)
+            self.assertTrue(view["rotation_directive"]["used_swap"])
 
     def test_weak_inference_disclosed(self):
         with tempfile.TemporaryDirectory() as tmp:

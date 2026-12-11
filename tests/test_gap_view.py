@@ -46,6 +46,43 @@ class CoverageStateTests(unittest.TestCase):
         self.assertTrue(all(g["bucket"] == "not_applicable"
                             for g in view["not_applicable"]))
 
+    def test_uncovered_remediation_guard_counts_missing(self):
+        """口径②：真缺口两者皆缺计待补计划数；字段归一为空串。"""
+        coverage = {"gaps": [{"kind": "feature_uncovered", "layer": "L1",
+                              "target": "FP-1", "reason": "无用例"}]}
+        view = gv.build(coverage=coverage)
+        self.assertEqual(view["counts"]["uncovered_without_remediation"], 1)
+        entry = view["uncovered"][0]
+        self.assertEqual(entry["next_action"], "")
+        self.assertEqual(entry["deadline"], "")
+        self.assertNotIn("remediation_field_issue", entry)
+        self.assertEqual(view["remediation_guard"]["field_issue_gap_ids"], [])
+
+    def test_uncovered_remediation_field_issues(self):
+        """口径②字段级守卫：只给其一/期限非法均计字段问题，不阻断。"""
+        coverage = {"gaps": [
+            {"kind": "a", "layer": "L1", "target": "T1", "reason": "r",
+             "next_action": "补一条负向用例"},
+            {"kind": "b", "layer": "L1", "target": "T2", "reason": "r",
+             "next_action": "补测", "deadline": "2026/13/40"},
+        ]}
+        view = gv.build(coverage=coverage)
+        self.assertEqual(view["counts"]["uncovered_remediation_field_issues"], 2)
+        self.assertEqual(view["counts"]["uncovered_without_remediation"], 0)
+        reasons = " ".join(e["remediation_field_issue"] for e in view["uncovered"])
+        self.assertIn("成对登记", reasons)
+        self.assertIn("非法日期", reasons)
+        self.assertEqual(view["remediation_guard"]["field_issue_gap_ids"],
+                         sorted(g["gap_id"] for g in view["uncovered"]))
+
+    def test_uncovered_remediation_complete_pair_passes(self):
+        coverage = {"gaps": [{"kind": "a", "layer": "L1", "target": "T1", "reason": "r",
+                              "next_action": "补一条负向用例", "deadline": "2026-12-20"}]}
+        view = gv.build(coverage=coverage)
+        self.assertEqual(view["counts"]["uncovered_without_remediation"], 0)
+        self.assertEqual(view["counts"]["uncovered_remediation_field_issues"], 0)
+        self.assertEqual(view["uncovered"][0]["deadline"], "2026-12-20")
+
     def test_approved_state_exclusion_and_pending_legacy_exclusion(self):
         approved = {"excluded_cells": [{
             "cell_id": "MAT-2", "reason": "该角色无此入口",
