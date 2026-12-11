@@ -697,7 +697,8 @@ class StabilityAndCliTests(unittest.TestCase):
             "coverage", "state", "exploration", "attack", "change_impact", "cases"})
         self.assertEqual(view["sources_present"], {
             name: False for name in (
-                "coverage", "state", "exploration", "attack", "change_impact", "cases")})
+                "coverage", "state", "exploration", "attack", "change_impact",
+                "cases", "blind_spots")})
         self.assertTrue(any("未知不等于0" in line for line in view["disclosure"]))
 
     def test_empty_cases_object_is_present_not_missing(self):

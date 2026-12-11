@@ -45,6 +45,24 @@ LEAD_BASIS = {
 # finding 上属于「判定」的字段——转换时一律剥离（status/severity/confidence/raw）
 STRIPPED_FIELDS = ("status", "severity", "confidence", "raw")
 
+# 非法输入双向规则（借鉴清单 G3 第一批，AMoRE 双向规则）：
+#   被契约拒绝（4xx）→ 不计问题（滤噪）；被契约接受（2xx/3xx）→ 必报（高价值信号）。
+INVALID_INPUT_ACCEPTED_KEY = "invalid-input-accepted"
+# 未捕获异常类事件：与 5xx 同级，不得被"预期 4xx"分类滤噪
+UNCAUGHT_KINDS = {"pageerror", "uncaught", "unhandledrejection",
+                  "unhandled-rejection", "unhandled_rejection"}
+
+
+def _uncaught_events(observed):
+    """从 observed.console 中挑出未捕获异常/未处理拒绝类事件。"""
+    out = []
+    for event in observed.get("console") or []:
+        kind = str(event.get("kind") or "").strip().lower()
+        source = str(event.get("source") or "").strip().lower()
+        if kind in UNCAUGHT_KINDS or source in UNCAUGHT_KINDS:
+            out.append(event)
+    return out
+
 
 def _now():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S+00:00")
@@ -104,7 +122,8 @@ def _json_object_argument(text):
 
 
 def convert(collect, action_id, tc_ref, page_url, evidence, report_class,
-            action_type=None, target_ref=None, before=None, after=None):
+            action_type=None, target_ref=None, before=None, after=None,
+            invalid_input=False, expected_statuses=None, whitelist_reason=None):
     """返回 (obs_record, candidates)。report_class 决定是否生成候选与盲区表述。
 
     **窗口归属（审核缺陷修复）**：优先使用 `windowFindings`（本窗口新增事件触发的判定，
@@ -119,6 +138,25 @@ def convert(collect, action_id, tc_ref, page_url, evidence, report_class,
         findings = collect.get("findings") or []
     obs_id = f"{OBS_SCHEMA_HINT}{action_id}"
     observed = _facts_from(collect)
+    statuses = [r.get("status") for r in observed["network"]
+                if isinstance(r.get("status"), int)]
+    server_errors = sorted({s for s in statuses if s >= 500})
+    client_errors = sorted({s for s in statuses if 400 <= s < 500})
+    uncaught = _uncaught_events(observed)
+    original_class = report_class
+    override_notes = []
+    # 双向规则的前提：只有真正的「契约拒绝（4xx）」才可滤噪。出现 5xx 或
+    # 未捕获异常时"预期 4xx"分类不成立——不得拿预期拒绝把服务端错误/崩溃吞掉。
+    if report_class == "expected-4xx" and (server_errors or uncaught):
+        report_class = "real-failure"
+        causes = []
+        if server_errors:
+            causes.append(f"5xx {server_errors}")
+        if uncaught:
+            causes.append(f"未捕获异常 {len(uncaught)} 条")
+        override_notes.append(
+            "预期 4xx 分类不成立（" + "、".join(causes) + "）："
+            "5xx 与未捕获异常不得被预期拒绝滤噪，改按 real-failure 记录")
     action_type = _context_text(action_type, "action_type")
     target_ref = _context_text(target_ref, "target_ref")
     before = _context_object(before, "before")
@@ -141,6 +179,20 @@ def convert(collect, action_id, tc_ref, page_url, evidence, report_class,
     if collect.get("windowFindings") is None and findings:
         blind_spot.append("旧产物无 windowFindings：窗口归属待核对"
                           "（已回退累计 findings，复核须人工核对 cursor 与事件时间）")
+    # 4xx 白名单登记（属性网对齐收紧）：预期拒绝必须有具体状态码与业务理由，
+    # 否则"预期"二字就成了滤噪开关；白名单外 4xx 一律披露不静默。
+    expected = sorted({int(s) for s in (expected_statuses or [])})
+    if original_class == "expected-4xx":
+        if not expected or not str(whitelist_reason or "").strip():
+            blind_spot.append(
+                "预期 4xx 未登记状态码白名单与业务理由"
+                "（--expected-statuses/--whitelist-reason）：白名单外状态不得视为预期")
+        else:
+            off_list = [s for s in client_errors if s not in expected]
+            if off_list:
+                blind_spot.append(
+                    f"白名单外 4xx 响应 {off_list}（已登记白名单 {expected}）："
+                    "预期拒绝口径与实际不一致，须核对（不生成候选）")
 
     leads, candidates = [], []
     real_failure = report_class == "real-failure"
@@ -179,6 +231,49 @@ def convert(collect, action_id, tc_ref, page_url, evidence, report_class,
                 "basis": LEAD_BASIS["7.36"], "evidence": evidence,
             })
 
+    # 未捕获异常/未处理拒绝：与 5xx 同级，属 real-failure 必出候选（不得只留在 observed）
+    if real_failure and uncaught and not any(
+            c["finding_key"] == "uncaught-error" for c in candidates):
+        leads.append({
+            "suspicion": f"交互期间出现 {len(uncaught)} 条未捕获异常/未处理拒绝",
+            "basis": LEAD_BASIS["7.35"],
+            "where": page_url,
+        })
+        candidates.append({
+            "id": f"CAND-{action_id}-uncaught", "obs_id": obs_id,
+            "finding_key": "uncaught-error", "verdict": "pending",
+            "basis": LEAD_BASIS["7.35"], "evidence": evidence,
+        })
+
+    # 非法输入双向规则：被契约接受 → 必报（高价值信号）；被契约拒绝 → 不计问题
+    invalid_input_note = ""
+    if invalid_input:
+        accepted = sorted({s for s in statuses if 200 <= s < 400})
+        if accepted:
+            leads.append({
+                "suspicion": f"非法输入被接受（HTTP {accepted}），疑契约违反",
+                "basis": "双向规则：被契约接受的非法输入必报",
+                "where": page_url,
+            })
+            candidates.append({
+                "id": f"CAND-{action_id}-invalid",
+                "obs_id": obs_id,
+                "finding_key": INVALID_INPUT_ACCEPTED_KEY,
+                "verdict": "pending",
+                "basis": "双向规则：被契约接受的非法输入必报（契约违反是高价值信号）",
+                "evidence": evidence,
+            })
+            invalid_input_note = f"非法输入被接受：{accepted}（必报，已生成候选）"
+        elif client_errors:
+            invalid_input_note = (f"非法输入被拒绝：4xx {client_errors}"
+                                  "（按契约拒绝不计问题，只留观察）")
+        elif server_errors or uncaught:
+            invalid_input_note = "非法输入触发 5xx/未捕获异常（已按 real-failure 处理）"
+        else:
+            invalid_input_note = "未取得 2xx/4xx/5xx 明确响应，双向规则无法裁定"
+            blind_spot.append("非法输入未取得明确响应：被接受/被拒绝无法裁定，"
+                              "不得据此判为非问题")
+
     record = {
         "id": obs_id,
         "collection_state": "partial" if missing_fields else "collected",
@@ -211,7 +306,33 @@ def convert(collect, action_id, tc_ref, page_url, evidence, report_class,
         }
     if blind_spot:
         record["blind_spot"] = blind_spot
+    if override_notes:
+        record["class_override"] = override_notes
+    if invalid_input:
+        record["invalid_input"] = True
+        record["invalid_input_note"] = invalid_input_note
+    if expected:
+        record["expected_statuses"] = expected
     return record, candidates
+
+
+def _status_list(text):
+    """解析预期拒绝白名单：只接受 4xx——5xx/2xx 登记为"预期拒绝"等于提前滤掉真问题。"""
+    values = []
+    for part in str(text).replace("，", ",").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if not part.isdigit():
+            raise argparse.ArgumentTypeError(f"状态码必须为整数：{part}")
+        code = int(part)
+        if not 400 <= code < 500:
+            raise argparse.ArgumentTypeError(
+                f"预期拒绝白名单只接受 4xx（收到 {code}）：5xx/2xx 不得登记为预期拒绝")
+        values.append(code)
+    if not values:
+        raise argparse.ArgumentTypeError("至少登记一个 4xx 状态码")
+    return values
 
 
 def main(argv=None):
@@ -231,13 +352,24 @@ def main(argv=None):
                         help="动作后状态JSON对象，可含page_url/role/client_state；缺失则partial")
     parser.add_argument("--out-obs", required=True, help="OBS-ACT- JSONL 输出")
     parser.add_argument("--out-candidates", help="候选 JSONL 输出（real-failure 时有内容）")
+    parser.add_argument("--invalid-input", action="store_true",
+                        help="本次动作提交的是非法/越界输入：被契约接受(2xx/3xx)→必报候选；"
+                             "被契约拒绝(4xx)→不计问题（双向规则）")
+    parser.add_argument("--expected-statuses", type=_status_list,
+                        help="预期拒绝的状态码白名单（仅 4xx，逗号分隔）；未登记则披露"
+                             "「预期 4xx 未登记白名单」")
+    parser.add_argument("--whitelist-reason",
+                        help="白名单业务理由（非空才认，避免「预期」二字成为滤噪开关）")
     args = parser.parse_args(argv)
 
     collect = json.loads(Path(args.collect).read_text(encoding="utf-8-sig"))
     record, candidates = convert(collect, args.action_id, args.tc_ref,
                                  args.page_url, args.evidence, args.report_class,
                                  action_type=args.action_type, target_ref=args.target_ref,
-                                 before=args.before, after=args.after)
+                                 before=args.before, after=args.after,
+                                 invalid_input=args.invalid_input,
+                                 expected_statuses=args.expected_statuses,
+                                 whitelist_reason=args.whitelist_reason)
     Path(args.out_obs).write_text(json.dumps(record, ensure_ascii=False) + "\n", encoding="utf-8")
     if args.out_candidates:
         text = "".join(json.dumps(c, ensure_ascii=False) + "\n" for c in candidates)

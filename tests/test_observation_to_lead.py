@@ -242,5 +242,87 @@ class SampleArtifactTests(unittest.TestCase):
         self.assertTrue(all(c["verdict"] == "pending" for c in real))
 
 
+class DoubleRuleTests(unittest.TestCase):
+    """G3 第一批：非法输入双向规则＋4xx 白名单登记（属性网对齐收紧）。"""
+
+    def test_expected_4xx_with_5xx_overridden_to_real_failure(self):
+        """5xx 不得被"预期 4xx"滤噪——分类不成立，强制按 real-failure 出候选。"""
+        doc = collect_doc(requests=[{"method": "POST", "url": "https://t.example/api",
+                                     "status": 500, "ok": False, "at": 1}])
+        record, candidates = otl.convert(doc, "ACT-D1", "TC-D", "https://t.example/f",
+                                         "e.png", "expected-4xx")
+        self.assertEqual(record["report_class"], "real-failure")
+        self.assertTrue(any("不成立" in s for s in record["class_override"]))
+        self.assertEqual([c["finding_key"] for c in candidates], ["network-5xx"])
+
+    def test_expected_4xx_with_uncaught_overridden(self):
+        """未捕获异常与 5xx 同级：同样不得被预期拒绝吞掉。"""
+        doc = collect_doc(errors=[{"kind": "pageerror", "text": "boom", "at": 1}])
+        record, candidates = otl.convert(doc, "ACT-D2", "TC-D", "https://t.example/f",
+                                         "e.png", "expected-4xx")
+        self.assertEqual(record["report_class"], "real-failure")
+        self.assertIn("uncaught-error", [c["finding_key"] for c in candidates])
+
+    def test_invalid_input_accepted_must_report(self):
+        """非法输入被契约接受 → 必报（高价值信号）。"""
+        doc = collect_doc(requests=[{"method": "POST", "url": "https://t.example/api",
+                                     "status": 200, "ok": True, "at": 1}])
+        record, candidates = otl.convert(doc, "ACT-D3", "TC-D", "https://t.example/f",
+                                         "e.png", "real-failure", invalid_input=True)
+        self.assertIn("invalid-input-accepted", [c["finding_key"] for c in candidates])
+        self.assertIn("必报", record["invalid_input_note"])
+        self.assertIn("lead", record)
+
+    def test_invalid_input_rejected_is_filtered(self):
+        """非法输入被契约拒绝（4xx）→ 不计问题，只留观察。"""
+        doc = collect_doc(requests=[{"method": "POST", "url": "https://t.example/api",
+                                     "status": 422, "ok": False, "at": 1}])
+        record, candidates = otl.convert(doc, "ACT-D4", "TC-D", "https://t.example/f",
+                                         "e.png", "real-failure", invalid_input=True)
+        self.assertEqual(candidates, [])
+        self.assertIn("不计问题", record["invalid_input_note"])
+
+    def test_invalid_input_without_response_disclosed(self):
+        """无明确响应时双向规则无从裁定，必须披露，不得判为非问题。"""
+        record, candidates = otl.convert(collect_doc(), "ACT-D5", "TC-D",
+                                         "https://t.example/f", "e.png",
+                                         "real-failure", invalid_input=True)
+        self.assertEqual(candidates, [])
+        self.assertTrue(any("无法裁定" in s for s in record["blind_spot"]))
+
+    def test_whitelist_registration_required(self):
+        """预期 4xx 必须登记具体状态码与理由；白名单外 4xx 一律披露。"""
+        doc = collect_doc(requests=[{"method": "POST", "url": "https://t.example/api",
+                                     "status": 422, "ok": False, "at": 1}])
+        no_list, _ = otl.convert(doc, "ACT-D6", "TC-D", "https://t.example/f",
+                                 "e.png", "expected-4xx")
+        self.assertTrue(any("未登记状态码白名单" in s for s in no_list["blind_spot"]))
+        off_list, _ = otl.convert(doc, "ACT-D7", "TC-D", "https://t.example/f",
+                                  "e.png", "expected-4xx",
+                                  expected_statuses=[400], whitelist_reason="字段校验")
+        self.assertTrue(any("白名单外" in s for s in off_list["blind_spot"]))
+        ok, _ = otl.convert(doc, "ACT-D8", "TC-D", "https://t.example/f",
+                            "e.png", "expected-4xx", expected_statuses=[422],
+                            whitelist_reason="字段校验")
+        self.assertFalse(any("白名单" in s for s in ok.get("blind_spot", [])))
+        self.assertEqual(ok["expected_statuses"], [422])
+
+    def test_status_list_rejects_non_4xx(self):
+        """5xx/2xx 登记为"预期拒绝"等于提前滤掉真问题——CLI 层直接拒绝。"""
+        for bad in ("500", "200", 503, "abc", ""):
+            with self.assertRaises(Exception, msg=str(bad)):
+                otl._status_list(bad)
+        self.assertEqual(otl._status_list("400,422"), [400, 422])
+
+    def test_new_fields_pass_collection_gate(self):
+        """新增字段（class_override/invalid_input_note/expected_statuses）不得触发采集门禁。"""
+        doc = collect_doc(requests=[{"method": "POST", "url": "https://t.example/api",
+                                     "status": 500, "ok": False, "at": 1}])
+        record, _ = otl.convert(doc, "ACT-D9", "TC-D", "https://t.example/f",
+                                "e.png", "expected-4xx", invalid_input=True,
+                                expected_statuses=[400], whitelist_reason="字段校验")
+        self.assertEqual(pg.scan_collection_records([record]), [])
+
+
 if __name__ == "__main__":
     unittest.main()

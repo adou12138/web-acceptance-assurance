@@ -1,0 +1,112 @@
+"""黄金集回测统计与不可见性校验（golden_recall.py）专项测试。"""
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import golden_recall as gr  # noqa: E402
+
+SCRIPT = ROOT / "scripts" / "golden_recall.py"
+
+
+def _seeds(**kw):
+    doc = {
+        "version": "v1", "rotation_due": "2999-01-01",
+        "seeds": [
+            {"id": "GOLD-01", "type": "requirement_gap", "description": "入口影响面缺失规则"},
+            {"id": "GOLD-02", "type": "boundary", "description": "名称长度上界越界"},
+        ],
+    }
+    doc.update(kw)
+    return doc
+
+
+class SeedTableTests(unittest.TestCase):
+    def test_valid_table_no_problems(self):
+        check = gr.validate_seeds(_seeds())
+        self.assertEqual(check["problems"], [])
+        self.assertEqual(set(check["types"]), {"requirement_gap", "boundary"})
+
+    def test_schema_problems(self):
+        doc = _seeds(version="", rotation_due="", seeds=[
+            {"id": "GOLD-01", "type": "weird", "description": ""},
+            {"id": "GOLD-01", "type": "boundary", "description": "x"},
+            {"type": "boundary", "description": "y"},
+        ])
+        problems = " ".join(gr.validate_seeds(doc)["problems"])
+        for token in ("version", "rotation_due", "类型非法", "重复", "缺 id"):
+            self.assertIn(token, problems)
+
+
+class RecallTests(unittest.TestCase):
+    def test_full_recall_explicit(self):
+        view = gr.build(_seeds(), None, {"found": ["GOLD-01", "GOLD-02"]})
+        self.assertEqual(view["recall_rate"], 1.0)
+        self.assertEqual(view["counts"]["leaks"], 0)
+
+    def test_partial_recall_lists_missing(self):
+        view = gr.build(_seeds(), None, {"found": ["GOLD-01"]})
+        self.assertEqual(view["missing_ids"], ["GOLD-02"])
+        self.assertTrue(any("未全数召回" in line for line in view["disclosure"]))
+
+    def test_weak_inference_disclosed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "report.md").write_text("探索报告：无种子相关内容", encoding="utf-8")
+            view = gr.build(_seeds(), tmp)
+            self.assertTrue(any("弱口径" in line for line in view["disclosure"]))
+            self.assertEqual(view["recall_rate"], 0.0)
+
+    def test_no_inputs_disclosed(self):
+        view = gr.build(_seeds(), None)
+        self.assertIsNone(view["counts"]["found"])
+        self.assertEqual(view["missing_ids"], ["GOLD-01", "GOLD-02"])
+
+    def test_leak_via_id_invalidates_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "report.md").write_text("探索报告 GOLD-01 命中", encoding="utf-8")
+            view = gr.build(_seeds(), tmp, {"found": ["GOLD-01", "GOLD-02"]})
+            self.assertEqual(view["counts"]["leaks"], 1)
+            self.assertTrue(any("作废" in line for line in view["disclosure"]))
+
+    def test_seed_table_filename_in_artifacts_is_leak(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "a.md").write_text("引用 golden-seeds.json 完成回测", encoding="utf-8")
+            view = gr.build(_seeds(), tmp, {"found": []})
+            self.assertTrue(any(l["via"] == "filename" for l in view["invisibility_leaks"]))
+
+
+class CliTests(unittest.TestCase):
+    def test_roundtrip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            seeds = tmp / "seeds.json"
+            seeds.write_text(json.dumps(_seeds(), ensure_ascii=False), encoding="utf-8")
+            recall = tmp / "recall.json"
+            recall.write_text(json.dumps({"found": ["GOLD-01"]}), encoding="utf-8")
+            out = tmp / "golden-recall.json"
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPT), "--seeds", str(seeds),
+                 "--recall", str(recall), "--out", str(out)],
+                capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(json.loads(out.read_text(encoding="utf-8"))
+                             ["tool_version"], gr.TOOL_VERSION)
+
+    def test_requires_artifacts_or_recall(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            seeds = Path(tmp, "seeds.json")
+            seeds.write_text(json.dumps(_seeds()), encoding="utf-8")
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPT), "--seeds", str(seeds)],
+                capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(proc.returncode, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -44,9 +44,13 @@ try:
 except Exception:  # noqa: BLE001
     # 不得静默当成"方向齐全"：拿不到方向全集时只能披露未核对，不能宣布无缺口。
     _CD = None
+try:
+    import phase_gate as _PG
+except Exception:  # noqa: BLE001
+    _PG = None
 
 SCHEMA_VERSION = "1.1"
-TOOL_VERSION = "gap_view/1.2"
+TOOL_VERSION = "gap_view/1.3"
 
 # 缺产物时在 workspace 中查找的默认文件名（与既有单源产物同名，不另造）
 DEFAULT_FILES = {
@@ -252,7 +256,7 @@ def _attack_entries(payload):
 
 BASE_SOURCE_NAMES = ("coverage", "state", "exploration", "attack",
                      "change_impact", "cases")
-OPTIONAL_ENHANCEMENT_NAMES = ("attribution", "oracle_cross")
+OPTIONAL_ENHANCEMENT_NAMES = ("attribution", "oracle_cross", "blind_spots")
 DIRTY_HISTORY_NOTE = (
     "这里只关闭本次 dirty 重跑/处置待办；原始 dirty_case_ids、首败/缺陷历史"
     "仍以原变更产物、执行台账和缺陷台账为准，未被删除、覆盖或改判。")
@@ -780,6 +784,136 @@ def _coverage_direction_entries(cases):
     return out
 
 
+BLIND_SPOT_CATEGORIES = {
+    "physical_untestable": "物理不可测",
+    "engineering_not_invested": "工程未投入",
+    "cost_deferred": "成本暂缓",
+}
+BLIND_SPOT_CLOSED_STATUSES = {"resolved", "closed", "done"}
+# 放行人字段候选（任一非空即视为已填）；身份须能核对且不得为智能体身份
+BLIND_SPOT_RELEASE_FIELDS = ("release_approved_by", "approved_by", "release_by")
+
+
+def _blind_spot_release_problem(row):
+    """校验物理不可测盲区的关闭放行：返回 (放行人, 问题)。
+
+    问题为 None 表示放行成立。身份集不可用时**不放行**（无法核对即视为未核对），
+    与"智能体自授放行等于把人工闸门变成自动放行"（phase_gate AGENT_IDENTITIES）同源。
+    """
+    identities = set(getattr(_PG, "AGENT_IDENTITIES", set()) or set()) if _PG else set()
+    if not identities:
+        return "", "放行人身份集不可用，无法核对人类放行，关闭不予认可"
+    if row.get("release_confirmed") is not True:
+        return "", "物理不可测盲区声明关闭但无 release_confirmed=true 放行确认"
+    approver = ""
+    for key in BLIND_SPOT_RELEASE_FIELDS:
+        value = row.get(key)
+        if isinstance(value, str) and value.strip():
+            approver = value.strip()
+            break
+    if not approver:
+        return "", ("物理不可测盲区声明关闭但未登记放行人（release_approved_by）；"
+                    "无具名人类放行不得关闭")
+    if approver.lower() in identities or approver in identities:
+        return approver, (f"放行人「{approver}」为智能体身份；"
+                          "自授放行不放行，关闭须由具名人类确认")
+    return approver, None
+
+
+def _blind_spot_entries(register):
+    """盲区三分类账（借鉴清单改进方案 2.2，借鉴 iframe 边界实践）：register None → []。
+
+    三分类强制：物理不可测 / 工程未投入 / 成本暂缓。后两类必须带补测动作＋期限，
+    且无论登记什么状态都保持开口条目——**不得计入"已关闭"**，计入收敛量防僵尸
+    登记；仅物理不可测类可在 release_confirmed=true 且登记具名人类放行人
+    （release_approved_by，非智能体身份）后留档关闭。
+    缺分类/缺理由的登记单独成条（原条目保留在来源中），不猜测分类。
+    """
+    if register is None:
+        return []
+    gate = "blind_spots"
+    if not isinstance(register, dict):
+        return [_entry("unconfirmed", gate, "blind_spot_register_invalid",
+                       "blind_spots", "盲区登记必须为对象；原字段未被静默忽略")]
+    rows = register.get("blind_spots")
+    if not isinstance(rows, list):
+        return [_entry("unconfirmed", gate, "blind_spot_register_invalid",
+                       "blind_spots",
+                       "盲区登记必须包含 blind_spots 数组；原字段未被静默忽略")]
+    out = []
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict):
+            out.append(_entry("unconfirmed", gate, "blind_spot_register_invalid",
+                              f"index-{index}",
+                              "盲区登记条目必须为对象；原条目保留在来源中"))
+            continue
+        bid = str(row.get("id") or f"index-{index}").strip() or f"index-{index}"
+        category = str(row.get("category") or "").strip()
+        surface = str(row.get("surface") or row.get("target") or "").strip()
+        reason = str(row.get("reason") or "").strip()
+        base = dict(blind_spot=True, blind_spot_id=bid, category=category,
+                    surface=surface, original=row)
+        if category not in BLIND_SPOT_CATEGORIES:
+            out.append(_entry(
+                "unconfirmed", gate, "blind_spot_category_invalid", bid,
+                f"盲区分类缺失或不合法（须为 {'/'.join(BLIND_SPOT_CATEGORIES.values())}）；"
+                "无分类的盲区不得关闭，原条目保留在来源中", **base))
+            continue
+        if not reason:
+            out.append(_entry(
+                "unconfirmed", gate, "blind_spot_reason_missing", bid,
+                "盲区登记缺少理由；无理由的盲区不得关闭，原条目保留在来源中", **base))
+            continue
+        closed_claim = str(row.get("status") or "").strip().lower() \
+            in BLIND_SPOT_CLOSED_STATUSES
+        if category == "physical_untestable":
+            if closed_claim:
+                approver, problem = _blind_spot_release_problem(row)
+                base["release_approved_by"] = approver
+                if problem is None:
+                    continue  # 唯一可留档关闭形态：物理不可测＋具名人类放行
+                out.append(_entry(
+                    "unconfirmed", gate, "blind_spot_close_denied", bid,
+                    f"{problem}；保持开口，关闭须由具名人类放行", **base))
+            else:
+                out.append(_entry(
+                    "unconfirmed", gate, "blind_spot_open", bid,
+                    f"物理不可测盲区未关闭（未获人类放行确认）：{reason}", **base))
+            continue
+        next_action = str(row.get("next_action") or "").strip()
+        deadline = str(row.get("deadline") or "").strip()
+        base["next_action"] = next_action
+        base["deadline"] = deadline
+        if not next_action or not deadline:
+            out.append(_entry(
+                "unconfirmed", gate, "blind_spot_plan_missing", bid,
+                f"{BLIND_SPOT_CATEGORIES[category]}盲区必须带补测动作与期限；"
+                "缺失时保持开口且不得计入关闭、不得核销收敛量", **base))
+        else:
+            out.append(_entry(
+                "unconfirmed", gate, "blind_spot_open", bid,
+                f"{BLIND_SPOT_CATEGORIES[category]}盲区待补测：{next_action}"
+                f"（期限 {deadline}）；补测完成并复核前保持开口", **base))
+        if closed_claim:
+            out.append(_entry(
+                "unconfirmed", gate, "blind_spot_close_denied", bid,
+                f"{BLIND_SPOT_CATEGORIES[category]}盲区不得计入已关闭（方案 2.2）；"
+                "保持开口，随补测完成与复核后再消解", **base))
+    return out
+
+
+def _blind_spot_closed_count(register):
+    """经具名人类放行且物理不可测的留档关闭数（唯一合法关闭形态）。"""
+    if not isinstance(register, dict):
+        return 0
+    return sum(
+        1 for row in register.get("blind_spots") or []
+        if isinstance(row, dict)
+        and str(row.get("category") or "").strip() == "physical_untestable"
+        and str(row.get("status") or "").strip().lower() in BLIND_SPOT_CLOSED_STATUSES
+        and _blind_spot_release_problem(row)[1] is None)
+
+
 def _verification_suggestion_entries(cases):
     """V 层建议（行业方法建议、材料未给规则）：按未确认披露，不转断言、不判缺陷。
 
@@ -960,6 +1094,7 @@ def _attribution_check(payload, known_gap_ids):
 
 def build(coverage=None, state=None, exploration=None, attack=None, cases=None,
           change_impact=None, attribution=None, oracle_cross=None,
+          blind_spots=None,
           keywords=DEFAULT_REQ_ISSUE_KEYWORDS, execution=None,
           phase_state=None, dirty_dispositions=None, outcomes=None):
     execution = _normalize_execution(execution, outcomes)
@@ -977,6 +1112,7 @@ def build(coverage=None, state=None, exploration=None, attack=None, cases=None,
     entries += _open_question_entries(cases)
     entries += _coverage_direction_entries(cases)
     entries += _verification_suggestion_entries(cases)
+    entries += _blind_spot_entries(blind_spots)
 
     buckets = {"uncovered": [], "unconfirmed": [], "not_applicable": []}
     for item in entries:
@@ -1000,6 +1136,7 @@ def build(coverage=None, state=None, exploration=None, attack=None, cases=None,
     source_values = {
         "coverage": coverage, "state": state, "exploration": exploration,
         "attack": attack, "change_impact": change_impact, "cases": cases,
+        "blind_spots": blind_spots,
     }
     # “提供”只看是否传入，不看载荷真假：cases={} 是已提供的空对象，
     # 与 cases=None（文件缺失）语义不同，不能把未知当成零条适用项。
@@ -1125,6 +1262,19 @@ def build(coverage=None, state=None, exploration=None, attack=None, cases=None,
         disclosure.append(
             f"判据形式交叉表：{len(oracle_cross.get('matrix') or [])} 个 method×oracle 组合"
             "（见 oracle_cross 字段，只披露不压档）")
+    if blind_spots is not None:
+        bs_entries = [e for e in entries if e.get("blind_spot")]
+        bs_open = sum(1 for e in bs_entries if e["kind"] == "blind_spot_open")
+        bs_denied = sum(1 for e in bs_entries if e["kind"] == "blind_spot_close_denied")
+        bs_invalid = sum(1 for e in bs_entries if e["kind"] in {
+            "blind_spot_register_invalid", "blind_spot_category_invalid",
+            "blind_spot_reason_missing", "blind_spot_plan_missing"})
+        bs_closed = _blind_spot_closed_count(blind_spots)
+        disclosure.append(
+            f"盲区三分类账：开口 {bs_open} 项、关闭被拒 {bs_denied} 项、"
+            f"登记不完整 {bs_invalid} 项、经人类放行确认关闭 {bs_closed} 项；"
+            "工程未投入/成本暂缓类不计入已关闭，仅物理不可测类可经人类放行确认后留档关闭"
+            "（见 blind_spots 字段，只披露不压档）")
     if frontier and frontier.get("novel_fingerprints"):
         disclosure.append(
             f"前沿指纹：{len(frontier['novel_fingerprints'])} 个未见状态待展开"
@@ -1174,6 +1324,7 @@ def build(coverage=None, state=None, exploration=None, attack=None, cases=None,
         "attributions": attributions,
         "attribution_gaps": attribution_gaps,
         "oracle_cross": oracle_cross or None,
+        "blind_spots": blind_spots or None,
         "frontier": frontier,
         "disclosure": disclosure,
         "note": ("派生视图：三类分账只做聚合，不判缺陷、不改任何门禁结论上限；"
@@ -1204,6 +1355,12 @@ def main(argv=None):
     ap.add_argument("--attribution", help="漏网归因表 JSON（missed_by 反查校验）")
     ap.add_argument("--oracle-cross", dest="oracle_cross",
                     help="oracle_cross.py 输出 JSON（挂入缺口视图作披露）")
+    ap.add_argument("--blind-spots", dest="blind_spots",
+                    help="可选：盲区三分类登记 JSON（顶层 blind_spots 数组；category ∈ "
+                         "physical_untestable/engineering_not_invested/cost_deferred；"
+                         "后两类须带 next_action+deadline，不计入已关闭；"
+                         "仅物理不可测类可经 release_confirmed=true + 具名人类放行人 "
+                         "release_approved_by（非智能体身份）留档关闭）")
     ap.add_argument("--cases", help="cases-*.json（用于 applicability 四态与 req_issue 汇入）")
     ap.add_argument("--out", help="输出 gap-view.json 路径（缺省只打印摘要）")
     ap.add_argument("--emit-req-issues", help="把需求问题候选另存为 JSON")
@@ -1240,6 +1397,7 @@ def main(argv=None):
         dirty_dispositions = _load(args.dirty_dispositions)
         attribution = _load(args.attribution)
         oracle_cross = _load(args.oracle_cross)
+        blind_spots = _load(args.blind_spots)
     except ValueError as exc:
         print(exc, file=sys.stderr)
         return 2
@@ -1247,7 +1405,8 @@ def main(argv=None):
     keywords = tuple(DEFAULT_REQ_ISSUE_KEYWORDS) + tuple(args.keywords or ())
     view = build(coverage, state, exploration, attack, cases,
                  change_impact=change_impact, attribution=attribution,
-                 oracle_cross=oracle_cross, execution=execution,
+                 oracle_cross=oracle_cross, blind_spots=blind_spots,
+                 execution=execution,
                  phase_state=phase_state, dirty_dispositions=dirty_dispositions,
                  keywords=keywords)
 

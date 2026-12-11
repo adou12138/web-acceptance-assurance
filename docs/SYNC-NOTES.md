@@ -2694,3 +2694,126 @@ findings，不改变任何判定；不宣称门面防篡改——它和 CSV 清�
 **有意不做（P2-6）**：不在探索清单根级新增"必选 TC 集合"来自证必选性——那会与刚堵住的 `accepted_by` 自批同构（自报字段即可放宽门槛），且 `exploration_state.summarize` 不加载执行计划，无法验证集合完整性。精确必选性仍应从执行计划读取，等具备 plan 入参再落；当前保持保守超集并明示。
 
 **测试**：`tests/test_exploration_state.py` 新增自批与空白/大小写绕过 2 例；`tests/test_v220_borrow_inputs.py` 更新必逛单状态断言并新增"≥2 状态"与"缺方向入表 / 字段缺失兼容"3 例。
+
+### v2.5.0 · 借鉴清单改进方案 v1.1 阶段 0–2 首批落地（2026-12-11）
+
+按《借鉴清单改进方案（七轮审核合并定稿版）v1.1》执行：阶段 0 十三项事实定案＋阶段 1 清单
+改造＋阶段 2 首批代码落地。执行定稿见 `docs/借鉴清单-阶段0定案与阶段1改造.md`（事实定案表、
+⑩不变字段清单、台账对账四态、待观察方向、条件恢复池、关键路径规则、待定参数表、规则自检）。
+基线 v2.4.0（`335b4b9`），生效标准按方案⑫（单测通过＋runbook 有操作记录）。
+
+**一、阶段 0 关键定案（全表见执行定稿）**：⑩等价物核查改判两行——`pairwise.py` 已含约束
+建模（`normalize_constraints`/`is_allowed`，"不能同时出现"语义），pict 行由"新增能力"改
+"对齐"转正；失败分析 shrink 等价物存在（`rework_plans.py` shrink 子命令），fast-check 行改
+"补残差"。⑦ `deploy-record.json` 无盲区字段（核验不实），盲区三分类落点改挂 `gap_view.py`
+登记账。⑨ Node v24.14.0，shrink 正常设计。④ #1172 全仓未登记→移待观察。
+
+**二、G4 双向追溯矩阵（新建 `scripts/trace_matrix.py`，⑪定案落点）**：cases JSON→
+需求↔判据(AC/TC)↔探索方向(C01–C14) 双向矩阵，五类结构孤岛（无 AC 的需求/无用例的需求/
+无用例的 AC/无验收的 TC/引用不存在的目标）显式披露；**孤岛只披露退出码 0，不代判、不压档**
+——"双向矩阵无孤岛"是 G4 验收判据，由会话消解后在报告声明。正向与反向引用（TC 的
+`acceptance_ids`）都收链。**方向缺口单列 `direction_gaps`**（未登记 C01–C14 / 未知编号 /
+方向全集不可用）＋`direction_covered_without_tc`：契约要求"未登记方向不静默视为已看"，
+零方向登记时 CLI 必须打印方向缺口，**不得据 `orphans=0` 声明方向已覆盖**；
+`TOOL_VERSION → trace_matrix/1.1`。测试 `tests/test_trace_matrix.py` 10 例。
+
+**三、G2 盲区三分类账（`gap_view.py` 扩展，落点定案改挂）**：新增可选输入 `--blind-spots`
+（登记 JSON：顶层 `blind_spots` 数组）。三分类强制 physical_untestable/engineering_not_invested/
+cost_deferred；后两类必须带 `next_action`＋`deadline` 且**不得计入已关闭**（防僵尸登记，
+计入收敛量）；仅物理不可测类可关闭，且须 `release_confirmed=true`＋**具名人类放行人
+`release_approved_by`**——放行人命中 `phase_gate.AGENT_IDENTITIES`（agent/assistant/砺衡/
+智能体…）一律 `blind_spot_close_denied` 保持开口，身份集不可用时 fail-closed 不放行。
+缺分类/缺理由/缺补测计划单独成条不猜测。
+`TOOL_VERSION → gap_view/1.3`，`OPTIONAL_ENHANCEMENT_NAMES` 增 `blind_spots`；
+register=None 时输出与旧版兼容。测试 `tests/test_gap_view_blind_spots.py` 10 例。
+
+**四、G4/G3/G2 文档口径**：`requirement-challenge.md` 六→七角度（新增角度 7 需求完备性
+质疑/差集检查：需求条目↔Figma/契约/HAR/历史缺陷材料做差集，缺条目/过时条目登记
+`type=missing`，并指向 `trace_matrix.py` 孤岛作结构性证据；README/agents/
+requirement-review SKILL 同步"七个"）；`oracle-contract.md` 新增判据独立性四项定义
+（来源条款不同/观测通道不同/断言逻辑不同/变异不共杀——登记制，不新增 plan schema 字段，
+交叉采信按登记完整性压上限）；`browser-connection.md` 新增 CDP `Fetch` domain 全集盘点
+缺口清单（机制级骨架逐项"待实测"，是缺口账不是能力宣言）。
+
+**五、本批有意不做（与方案一致，不做跳级）**：AMoRE 变形编译引擎（⑩核查后落点存在争议：
+`oracle_cross.py` 头部自禁新增字段，方案落点"内部扩展"与该纪律冲突——记争议待拍板）；
+默认属性网代码（4xx5xx 白名单/资源泄漏阈值——数值按 4.1 参数表定值时点绑定，机制登记
+未落码）；mission 并行调度、act/assert 缓存执行层、跨 run 记忆层（均 ⏳ 待观察，升格判据
+见执行定稿）；黄金集机制（G3 条件 5）。**验收口径**：5.2 条件 1/2/3 依赖 G3 第一批未完成
+不计入本轮验收；条件 5 未上线不计入；本轮不宣称任何检出能力提升。
+
+**六、G3 第一批（同上，J1 走 B 后落地）——只报已落地部分**
+
+1. **`scripts/mutation_relations.py`（新建，J1 裁定走 B）**：cases JSON → AMoRE 四族**候选**
+   变形关系。四族口径（方案只写"四族"未逐族列名，本实现按可机械编译四类落地并在模块头
+   登记，换族须改该段并留痕）：`equivalence` 等价改写（首尾空白/大小写）、`monotonicity`
+   单调边界（±1，越界应被拒）、`idempotence` 幂等重复、`inverse` 拒绝无副作用（状态保持
+   原值）。**只有机械可判才标 `compiled`**，否则 `needs_manual_input`＋写明缺哪个字段，
+   并强制披露"未编译不等于无风险"——不得用"没编出来"证明"没有变形风险"。
+   同时输出**关键路径自动标记**（资金/鉴权/核心数据流转关键词＋可选 must_visit/SURF
+   高风险）：缺 `--state`/`--plan` 的规则进 `unverified_rules` 披露，**不得静默判为非关键
+   路径**；关键路径上无 compiled 关系时额外披露（5.2 条件 2 要 100% 变形复核）。
+   不判定、不压档、不写 verdict/severity；不新增事实源（不触碰 oracle_cross 本体）。
+2. **`observation_to_lead.py` 属性网对齐收紧＋非法输入双向规则**：
+   - `--invalid-input`：被契约接受（2xx/3xx）→ **必报**（`invalid-input-accepted` 候选）；
+     被契约拒绝（4xx）→ 不计问题只留观察；无明确响应 → 披露"无法裁定"，不得判为非问题；
+   - `--expected-statuses`（仅 4xx，2xx/5xx 登记直接拒绝）＋`--whitelist-reason`：
+     预期拒绝必须有具体状态码与业务理由，未登记即披露"预期 4xx 未登记白名单"，
+     白名单外 4xx 一律披露——堵住用"预期"二字当滤噪开关；
+   - **5xx/未捕获异常不得被预期 4xx 吞掉**：命中即强制 `class_override` 改判 real-failure
+     并出候选（`network-5xx` / `uncaught-error`），记录 `class_override` 说明原因。
+   默认参数下行为与旧版一致（不改变既有 5.1 链路）。
+
+**七、G3 第一批续：四项机制补齐（同日，全部只出记录/候选，不判定）**
+
+1. `scripts/pair_execution.py`（成对执行记录）：读 `mutation-relations.json` ＋ 成对观测，
+   按族判定关系 `consistent / inconsistent / inconclusive`；**inconsistent 只出
+   `verdict=pending` 候选**交复核，不判缺陷；缺值/未知 mr_id/非数值一律 inconclusive；
+   已编译但未提供观测的进 `compiled_unexecuted` 并披露"未执行不等于通过"。
+2. `scripts/gap_audit.py`（维度完备性审计，5.2 条件 4 前提）：九类 applicability 逐格核查
+   `declared/state/reason/evidenced/registered`，输出**沉默格**（既未探测、也未登记理由）；
+   修正一处语义：`applicable` 的理由**不能替代探测**（只有不适用/待定类理由才算登记）；
+   同时核查 gap_view `sources_present` 通缺失——缺通道即该维度未审计。
+3. `scripts/independence_register.py`（独立性四项登记校验）：逐对核来源条款/观测通道/
+   断言逻辑/变异不共杀；`unverified`（未登记）与 `incomplete`（登记但不成立）分开披露，
+   两者都不算满足；问题不足 2 条完整判据、关键路径问题无登记均披露。
+4. `scripts/resource_leak.py`（默认属性网机制）：内存/句柄/监听器/连接池增长检测；
+   **阈值属"值"，未定值只披露增长量，不得判泄漏或正常**；超阈出 pending 候选不直接 FAIL；
+   样本 <2 或指标缺失一律 inconclusive（不得当作无泄漏）。
+
+**G3 第一批仍未落地（不得宣称完成）**：确定性引擎**裁决**（与"判定只在裁决阶段"约束
+需人工拍板接口）、杀伤率门槛数值（待参数表定值）、shrink/seed 残差（第二批）、
+黄金集（条件 5）。故 **5.2 条件 1/2/3 仍不计入验收**；条件 4 的机制前提已补齐，但需真实
+cases 跑批出沉默格结论。
+
+**八、G3 第一批收尾：定值校准＋黄金集回测协议（同日，无争议部分）**
+
+1. `scripts/threshold_calibration.py`（杀伤率门槛校准）：读一次或多次 `assertion_mutation.py`
+   **真实运行结果**，输出 kill_rate 分布＋候选门槛（中位数向下取 0.05 粒度）。
+   纪律：候选**不代定**（写入参数表须用户确认）；`example_only` 样本参与统计但候选标记
+   禁止入参数表；missing>0 / kill_rate=null / 非法值的结果剔除并披露（防污染校准）。
+   **当前仓库无真实运行记录 → 无法定值**，门槛维持现值 0.8 并保持【待定】登记——
+   不用示例数据编造定值。
+2. `scripts/golden_recall.py`（黄金集回测协议侧）：种子表合规（version/rotation_due/
+   类型/唯一性）＋**不可见性校验**（种子 id/特征词/种子表文件名出现在探索产物即泄题，
+   回测作废）＋召回统计（显式 --recall 优先；仅产物文本时为弱口径并披露）＋漏召回逐条
+   列出。**种子表落点不预设**（仓库内/外待拍板，包内预置种子表本身即不可见性违规）；
+   注入属环境侧执行，不在本工具。
+
+**测试**：根 1758 passed + 458 subtests、case-generator 131 passed（全绿）；README scripts
+登记 49 项（计数守卫同步）。
+
+**审核修复（同日）**：A1 零方向登记不得报"孤岛 0"→ 增 `direction_gaps`＋covered 未绑用例
+披露（防虚假"双向矩阵无孤岛"声明）；A2 盲区关闭原仅校验 `release_confirmed` 布尔，智能体
+可自填自授放行 → 改为必须具名人类放行人且不在 `AGENT_IDENTITIES`，身份集不可用 fail-closed；
+A3 删除死变量；A4 标题"六角度速览"→"七角度速览"。详见执行定稿第十二节。
+
+**拍板补记（2026-12-11，用户三项裁定）**：J1 按"先 A 后 B"原则判定——⑩不变字段清单
+（执行定稿 1.2）装不下变形编译（新增输入事实源/新增输出块/单一职责边界），**走 B 新建
+独立模块**（建议名 `mutation_relations.py`，以 1.2 为消费契约），变更须在 1.2 留痕；
+J2 两段式落点——检测器新建挂⑩核查（原"无等价物"断言作废）：复核发现 uncaught/4xx5xx
+分类等价物存在（`observation_to_lead.py` 三分类＋probe_kit 7.35 独立通道）改对齐收紧、
+资源泄漏无等价物维持新建，校准留 `assertion_mutation.py`；③开局并行两项事实确认——
+追溯矩阵工具就绪、真实需求跑批未做（无孤岛不可声明），CDP 盘点骨架已出、实测未做，
+两项不阻塞引擎编码但阻塞"G3 第一批完成"的验收声明。详见执行定稿第七节裁定记录。
+

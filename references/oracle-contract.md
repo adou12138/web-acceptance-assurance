@@ -14,6 +14,15 @@
 
 **独立判据的同源判定（v1.55 R2）**：台账 `oracle_source=independent` 时必须同时声明 `oracle_scope ∈ {cross_system, cross_module, same_backend}`。同一后端/同一数据表的另一个视图（如同域接口换参数、页面 DOM 再读一遍）**不算独立**——额度任务把 `SubAccountResource.ashx` 的接口读回当独立通道，实际与界面同源。台账落账即拒绝 `independent + same_backend` 组合；未声明 scope 按同源嫌疑计（same_source_unverified）。真正的独立通道来自不同系统或不同模块：交易流水页、素材库、真实扣减行为、第三方账单。
 
+**判据独立性四项定义（借鉴清单改进方案 G3 第一批，登记制）**：同源判定只回答"通道独不独立"，宣称"多判据交叉"还需要逐对登记四项独立性——缺项时交叉结论的采信上限按未登记压档：
+
+1. **来源契约条款不同**：两条判据的 `source` 指向不同的 REQ/AC/contract/invariant 条款，同一条款的两种解读不算；
+2. **观测通道不同**：`observation_entry` 使用物理上不同的采集通道（同源判定 same_backend 不算，见上）；
+3. **断言逻辑不同**：两条判据的比较/判定逻辑不得复用同一段检测代码路径（实现来源多样性是共同盲区的缓解项）；
+4. **变异不共杀**：同一变异算子不会同时杀死两条判据——以 `assertion_mutation.py` 的杀伤记录佐证，同杀对不满足独立性。
+
+登记口径：**不新增 plan schema 字段**（避免第二事实源），四项逐条写进复核记录（`finding-triage.md` 候选复核）与报告披露；只登记不机械阻断——关键路径上"每问题 ≥2 条满足独立性四项定义的判据"是 G3 验收判据，由裁决按登记完整性压缩结论上限。
+
 **持久化面与逐轴覆盖（v1.56 S2/S3）**：涉及持久化写入的 SURF 须声明 `persistence: true`——
 声明后台账零条 `data_consistency` 记录即缺口（`consistency_path_absent`，额度任务原形：
 流水页从未访问=0 条记录）；多资源/多变体面声明 `resource_axes`（轴名清单），执行记录用

@@ -84,7 +84,7 @@ maxTurns: 200
 | 执行、归因、复测 | `references/execution-evidence.md` | 证据等级与时间窗 |
 | 建工作区、续测、汇总 | `references/execution-management.md` | 台账契约，配 `scripts/execution_ledger.py` |
 | **建工作区前、进任一阶段前、交门禁结论前** | `references/runbook-gates.md` | 三阶段放行、台账字段、门禁对账、失败处置（操作手册） |
-| 设计探针、质疑需求 | `references/probe-playbook.md`、`references/requirement-challenge.md` | 模板 + 六个质疑角度 |
+| 设计探针、质疑需求 | `references/probe-playbook.md`、`references/requirement-challenge.md` | 模板 + 七个质疑角度 |
 | 对抗计划与判据 | `references/oracle-contract.md`、`references/adversarial-testing.md`、`references/finding-triage.md` | SURF/ORC/ADV、ATK 独立轨道 |
 | 动态探索、未探索前沿 | `references/exploration-runtime.md` | 只读观察与候选工具契约 |
 | 首次操作浏览器前 | `references/browser-connection.md` | 通道判定与句柄纪律 |
