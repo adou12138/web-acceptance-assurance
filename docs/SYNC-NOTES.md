@@ -3124,3 +3124,27 @@ J2 两段式落点——检测器新建挂⑩核查（原"无等价物"断言作
 
 7. **回归**：根 tests 全量 `python -m pytest tests/ -q` 全绿（命令与结果见对话记录）；新增 2 个
    守卫测试文件。
+
+**十、压时与同会话多阶段执行方案 v1.3 落地（2026-12-14，执行定稿第十三节有全表；plugin.json 2.6.0→2.7.0）**
+
+- **R1′ 会话二分生效**：只读→autonomous 单会话（真零开销）；涉写→gated 跨会话；
+  同会话如实记 same_session 接受"待核实"上限——不改闸门、不绕既有强制。
+- **R2′ 双档声明＋核对**：按 ROUTING 表声明模型档；**宿主已确认支持同会话内切换模型**
+  （2026-12-14 用户确认）→ 同会话双档分工可操作；但 phase_gate 脚本不可核实切换事实，
+  gated 三阶段跨会话强制与 same_session"待核实"上限不变。
+- **W6**：`blind_eval.py` 新增 `classify` 子命令（score 只许改 evaluation_status 一个字段、
+  未裁定不得终局分类、decision≠verdict 拒、session_mode 如实标注）；run-B2 终局分类
+  `classified_fail`（bench/runs/classifications/run-B2.json）。
+- **W3**：run-B2 接口面缺口 9 条带稳定 ID 入 gap_view（gap-registration.json＋gap-view.json，
+  守卫 0 问题）；记外部依赖（浏览器通道），不记执行方未尽力。
+- **W4**：评分器近义 token 错配立案（bench/README 已知不足新增条；F-2/F-18 裁决 valid；
+  与执行能力指标分账）。
+- **W5**：七项能力 runbook 实操留痕（docs/runbook-discovery-capabilities.md，全 rc=0；
+  真实输入 4＋演练输入 3；variant_leads 如实 0 条）。
+- **W1**：审核贡献计数规则——不设轮数硬封顶、连续一轮零事实发现即收敛、红线永不封顶、
+  归档记录带末轮发现计数。
+- **W2 隔离破获如实登记**：本会话执行体已读 run-B2 计分（36 答案 ID＋漏检清单），A 臂对照
+  **必须新会话执行**（挂账）；blocker B-06/B-07 复测依赖宿主浏览器通道（挂账）。
+
+**测试**：根 1812 passed + 493 subtests、case-generator 131 passed + 9 subtests（全绿）；
+README scripts 登记 49 项不变（classify 为 blind_eval 子命令非新脚本）。

@@ -1,0 +1,43 @@
+{
+  "schema_version": "1.0",
+  "tool_version": "independence_audit/1.0",
+  "generated_at": "2026-12-14T17:51:31+08:00",
+  "counts": {
+    "registrations": 1,
+    "complete": 1,
+    "incomplete": 0,
+    "unverified": 0,
+    "findings": 1,
+    "findings_meeting_two_judges": 0
+  },
+  "checks": [
+    {
+      "pair_id": "PAIR-RUNBOOK-1",
+      "finding_id": "F-RUNBOOK-1",
+      "items": {
+        "source_distinct": true,
+        "channel_distinct": true,
+        "logic_distinct": true,
+        "not_co_killed": true
+      },
+      "unverified": [],
+      "failed": [],
+      "complete": true,
+      "status": "complete"
+    }
+  ],
+  "findings": [
+    {
+      "finding_id": "F-RUNBOOK-1",
+      "pairs": 1,
+      "complete_pairs": 1,
+      "meets_two_judges": false,
+      "unverified_pairs": [],
+      "incomplete_pairs": []
+    }
+  ],
+  "disclosure": [
+    "1 个问题不足 2 条满足四项定义的判据：F-RUNBOOK-1（关键路径每问题须 ≥2 条，未达标不得计为交叉验证）"
+  ],
+  "note": "独立性四项为登记制核查：complete 才可计入交叉采信；unverified（未登记）与 incomplete（登记但不成立）都不算满足；本工具不判定缺陷、不压档"
+}

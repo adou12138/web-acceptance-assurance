@@ -1,0 +1,9 @@
+{
+  "note": "W5 runbook 演练样例：三时点采样演示；不提供阈值 → 按口径只披露增长量、不判泄漏。",
+  "ref": "OBS-RUNBOOK-LEAK-DEMO",
+  "samples": [
+    {"at": 1, "memory_bytes": 100000000, "handles": 12, "listeners": 3, "connections": 2},
+    {"at": 2, "memory_bytes": 104000000, "handles": 14, "listeners": 3, "connections": 2},
+    {"at": 3, "memory_bytes": 109000000, "handles": 17, "listeners": 4, "connections": 3}
+  ]
+}

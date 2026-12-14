@@ -1,0 +1,78 @@
+{
+  "schema_version": "1.0",
+  "tool_version": "pair_execution/1.0",
+  "generated_at": "2026-12-14T17:51:31+08:00",
+  "counts": {
+    "relations": 4,
+    "pairs": 2,
+    "consistent": 1,
+    "inconsistent": 1,
+    "inconclusive": 0,
+    "unexecuted": 2,
+    "compiled_unexecuted": 1
+  },
+  "pairs": [
+    {
+      "mr_id": "MR-AC-01-EQUI",
+      "family": "equivalence",
+      "acceptance_id": "AC-01",
+      "expected_relation": "对 name 做等价改写后，合法名称提交受理返回 200 仍应为「HTTP 200 且 ok=true」",
+      "baseline": {
+        "check": "名称",
+        "value": "项目甲"
+      },
+      "mutant": {
+        "check": "名称",
+        "value": "  项目甲  "
+      },
+      "evidence": [
+        "runbook/evidence-placeholder-a.png",
+        "runbook/evidence-placeholder-b.png"
+      ],
+      "status": "inconsistent",
+      "reason": "关系不成立：基线 '项目甲' ≠ 变形 '  项目甲  '"
+    },
+    {
+      "mr_id": "MR-AC-01-IDEM",
+      "family": "idempotence",
+      "acceptance_id": "AC-01",
+      "expected_relation": "同一动作重复执行后，终态与首次执行后一致（幂等）",
+      "baseline": {
+        "check": "订单数",
+        "value": 3
+      },
+      "mutant": {
+        "check": "订单数",
+        "value": 3
+      },
+      "evidence": [
+        "runbook/evidence-placeholder-c.png"
+      ],
+      "status": "consistent",
+      "reason": "两值相等，关系成立"
+    }
+  ],
+  "candidates": [
+    {
+      "id": "CAND-MR-1",
+      "mr_id": "MR-AC-01-EQUI",
+      "verdict": "pending",
+      "basis": "变形关系不成立（equivalence）：关系不成立：基线 '项目甲' ≠ 变形 '  项目甲  '",
+      "evidence": [
+        "runbook/evidence-placeholder-a.png",
+        "runbook/evidence-placeholder-b.png"
+      ]
+    }
+  ],
+  "unexecuted": [
+    "MR-AC-01-INVE",
+    "MR-AC-01-MONO"
+  ],
+  "compiled_unexecuted": [
+    "MR-AC-01-MONO"
+  ],
+  "disclosure": [
+    "1 条已编译关系未提供成对观测：未执行不等于通过，须补执行或登记 blind_spot"
+  ],
+  "note": "成对执行只记录关系是否成立，不判定产品缺陷；inconsistent 出 verdict=pending 候选交复核，inconclusive 与未执行一律不得计为通过"
+}

@@ -68,7 +68,11 @@ def _read_json(path):
 def _write_json(path, data):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    # 固定 LF：Windows 下 write_text 默认按 os.linesep 转 CRLF，会把只改一个字段的
+    # 计分文件变成整文件重写（819 行 diff 噪声），且与本仓"原始字节不归一"的
+    # 哈希纪律冲突——评测资产必须可逐行审计，不得因平台换行符漂移。
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2),
+                    encoding="utf-8", newline="\n")
 
 
 def _text(value):
@@ -968,6 +972,91 @@ def adjudicate_findings(score_path, adjudication_path):
     _write_json(out_path, result)
     result["adjudication_path"] = str(out_path)
     return result
+
+
+CLASSIFICATION_DECISIONS = ("pass", "fail", "invalid")
+EVALUATION_TERMINAL = {"pass": "classified_pass", "fail": "classified_fail",
+                       "invalid": "classified_invalid"}
+
+
+def _classification_path(score_path):
+    """分类记录写入路径；与裁定同级布局（scores/ 按 run 文件名区分）。"""
+    score_path = Path(score_path)
+    if score_path.parent.name.lower() == "scores":
+        return score_path.parent.parent / "classifications" / score_path.name
+    return score_path.with_name("classification.json")
+
+
+def classify_run(score_path, decision, classified_by, adjudication_path=None,
+                 session_mode="same_session", note=None):
+    """归档分类：给一次计分 evaluation_status 终态并留痕（压时方案 v1.3 W6）。
+
+    纪律：
+    1. 分类不改计分数据——score.json 只允许更新 evaluation_status 这一个字段，
+       检出/漏检/verdict 等计分结论原样保留；
+    2. 存在未匹配发现时必须先完成独立裁定（--adjudication）才能终局分类——
+       未裁定的误报率没有分母，终局分类会掩盖悬案；
+    3. decision 与 verdict 不一致即拒（分类不得改判计分结论）；
+       decision=invalid 表示计分本身无效（如隔离破获、夹具漂移），必须给理由；
+    4. 会话模式如实标注（缺省 same_session）——同会话分类按 R1' 如实登记不粉饰；
+       真实项目验收走 phase_gate 三阶段，bench 演练口径的计分不受结论上限影响，
+       但分类留痕的 session_mode 不得冒充跨会话；
+    5. **防重复分类**：已终态（classified_*）的计分拒再次分类——分类记录不可覆盖，
+       与 archive「归档目录已存在即拒」同口径；修正须人工处理并留痕。
+    """
+    if decision not in CLASSIFICATION_DECISIONS:
+        raise ValueError(f"decision 必须为 {list(CLASSIFICATION_DECISIONS)} 之一")
+    if session_mode not in ("same_session", "cross_session"):
+        raise ValueError("session-mode 必须为 same_session 或 cross_session")
+    classified_by = str(classified_by or "").strip()
+    if not classified_by:
+        raise ValueError("--classified-by 必填（留痕谁做的分类）")
+    score_path = Path(score_path)
+    score = _read_json(score_path)
+    current = str(score.get("evaluation_status") or "")
+    if current.startswith("classified_"):
+        raise ValueError(f"该计分已终局分类（{current}）：分类记录不可覆盖"
+                         "（与 archive「已存在即拒」同口径），"
+                         "如需修正须人工处理分类记录文件并留痕")
+    verdict = score.get("verdict")
+    if decision in ("pass", "fail") and verdict != decision:
+        raise ValueError(f"decision={decision} 与计分 verdict={verdict!r} 不一致："
+                         "分类不得改判计分结论，须先复核计分")
+    if decision == "invalid" and not str(note or "").strip():
+        raise ValueError("decision=invalid 必须给 --note（计分为何无效）")
+    unmatched = _unmatched_ids(score)
+    adj_ref = None
+    if unmatched:
+        if not adjudication_path:
+            raise ValueError(f"存在未匹配发现 {unmatched}：须先完成独立裁定"
+                             "（--adjudication）再终局分类")
+        entries = _adjudication_entries(score, _read_json(adjudication_path))
+        adj_ref = str(Path(adjudication_path))
+        adjudicated_ids = {entry["finding_id"] for entry in entries}
+        missing = [fid for fid in unmatched if fid not in adjudicated_ids]
+        if missing:
+            raise ValueError(f"裁定未覆盖全部未匹配发现：缺 {missing}")
+    status = EVALUATION_TERMINAL[decision]
+    record = {
+        "schema": "blind-classification/1",
+        "scored_run_id": score.get("run_id") or score_path.stem,
+        "evaluation_status": status,
+        "decision": decision,
+        "verdict": verdict,
+        "score_ref": str(score_path),
+        "adjudication_ref": adj_ref,
+        "unmatched_count": len(unmatched),
+        "classified_by": classified_by,
+        "session_mode": session_mode,
+        "classified_at": _now(),
+        "note": str(note or "").strip() or None,
+    }
+    score["evaluation_status"] = status
+    _write_json(score_path, score)
+    out_path = _classification_path(score_path)
+    _write_json(out_path, record)
+    record["classification_path"] = str(out_path)
+    return record
 
 
 def _matrix_grid_errors(matrix):
@@ -1918,6 +2007,21 @@ def main(argv=None):
     p_archive.add_argument("--sanitized", action="store_true",
                             help="产出常规去敏归档：不含原始计分与答案 ID（完整件留在受限区）")
 
+    p_classify = sub.add_parser("classify",
+                                help="归档分类：evaluation_status 终态＋分类记录（压时方案 W6）")
+    p_classify.add_argument("--score", required=True, help="score.json 路径")
+    p_classify.add_argument("--decision", required=True,
+                            choices=list(CLASSIFICATION_DECISIONS),
+                            help="pass/fail 须与计分 verdict 一致；invalid 须给 --note")
+    p_classify.add_argument("--classified-by", dest="classified_by", required=True,
+                            help="分类执行方留痕（不得为空）")
+    p_classify.add_argument("--adjudication", default=None,
+                            help="裁定 JSON 路径（存在未匹配发现时必填）")
+    p_classify.add_argument("--session-mode", dest="session_mode",
+                            choices=["same_session", "cross_session"],
+                            default="same_session", help="分类会话模式，如实标注")
+    p_classify.add_argument("--note", default=None, help="分类说明（invalid 时必填）")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "prepare":
@@ -1956,6 +2060,11 @@ def main(argv=None):
                                  args.sanitized)
             print(json.dumps({"archive_dir": result["archive_dir"],
                               "index": result["index"]},
+                             ensure_ascii=False, indent=2))
+        elif args.command == "classify":
+            print(json.dumps(classify_run(args.score, args.decision, args.classified_by,
+                                          args.adjudication, args.session_mode,
+                                          args.note),
                              ensure_ascii=False, indent=2))
         else:
             print(json.dumps(compare_scores(args.a, args.b), ensure_ascii=False, indent=2))

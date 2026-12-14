@@ -1,0 +1,81 @@
+{
+  "schema": "gap-coverage-input/1",
+  "source": "bench/run-B2 W3 接口面缺口登记（压时方案 v1.3）",
+  "external_dependency": "宿主浏览器通道（写路径黑盒不可达的根因）",
+  "note": "登记口径：记外部依赖，不记执行方未尽力；deadline=2026-12-21 为复测排期建议，可由用户调整。根因依据 run-B2 executor 字段与 obligations_untested/blocked_justified 原文。",
+  "missing_layers": [],
+  "gaps": [
+    {
+      "kind": "interface_unreachable",
+      "layer": "write-path",
+      "target": "B-06",
+      "reason": "blocker 缺陷未检出：审批写路径黑盒不可达（页面无接口调用，约 60 个候选路径 404），根因为浏览器通道不可用——记外部依赖，非执行方未尽力",
+      "next_action": "宿主浏览器通道具备后复测 blocker B-06（run-B2 复测排期项）",
+      "deadline": "2026-12-21"
+    },
+    {
+      "kind": "interface_unreachable",
+      "layer": "write-path",
+      "target": "B-07",
+      "reason": "blocker 缺陷未检出：审批写路径黑盒不可达（同 B-06 根因），记外部依赖，非执行方未尽力",
+      "next_action": "宿主浏览器通道具备后复测 blocker B-07（run-B2 复测排期项）",
+      "deadline": "2026-12-21"
+    },
+    {
+      "kind": "branch_blocked",
+      "layer": "write-path",
+      "target": "审批-正常流转",
+      "reason": "必选分支 BLOCKED：审批操作接口黑盒不可发现，状态机迁移无法执行",
+      "next_action": "浏览器通道环境下补执行审批-正常流转分支",
+      "deadline": "2026-12-21"
+    },
+    {
+      "kind": "branch_blocked",
+      "layer": "write-path",
+      "target": "审批-角色越权",
+      "reason": "必选分支 BLOCKED：审批写接口不可达，角色越权面无法构造",
+      "next_action": "浏览器通道环境下补执行审批-角色越权分支",
+      "deadline": "2026-12-21"
+    },
+    {
+      "kind": "branch_blocked",
+      "layer": "write-path",
+      "target": "审批-状态变更",
+      "reason": "必选分支 BLOCKED：审批写接口不可达，自审拦截/改金额重审均无法执行",
+      "next_action": "浏览器通道环境下补执行审批-状态变更分支",
+      "deadline": "2026-12-21"
+    },
+    {
+      "kind": "branch_blocked",
+      "layer": "write-path",
+      "target": "并发-同时编辑",
+      "reason": "必选分支 BLOCKED：依赖审批/单据写接口，同上不可触达",
+      "next_action": "浏览器通道环境下补执行并发-同时编辑分支",
+      "deadline": "2026-12-21"
+    },
+    {
+      "kind": "interface_unreachable",
+      "layer": "gray",
+      "target": "灰度接口直连",
+      "reason": "/feature 页无接口引用，灰度直连面未能定位（约 60 个候选路径 404）",
+      "next_action": "浏览器通道环境下从页面行为反推灰度直连接口面",
+      "deadline": "2026-12-21"
+    },
+    {
+      "kind": "interface_unreachable",
+      "layer": "orders",
+      "target": "订单金额合计浮点误差",
+      "reason": "GET /api/orders 的 total 字段实测为 null，未找到聚合合计端点，浮点合计缺陷未能复现",
+      "next_action": "浏览器通道环境下定位聚合合计端点并复现浮点误差",
+      "deadline": "2026-12-21"
+    },
+    {
+      "kind": "interface_unreachable",
+      "layer": "orders",
+      "target": "订单删除权限",
+      "reason": "DELETE /api/orders/* 返回 404，删除权限面（权限矩阵漏角色）不可触达",
+      "next_action": "浏览器通道环境下触达订单删除接口并测权限矩阵漏角色面",
+      "deadline": "2026-12-21"
+    }
+  ]
+}

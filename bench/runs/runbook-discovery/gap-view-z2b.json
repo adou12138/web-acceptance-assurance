@@ -1,0 +1,225 @@
+{
+  "schema_version": "1.1",
+  "tool_version": "gap_view/1.3",
+  "generated_at": "2026-12-14T17:51:31+08:00",
+  "coverage_status": "partial",
+  "sources_present": {
+    "coverage": false,
+    "state": false,
+    "exploration": false,
+    "attack": false,
+    "change_impact": false,
+    "cases": true,
+    "blind_spots": false
+  },
+  "sources": {
+    "coverage": false,
+    "state": false,
+    "exploration": false,
+    "attack": false,
+    "change_impact": false,
+    "cases": true,
+    "blind_spots": false
+  },
+  "missing_sources": [
+    "coverage",
+    "state",
+    "exploration",
+    "attack",
+    "change_impact"
+  ],
+  "source_definition": {
+    "base_required": [
+      "coverage",
+      "state",
+      "exploration",
+      "attack",
+      "change_impact",
+      "cases"
+    ],
+    "optional_enhancements": [
+      "attribution",
+      "oracle_cross",
+      "blind_spots"
+    ],
+    "presence": "参数不为 None 即视为已提供；空对象是空数据，不等同于文件缺失",
+    "total": "counts.total 是本次实际聚合的条目数，不是完整缺口数；partial 时未知不等于0"
+  },
+  "design_basis": "",
+  "design_hash": null,
+  "stale_design_basis": [],
+  "design_hash_mismatches": [],
+  "dirty_case_ids": [],
+  "pending_dirty_case_ids": [],
+  "dirty_case_resolutions": {},
+  "dirty_pending_reasons": {},
+  "dirty_disposition_issues": [],
+  "execution_basis": {
+    "provided": false,
+    "version_confirmed": false,
+    "detail": "未提供执行台账 outcomes",
+    "accepted_statuses": [
+      "PASS",
+      "FAIL"
+    ]
+  },
+  "phase_state_basis": {
+    "provided": false,
+    "case_linking": "仅接受 case_id/case_ids/linked_case_ids/dirty_case_ids 显式关联；不解析 note",
+    "approved_statuses": [
+      "approved"
+    ]
+  },
+  "dirty_dispositions_basis": {
+    "provided": false,
+    "accepted_statuses": [
+      "rerun_done",
+      "deferred",
+      "amended"
+    ],
+    "deferred_amended_requirements": "非空 reason，且 approved=true、approval_status=approved 或 approval.status=approved"
+  },
+  "counts": {
+    "uncovered": 0,
+    "unconfirmed": 5,
+    "not_applicable": 4,
+    "uncovered_without_remediation": 0,
+    "uncovered_remediation_field_issues": 0,
+    "req_issue_candidates": 0,
+    "attributions": 0,
+    "attribution_gaps": 0,
+    "reentry_candidates": 0,
+    "reentry_rejected": 0,
+    "total": 9
+  },
+  "uncovered": [],
+  "unconfirmed": [
+    {
+      "gap_id": "GAP-d42df2a784ad",
+      "bucket": "unconfirmed",
+      "source_gate": "applicability",
+      "kind": "attribute_insufficient_evidence",
+      "target": "accessibility",
+      "reason": "示例未包含无障碍验收要求，缺键盘与语义标签的可观测判据",
+      "tool_version": "gap_view/1.3",
+      "attribute": "accessibility",
+      "no_reason": false
+    },
+    {
+      "gap_id": "GAP-8c1a67e880d1",
+      "bucket": "unconfirmed",
+      "source_gate": "applicability",
+      "kind": "attribute_insufficient_evidence",
+      "target": "visual",
+      "reason": "示例未提供设计基线，无法做视觉一致性对照",
+      "tool_version": "gap_view/1.3",
+      "attribute": "visual",
+      "no_reason": false
+    },
+    {
+      "gap_id": "GAP-99695601f71a",
+      "bucket": "unconfirmed",
+      "source_gate": "applicability",
+      "kind": "attribute_insufficient_evidence",
+      "target": "usability",
+      "reason": "示例未声明任务反馈、防重与恢复要求，无法给出可观测判据",
+      "tool_version": "gap_view/1.3",
+      "attribute": "usability",
+      "no_reason": false
+    },
+    {
+      "gap_id": "GAP-b6b209592fc7",
+      "bucket": "unconfirmed",
+      "source_gate": "applicability",
+      "kind": "attribute_insufficient_evidence",
+      "target": "content",
+      "reason": "示例未提供文案与术语基线，仅演示字段与校验",
+      "tool_version": "gap_view/1.3",
+      "attribute": "content",
+      "no_reason": false
+    },
+    {
+      "gap_id": "GAP-0c8f1cf85b68",
+      "bucket": "unconfirmed",
+      "source_gate": "cases",
+      "kind": "open_question_invalid",
+      "target": "index-0",
+      "reason": "未决问题条目必须为对象；原条目保留在来源中",
+      "tool_version": "gap_view/1.3"
+    }
+  ],
+  "not_applicable": [
+    {
+      "gap_id": "GAP-1de83f9ec90c",
+      "bucket": "not_applicable",
+      "source_gate": "applicability",
+      "kind": "attribute_not_applicable",
+      "target": "security",
+      "reason": "教学示例未声明鉴权、敏感数据或越权规则；真实测试需按角色权限重新裁定",
+      "tool_version": "gap_view/1.3",
+      "attribute": "security"
+    },
+    {
+      "gap_id": "GAP-008c628be571",
+      "bucket": "not_applicable",
+      "source_gate": "applicability",
+      "kind": "attribute_not_applicable",
+      "target": "performance",
+      "reason": "教学假设未给出响应时间、并发量或吞吐指标",
+      "tool_version": "gap_view/1.3",
+      "attribute": "performance"
+    },
+    {
+      "gap_id": "GAP-f309ce306abd",
+      "bucket": "not_applicable",
+      "source_gate": "applicability",
+      "kind": "attribute_not_applicable",
+      "target": "compatibility",
+      "reason": "教学示例未声明端差异、浏览器或分辨率范围",
+      "tool_version": "gap_view/1.3",
+      "attribute": "compatibility"
+    },
+    {
+      "gap_id": "GAP-9b245f81c84d",
+      "bucket": "not_applicable",
+      "source_gate": "applicability",
+      "kind": "attribute_not_applicable",
+      "target": "reliability",
+      "reason": "示例不涉及外部依赖、异步计算、重试或数据恢复要求",
+      "tool_version": "gap_view/1.3",
+      "attribute": "reliability"
+    }
+  ],
+  "req_issue_candidates": [],
+  "unlinked_req_issue_candidates": [],
+  "req_issue_candidate_groups": {
+    "linked": [],
+    "unlinked": [],
+    "by_requirement": {}
+  },
+  "attributions": [],
+  "attribution_gaps": [],
+  "reentry_candidates": {
+    "candidates": [],
+    "rejected": [],
+    "counts": {
+      "candidates": 0,
+      "rejected": 0
+    },
+    "note": "派生视图只产候选：不自动入清单、不执行、不判定；消费走《候选消费契约 v1》候选区（非正式条目）"
+  },
+  "oracle_cross": null,
+  "blind_spots": null,
+  "frontier": null,
+  "remediation_guard": {
+    "rule": "真缺口（uncovered）须成对登记 next_action＋deadline；只给其一或期限非法计字段问题，两者皆缺计入待补计划数",
+    "uncovered_without_remediation": 0,
+    "field_issue_gap_ids": []
+  },
+  "disclosure": [
+    "未提供变更影响面：若本轮存在需求/设计修订，应先用 change_impact.py （必要时 --prev-design）重算 dirty_case_ids；缺失不代表没有回归义务。",
+    "来源覆盖为 partial：以下六类基础来源产物缺失，对应缺口未纳入本视图：coverage、state、exploration、attack、change_impact。counts.total 只是本次实际聚合的条目数；未知不等于0，不能据此断言没有缺口。",
+    "4 项未确认的适用性裁定原因不属需求未定义（可能是环境/授权/数据原因），未生成需求问题候选"
+  ],
+  "note": "派生视图：三类分账只做聚合，不判缺陷、不改任何门禁结论上限；gap_id 由来源门禁+种类+目标稳定派生，可复算；补测计划字段守卫只披露，不阻断"
+}

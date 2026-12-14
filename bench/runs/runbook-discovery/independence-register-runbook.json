@@ -1,0 +1,21 @@
+{
+  "note": "W5 runbook 演练样例：登记表结构演示（来源条款/观测通道/断言逻辑三字段不同＋killed_by 无交集 → 四项完整成立）。真实项目须以实际判据登记。",
+  "registrations": [
+    {
+      "pair_id": "PAIR-RUNBOOK-1",
+      "finding_id": "F-RUNBOOK-1",
+      "oracle_a": {
+        "source_ref": "req.md#L12 义务：写入必须可见于流水",
+        "observation_entry": "GET /api/ledger 响应体 items 数组",
+        "assertion_logic": "写操作后 items 长度增量 ≥1",
+        "killed_by": ["MUT-EQUI-01", "MUT-IDEM-03"]
+      },
+      "oracle_b": {
+        "source_ref": "req.md#L31 约束：名称长度上界 20",
+        "observation_entry": "POST /api/names 响应状态码",
+        "assertion_logic": "超界输入必须 4xx 拒绝且列表不变",
+        "killed_by": ["MUT-MONO-02"]
+      }
+    }
+  ]
+}

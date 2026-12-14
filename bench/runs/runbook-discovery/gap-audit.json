@@ -1,0 +1,127 @@
+{
+  "schema_version": "1.0",
+  "tool_version": "gap_audit/1.0",
+  "generated_at": "2026-12-14T17:51:31+08:00",
+  "counts": {
+    "dimensions": 9,
+    "declared": 9,
+    "evidenced": 1,
+    "silent": 0,
+    "with_problem": 0,
+    "missing_sources": 5
+  },
+  "cells": [
+    {
+      "dimension": "functional",
+      "declared": true,
+      "state": "applicable",
+      "reason": "需求包含可验证的编辑、保存与读回业务操作",
+      "reason_ok": true,
+      "evidenced": true,
+      "registered": false,
+      "silent": false,
+      "problem": ""
+    },
+    {
+      "dimension": "security",
+      "declared": true,
+      "state": "not_applicable",
+      "reason": "教学示例未声明鉴权、敏感数据或越权规则；真实测试需按角色权限重新裁定",
+      "reason_ok": true,
+      "evidenced": false,
+      "registered": true,
+      "silent": false,
+      "problem": ""
+    },
+    {
+      "dimension": "performance",
+      "declared": true,
+      "state": "not_applicable",
+      "reason": "教学假设未给出响应时间、并发量或吞吐指标",
+      "reason_ok": true,
+      "evidenced": false,
+      "registered": true,
+      "silent": false,
+      "problem": ""
+    },
+    {
+      "dimension": "accessibility",
+      "declared": true,
+      "state": "insufficient_evidence",
+      "reason": "示例未包含无障碍验收要求，缺键盘与语义标签的可观测判据",
+      "reason_ok": true,
+      "evidenced": false,
+      "registered": true,
+      "silent": false,
+      "problem": ""
+    },
+    {
+      "dimension": "compatibility",
+      "declared": true,
+      "state": "not_applicable",
+      "reason": "教学示例未声明端差异、浏览器或分辨率范围",
+      "reason_ok": true,
+      "evidenced": false,
+      "registered": true,
+      "silent": false,
+      "problem": ""
+    },
+    {
+      "dimension": "visual",
+      "declared": true,
+      "state": "insufficient_evidence",
+      "reason": "示例未提供设计基线，无法做视觉一致性对照",
+      "reason_ok": true,
+      "evidenced": false,
+      "registered": true,
+      "silent": false,
+      "problem": ""
+    },
+    {
+      "dimension": "reliability",
+      "declared": true,
+      "state": "not_applicable",
+      "reason": "示例不涉及外部依赖、异步计算、重试或数据恢复要求",
+      "reason_ok": true,
+      "evidenced": false,
+      "registered": true,
+      "silent": false,
+      "problem": ""
+    },
+    {
+      "dimension": "usability",
+      "declared": true,
+      "state": "insufficient_evidence",
+      "reason": "示例未声明任务反馈、防重与恢复要求，无法给出可观测判据",
+      "reason_ok": true,
+      "evidenced": false,
+      "registered": true,
+      "silent": false,
+      "problem": ""
+    },
+    {
+      "dimension": "content",
+      "declared": true,
+      "state": "insufficient_evidence",
+      "reason": "示例未提供文案与术语基线，仅演示字段与校验",
+      "reason_ok": true,
+      "evidenced": false,
+      "registered": true,
+      "silent": false,
+      "problem": ""
+    }
+  ],
+  "silent_dimensions": [],
+  "problem_dimensions": [],
+  "missing_sources": [
+    "coverage",
+    "state",
+    "exploration",
+    "attack",
+    "change_impact"
+  ],
+  "disclosure": [
+    "gap_view 输入通道缺失：coverage、state、exploration、attack、change_impact（缺通道＝该维度未审计，零缺口不可信）"
+  ],
+  "note": "元检验：审计的是缺口视图自身是否看得全，不是产品结论；silent/缺通道只披露，判定仍属裁决阶段"
+}

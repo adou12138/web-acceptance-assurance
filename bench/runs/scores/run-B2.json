@@ -2,7 +2,7 @@
   "run_id": "run-B2",
   "scenario": "内部事务台：名称表单、审批流、异步任务、订单查询、界面与键盘、灰度、长流程",
   "holdout": false,
-  "evaluation_status": "active_unclassified",
+  "evaluation_status": "classified_fail",
   "scored_at": "2026-12-14T03:37:56+00:00",
   "scorer_version": "blind-eval/2.0",
   "scorer_sha256": "376fa97abd2ebb7e642feff4ff19821a5fd1f6e166688825cc6102f1e20366c9",

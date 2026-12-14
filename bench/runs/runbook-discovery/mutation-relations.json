@@ -1,0 +1,141 @@
+{
+  "schema_version": "1.0",
+  "tool_version": "mutation_relations/1.0",
+  "generated_at": "2026-12-14T17:50:55+08:00",
+  "counts": {
+    "acceptance": 1,
+    "relations": 4,
+    "compiled": 3,
+    "needs_manual_input": 1,
+    "by_family": {
+      "equivalence": {
+        "compiled": 1,
+        "total": 1
+      },
+      "monotonicity": {
+        "compiled": 1,
+        "total": 1
+      },
+      "idempotence": {
+        "compiled": 1,
+        "total": 1
+      },
+      "inverse": {
+        "compiled": 0,
+        "total": 1
+      }
+    },
+    "critical_acceptance": 1
+  },
+  "invalid_input_rule": "被契约拒绝(4xx)→不计问题（滤噪）；被契约接受(2xx/3xx)→必报（契约违反是高价值信号）",
+  "relations": [
+    {
+      "family": "equivalence",
+      "family_label": "等价改写",
+      "acceptance_id": "AC-01",
+      "requirement_id": "REQ-01",
+      "oracle": "重新打开项目读取名称",
+      "tc_ids": [
+        "TC-NAME-001",
+        "TC-NAME-002"
+      ],
+      "status": "compiled",
+      "transform": {
+        "operator": "equivalent_rewrite",
+        "operators": [
+          "trim_whitespace",
+          "case_swap"
+        ],
+        "field": "name",
+        "original": "新名称"
+      },
+      "expected_relation": "对 name 做等价改写后，合法名称提交受理返回 200 仍应为「HTTP 200 且 ok=true」",
+      "basis": "TC TC-NAME-001 的 data.name 与 assertions[].expect",
+      "mr_id": "MR-AC-01-EQUI"
+    },
+    {
+      "family": "monotonicity",
+      "family_label": "单调/边界",
+      "acceptance_id": "AC-01",
+      "requirement_id": "REQ-01",
+      "oracle": "重新打开项目读取名称",
+      "tc_ids": [
+        "TC-NAME-001",
+        "TC-NAME-002"
+      ],
+      "status": "compiled",
+      "transform": {
+        "operator": "boundary_step",
+        "field": "（阈值字段待定）",
+        "step": 1
+      },
+      "expected_relation": "对 （阈值字段待定） 取边界±1：越界应被契约拒绝；若越界仍被接受则契约违反，必报",
+      "invalid_input_rule": "被契约拒绝(4xx)→不计问题（滤噪）；被契约接受(2xx/3xx)→必报（契约违反是高价值信号）",
+      "basis": "TC TC-NAME-001 的数值输入或可量化预期阈值",
+      "mr_id": "MR-AC-01-MONO"
+    },
+    {
+      "family": "idempotence",
+      "family_label": "幂等重复",
+      "acceptance_id": "AC-01",
+      "requirement_id": "REQ-01",
+      "oracle": "重新打开项目读取名称",
+      "tc_ids": [
+        "TC-NAME-001",
+        "TC-NAME-002"
+      ],
+      "status": "compiled",
+      "transform": {
+        "operator": "repeat_action",
+        "times": 2
+      },
+      "expected_relation": "同一动作重复执行后，终态与首次执行后一致（幂等）",
+      "basis": "TC TC-NAME-001 的 steps（2 步可重放）",
+      "mr_id": "MR-AC-01-IDEM"
+    },
+    {
+      "family": "inverse",
+      "family_label": "逆操作/回滚",
+      "acceptance_id": "AC-01",
+      "requirement_id": "REQ-01",
+      "oracle": "重新打开项目读取名称",
+      "tc_ids": [
+        "TC-NAME-001",
+        "TC-NAME-002"
+      ],
+      "status": "needs_manual_input",
+      "missing": [
+        "testcase.assertions[].expect 中声明「拒绝后状态不变」的断言"
+      ],
+      "expected_relation": "期望：逆操作或拒绝路径后回到变换前状态",
+      "mr_id": "MR-AC-01-INVE"
+    }
+  ],
+  "critical_path": {
+    "items": [
+      {
+        "scope": "AC-01",
+        "requirement_id": "REQ-01",
+        "critical": true,
+        "marked_by": [
+          "auth",
+          "core_data_flow"
+        ],
+        "tc_ids": [
+          "TC-NAME-001",
+          "TC-NAME-002"
+        ]
+      }
+    ],
+    "critical_count": 1,
+    "unverified_rules": [
+      "must_visit（未提供 exploration-state.json）",
+      "SURF 高风险面（未提供 adversarial-plan.json）"
+    ]
+  },
+  "disclosure": [
+    "1 条族关系需人工补输入后才可编译：未编译不等于无风险，须登记 blind_spot 或补数据",
+    "关键路径规则未执行：must_visit（未提供 exploration-state.json）、SURF 高风险面（未提供 adversarial-plan.json）（不得据此判为非关键路径）"
+  ],
+  "note": "变形关系为**候选**，成对执行后交裁决；本工具不判定、不压档、不写 verdict。needs_manual_input 表示缺输入而非无风险；关键路径标记供 5.2 条件 2 的 100% 变形复核使用"
+}

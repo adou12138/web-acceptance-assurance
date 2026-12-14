@@ -1,0 +1,17 @@
+{
+  "note": "W5 runbook 演练样例：mr_id 引用 z2b-drill-1 真实产物（mutation-relations.json）中的 compiled 关系；基线/变形观测为演练构造值（本环境无真实浏览器通道，成对执行属环境侧动作），产物仅证明链路与 CLI 可运行，不作为业务结论。",
+  "pairs": [
+    {
+      "mr_id": "MR-AC-01-EQUI",
+      "baseline": {"check": "名称", "value": "项目甲"},
+      "mutant": {"check": "名称", "value": "  项目甲  "},
+      "evidence": ["runbook/evidence-placeholder-a.png", "runbook/evidence-placeholder-b.png"]
+    },
+    {
+      "mr_id": "MR-AC-01-IDEM",
+      "baseline": {"check": "订单数", "value": 3},
+      "mutant": {"check": "订单数", "value": 3},
+      "evidence": ["runbook/evidence-placeholder-c.png"]
+    }
+  ]
+}

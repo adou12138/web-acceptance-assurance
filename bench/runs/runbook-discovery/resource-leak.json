@@ -1,0 +1,53 @@
+{
+  "schema_version": "1.0",
+  "tool_version": "resource_leak/1.0",
+  "generated_at": "2026-12-14T17:51:31+08:00",
+  "ref": "OBS-RUNBOOK-LEAK-DEMO",
+  "counts": {
+    "samples": 3,
+    "metrics": 4,
+    "over_threshold": 0,
+    "within_threshold": 0,
+    "unconfigured": 4,
+    "inconclusive": 0
+  },
+  "metrics": [
+    {
+      "metric": "memory_bytes",
+      "samples": 3,
+      "growth": 9000000.0,
+      "threshold": null,
+      "status": "unconfigured",
+      "reason": "阈值未定值（参数表定值前只披露增长量，不判定）"
+    },
+    {
+      "metric": "handles",
+      "samples": 3,
+      "growth": 5.0,
+      "threshold": null,
+      "status": "unconfigured",
+      "reason": "阈值未定值（参数表定值前只披露增长量，不判定）"
+    },
+    {
+      "metric": "listeners",
+      "samples": 3,
+      "growth": 1.0,
+      "threshold": null,
+      "status": "unconfigured",
+      "reason": "阈值未定值（参数表定值前只披露增长量，不判定）"
+    },
+    {
+      "metric": "connections",
+      "samples": 3,
+      "growth": 1.0,
+      "threshold": null,
+      "status": "unconfigured",
+      "reason": "阈值未定值（参数表定值前只披露增长量，不判定）"
+    }
+  ],
+  "candidates": [],
+  "disclosure": [
+    "阈值未定值的检测对象：memory_bytes、handles、listeners、connections（只披露增长量；不得判为泄漏或正常）"
+  ],
+  "note": "默认属性网机制：触发→线索→候选→归因→裁决，不直接 FAIL；阈值未定值前只披露增长量，不得据此判泄漏或正常"
+}

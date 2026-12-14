@@ -1,0 +1,14 @@
+{
+  "schema": "blind-classification/1",
+  "scored_run_id": "run-B2",
+  "evaluation_status": "classified_fail",
+  "decision": "fail",
+  "verdict": "fail",
+  "score_ref": "bench\\runs\\scores\\run-B2.json",
+  "adjudication_ref": "bench\\runs\\adjudications\\run-B2.json",
+  "unmatched_count": 2,
+  "classified_by": "压时方案v1.3-W6（用户授权执行·GLM-agent）",
+  "session_mode": "same_session",
+  "classified_at": "2026-12-14T10:10:34+00:00",
+  "note": "run-B2 计分终局归档：verdict=fail（blocker 0/2、major 16/24、分支 21/25）；未匹配 F-2/F-18 已经独立裁定均判 valid（措辞差异非无效发现，评分器错杀已单列 W4 立案）。【时序勘误】首版分类 note 存在时序倒置（分类时刻引用了尚未完成的 W3/W4 状态），本版为修正版：W3/W4/W5 与本分类同日完成，W3/W4 落地于本分类之后，时序以 git 历史为准。A 臂对照（W2）因本会话执行体已读计分、隔离破获，须新会话执行。分类为同会话机械登记，如实标注 same_session。"
+}
