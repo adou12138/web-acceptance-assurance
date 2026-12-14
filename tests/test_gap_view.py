@@ -836,5 +836,81 @@ class DeliveryRegistrationTests(unittest.TestCase):
             self.assertEqual(roles["gap_view"]["status"], "ok")
 
 
+class ReentryCandidatesTests(unittest.TestCase):
+    """Z3 回灌链（2026-12-14 终裁）：归因反查下游派生视图，机制级验收三条成条。"""
+
+    def test_hit_invalid_and_missing_each_become_entries(self):
+        """机制级验收：一条 gap: 命中（经 weak_assertion 旁证反查链）、
+        一条形态非法、一条目标不存在——各成条（候选/拒绝分账）。"""
+        attribution = {"attributions": [
+            {"defect_id": "BUG-1", "missed_by": "weak_assertion:AS-001"},
+            {"defect_id": "BUG-2", "missed_by": "bogus:X"},
+            {"defect_id": "BUG-3", "missed_by": "gap:G-999"},
+        ]}
+        unregistered = ["ATT-9",
+                        {"attempt_id": "ATT-10", "surf_id": "SURF-X",
+                         "case_id": "TC-2"}]
+        view = gv.build(attribution=attribution, unregistered=unregistered)
+        reentry = view["reentry_candidates"]
+        self.assertEqual(reentry["counts"]["candidates"], 3)
+        self.assertEqual(reentry["counts"]["rejected"], 2)
+        sources = {c["source"] for c in reentry["candidates"]}
+        self.assertEqual(sources, {"attribution_reentry", "unregistered_expansion"})
+        hit = next(c for c in reentry["candidates"]
+                   if c["defect_id"] == "BUG-1")
+        self.assertEqual(hit["kind"], "weak_assertion")
+        self.assertEqual(hit["ref"], "AS-001")
+        unreg = next(c for c in reentry["candidates"]
+                     if c.get("attempt_id") == "ATT-10")
+        self.assertEqual(unreg["surf_id"], "SURF-X")
+        reasons = {r["reason"] for r in reentry["rejected"]}
+        self.assertTrue(any("须为" in r for r in reasons))
+        self.assertTrue(any("反查失败" in r for r in reasons))
+        # 候选零判定字段（只产候选纪律）
+        for cand in reentry["candidates"]:
+            self.assertFalse({"severity", "verdict", "status", "bucket",
+                              "outcome"} & set(cand))
+        self.assertTrue(any("回灌链产出 3 条" in line
+                            for line in view["disclosure"]))
+        self.assertEqual(view["counts"]["reentry_candidates"], 3)
+        self.assertEqual(view["counts"]["reentry_rejected"], 2)
+
+    def test_unregistered_dedup_and_blank_attempt_rejected(self):
+        unregistered = ["ATT-9", "ATT-9", {"attempt_id": "  "}, ""]
+        view = gv.build(unregistered=unregistered)
+        reentry = view["reentry_candidates"]
+        self.assertEqual(reentry["counts"]["candidates"], 1)
+        self.assertEqual(reentry["counts"]["rejected"], 2)
+        self.assertEqual(reentry["candidates"][0]["attempt_id"], "ATT-9")
+
+    def test_no_unregistered_input_leaves_view_unchanged(self):
+        view = gv.build()
+        self.assertEqual(view["reentry_candidates"]["counts"]["candidates"], 0)
+        self.assertEqual(view["reentry_candidates"]["counts"]["rejected"], 0)
+
+    def test_cli_unregistered_roundtrip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            attr = tmp / "attr.json"
+            attr.write_text(json.dumps(
+                {"attributions": [{"defect_id": "BUG-1",
+                                   "missed_by": "weak_assertion:AS-001"}]}),
+                encoding="utf-8")
+            unreg = tmp / "unreg.json"
+            unreg.write_text(json.dumps(["ATT-9"]), encoding="utf-8")
+            cov = tmp / "coverage.json"
+            cov.write_text("{}", encoding="utf-8")
+            out = tmp / "gap-view.json"
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPT), "--coverage", str(cov),
+                 "--attribution", str(attr),
+                 "--unregistered", str(unreg), "--out", str(out)],
+                capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            view = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual(
+                view["reentry_candidates"]["counts"]["candidates"], 2)
+
+
 if __name__ == "__main__":
     unittest.main()

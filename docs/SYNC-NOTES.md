@@ -2919,3 +2919,79 @@ J2 两段式落点——检测器新建挂⑩核查（原"无等价物"断言作
 **治理格式固化（终裁第三节，随本节生效）**：变更清单五件套（依据锚点＋改动性质＋
 生效标准＋不宣称口径＋责任人＋期限）、合法等待状态单列、校准产出物化、审核自我修订
 留痕、裁定基线随上游刷新、作废运行进账目、保守默认原则、契约先行＋先核验再落点。
+
+**十二、探索体系 v3.1 Phase 0 核验落地（2026-12-14，无代码轮）**
+
+方案（测试自主探索测试体系 v3.1 执行稿）自身声明 Phase 0＝核验＋点火、无代码；本轮
+交付为纯文本产物：`docs/AUTO-PLAN-v3.1-Phase0.md`（N-a～N-h 核验记录＋N-g 对照表＋
+§0.4 产物↔消费脚本对照表＋车市目标域模型骨架＋S1 就绪清单＋待拍板清单）。
+
+1. **核验结论（九项全过，零撤回）**：N-a 行号锚点字段级命中（:482）；N-b
+   observation_bridge 存在→处方一按原设计；N-c 三卡点定性确认（bombadil 真空白＝
+   加权采样落点、unregistered_expansion 纯披露＝Z3 前提成立、ordered 只排序不剔除
+   原文在位）；N-d state_fingerprint 存在→次级排序启用；N-e 引用脚本幻觉清零（49
+   脚本逐一实存）；N-f 四来源三有基础一真空白（组合格点＝state_matrix.expand＋
+   uncovered 等价物**既有**，加权采样＝bombadil 真空白但四因子喂料齐备）；N-g 14 条
+   纪律全落锚；N-h 四停机定案（queue_empty/increment_zero/budget_exhausted＋
+   side_effect_pending 联锁，水位线唯一增量归属）。
+2. **方案字段名幻觉修正**：`uncovered_cells` → `uncovered`（state_matrix 真实字段）；
+   "oracle-contract" → 仓库实名 `oracle_cross.py`。已在核验记录标注。
+3. **审核自纠**：核验记录初版三处行号漂移（_novelty 599-601→613-615、指纹测试
+   217-232→255-270、gap_view 804→803——均因 f6932fa 插入 T05-a/测试导致），已按
+   "裁定基线随上游刷新"逐条重核修正。
+4. **跳过留痕（详见 Phase0 文档第七节）**：Z1/Z2/Z3/Z4 实施与第 1～7 步全部挂 S1
+   真实跑批（方案自身排序"先点火再造引擎"）；Z4 归因格式闸的仓库形态已存在
+   （gap_view ATTR_PREFIXES 四形态＋反查校验＋无效条目披露），"沉默格强制归因"的
+   维度级 join 属字段语义扩展待拍板；冷启动 N／回溯步 k 待用户定值；宿主四项输入
+   待提供。
+5. 代码零改动：回归基线维持 f6932fa（根 2322 passed + 575 subtests、case-generator
+   131 passed）。
+
+**十三、Z1–Z5 终裁 A 类落地（2026-12-14，第二部分）**
+
+1. **Z1 `exploration_expand.py` 新建（⑩ 逐行改判表定案）**：改判表落
+   `docs/AUTO-PLAN-v3.1-Phase0.md` 第三节（核查对象｜结论｜依据｜对第 2 步的影响，
+   逐行可判定，总结论＝四落点均不覆盖核心职责→新建成立）；范围收窄写死：规则展开
+   （方向×L1–L4 减已登记层）→B6 汇流（ordered 基线全量原样保留、候选池按上限补充）
+   →差集双比例披露（带分母，未覆盖≠0 时 coverage_closed=false 禁声明闭合）；采样/
+   格点/探针集三来源零新建（格点消费 state_matrix 产物，exclusion_pending 只披露）。
+   实施条件四条：只产候选（自检机械拒绝判定字段）／不自动入清单／不执行／不判定；
+   三重上限未设＝全量并披露（不预设数字）；历史哈希去重；冷启动降级（无 gate-report
+   →纯规则展开深度优先＋披露）。`tests/test_exploration_expand.py` 14 项；README
+   登记升级 49→50（三处计数＋scripts 清单条目）。
+2. **Z3＋Z2-a 同工单（回灌链＋候选消费契约）**：Z3 落 `scripts/gap_view.py`
+   `_reentry_candidates` 派生视图——反向先行（归因反查命中→回灌候选；形态非法/
+   目标不存在→rejected 留痕不成假条）＋正向（iteration_delta unregistered_expansion
+   attempt→计划外执行候选，attempt 去重、空 id 拒绝）；CLI `--unregistered` 接线；
+   三不动纪律遵守（unregistered_expansion 字段语义/停机判定/ready_pending 零改动，
+   结论上限仍由 `_verdict_ceiling`:1255 唯一算出）。
+   《候选消费契约 v1》落 `docs/候选消费契约-v1.md`：七项（输入 schema／写入目标＝
+   候选区非正式条目／字段映射落库校验／幂等键 case×surf×adv×signature／失败披露
+   整批拒绝不部分写／写入必经 request_amendment 既有硬闸——amendment_class 单一
+   事实源，不新建闸／summarize 自检后独占写）；执行端归属纪律遵守：仓库不建执行
+   脚本，执行端属宿主通道。
+3. **⑫ runbook 实操记录（2026-12-14，两 CLI 真实执行 rc=0）**：
+   - Z1：`exploration_expand.py --directions … --gate-report … --state-matrix …
+     --max-total 8` → ordered 基线 2 条全量保留、候选池 8 条（total 触顶）、
+     差集 2/3 覆盖·1/3 未覆盖、coverage_closed=False、exclusion_pending 格点排除
+     1、自检 ok；
+   - Z3：`gap_view.py --coverage {} --attribution … --unregistered …` → 回灌链
+     产出 3 条方向候选（weak_assertion:AS-001 命中 1＋计划外执行 2）、拒绝 1 条
+     （gap:G-NOT-EXISTS 反查失败）——机制级验收"三成条"达成。
+4. **术语引用纪律入册（自我修订留痕）**：十二节"归因格式闸"一词更正——"格式闸"
+   全仓零命中，属方案术语，按纪律标候选身份后弃用；正文改述为"归因反查校验＋
+   无效条目披露（既有仓库形态）"。"沉默格强制归因／维度级 join"按引用纪律标
+   候选身份（Phase0 文档 7.1 条目 4 已按 Z4 降级处置改写）。
+5. **争议表结构修复（L1/L2/L3）**：Phase0 文档第七节重构——前轮争议承接栏（flaky/
+   T05/S4/resume vs C6 记账恢复/P1-P3 并入 A/B/C）、类型与解锁条件两列（授权题/
+   顺序题/前置未满足/事实核验题四类分开）、第 5 条移出单列全局前置门（决策 1–4）、
+   目标级补位（车市目标域建模＝合法等待；ordered 消费闭环状态随 Z2-b 更新）；
+   决策清单清理（≥2/100% 已定案项删除）。第八节新增：Z5 A/B/C 重排表＋第 7 步
+   声明形态模板（既有派生视图拼装、执行定稿 5.2 原句、不含阈值）。
+6. **治理规则八条固化**：拍板分层（红线→用户；新脚本/派生视图/字段扩展→⑩结论＋
+   变更清单）／等数据分层（默认关闭＝行为不变，数据依赖不伪装逻辑依赖）／⑩逐行
+   改判表强制格式（"部分成立"禁作终态）／⑫生效标准不可替代（单测＋runbook 实操
+   记录二者齐）／术语引用纪律（新术语先全仓检索）／工单合并纪律／执行端归属纪律／
+   A/B/C 标注纪律（A 类零未标来源数字）。
+7. 测试净增 20 项（test_exploration_expand 14＋test_gap_view Reentry 6），针对性
+   80 passed；全量回归见本轮验收记录。

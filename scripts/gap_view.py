@@ -1098,11 +1098,74 @@ def _attribution_check(payload, known_gap_ids):
     return resolved, gaps
 
 
+def _reentry_candidates(attributions, attribution_gaps, unregistered):
+    """Z3 计划外回流链（对齐/补残差，2026-12-14 终裁）：归因反查的下游派生视图。
+
+    反向先行（已有缺陷→四形态→反查目标存在，只读台账）：复用 _attribution_check
+    结果——命中条目转回灌候选（目标已被反查证实存在）；形态非法/目标不存在进
+    rejected 留痕（不成假条、不静默丢）。
+    正向（计划外执行→自动产方向候选）：iteration_delta 的 unregistered_expansion
+    披露项（attempt 清单，照常计增量只披露）转计划外执行候选。
+    纪律：只产候选——零判定字段（无 severity/verdict/status/bucket）；
+    unregistered_expansion 字段语义、停机判定、ready_pending 口径三不动；
+    结论上限仍由 execution_ledger._verdict_ceiling 唯一算出。
+    """
+    candidates, rejected = [], []
+    for row in attributions:
+        candidates.append({
+            "candidate_id": "RE-" + _hash_token(
+                f"attribution|{row.get('kind')}|{row.get('ref')}|{row.get('defect_id')}"),
+            "source": "attribution_reentry",
+            "kind": row.get("kind"),
+            "ref": row.get("ref"),
+            "defect_id": row.get("defect_id"),
+            "missed_by": row.get("missed_by"),
+            "basis": f"漏网归因反查命中（{row.get('kind')}:{row.get('ref')}）——"
+                     "方向候选回灌，登记走候选区（非正式条目）",
+        })
+    for gap in attribution_gaps:
+        rejected.append({
+            "source": "attribution_rejected",
+            "defect_id": gap.get("defect_id"),
+            "missed_by": gap.get("missed_by"),
+            "reason": gap.get("reason"),
+        })
+    seen_attempts = set()
+    for item in unregistered or []:
+        if isinstance(item, dict):
+            attempt = str(item.get("attempt_id") or "").strip()
+            surf = str(item.get("surf_id") or "").strip()
+            case_id = str(item.get("case_id") or "").strip()
+        else:
+            attempt, surf, case_id = str(item).strip(), "", ""
+        if not attempt:
+            rejected.append({"source": "unregistered_expansion", "attempt_id": "",
+                             "reason": "缺 attempt_id"})
+            continue
+        if attempt in seen_attempts:
+            continue
+        seen_attempts.add(attempt)
+        candidates.append({
+            "candidate_id": "RE-" + _hash_token(f"unregistered|{attempt}"),
+            "source": "unregistered_expansion",
+            "attempt_id": attempt,
+            "surf_id": surf,
+            "case_id": case_id,
+            "basis": "计划外执行披露（iteration_delta unregistered_expansion，"
+                     "照常计增量）——方向候选待登记，登记走候选区",
+        })
+    return {"candidates": candidates, "rejected": rejected,
+            "counts": {"candidates": len(candidates), "rejected": len(rejected)},
+            "note": ("派生视图只产候选：不自动入清单、不执行、不判定；"
+                     "消费走《候选消费契约 v1》候选区（非正式条目）")}
+
+
 def build(coverage=None, state=None, exploration=None, attack=None, cases=None,
           change_impact=None, attribution=None, oracle_cross=None,
           blind_spots=None,
           keywords=DEFAULT_REQ_ISSUE_KEYWORDS, execution=None,
-          phase_state=None, dirty_dispositions=None, outcomes=None):
+          phase_state=None, dirty_dispositions=None, outcomes=None,
+          unregistered=None):
     execution = _normalize_execution(execution, outcomes)
     entries = []
     entries += _coverage_entries(coverage)
@@ -1152,6 +1215,7 @@ def build(coverage=None, state=None, exploration=None, attack=None, cases=None,
 
     attributions, attribution_gaps = _attribution_check(
         attribution, {item["gap_id"] for item in entries})
+    reentry = _reentry_candidates(attributions, attribution_gaps, unregistered)
     # 归因回填：命中的缺口挂上缺陷 id（只增标注，不改分账类别——分类修正归裁决）
     linked = {}
     for row in attributions:
@@ -1290,6 +1354,12 @@ def build(coverage=None, state=None, exploration=None, attack=None, cases=None,
             "这些是需求待确认事项，不是产品缺陷，未自动转成断言或 req_issue 候选。")
     if attribution_gaps:
         disclosure.append(f"{len(attribution_gaps)} 条漏网归因反查不成立，见 attribution_gaps")
+    if reentry["counts"]["candidates"]:
+        disclosure.append(f"回灌链产出 {reentry['counts']['candidates']} 条方向候选"
+                          "（见 reentry_candidates，只产候选不判定）")
+    if reentry["counts"]["rejected"]:
+        disclosure.append(f"回灌链拒绝 {reentry['counts']['rejected']} 条"
+                          "（形态非法/目标不存在/缺 attempt_id，见 reentry_candidates.rejected）")
     if oracle_cross:
         disclosure.append(
             f"判据形式交叉表：{len(oracle_cross.get('matrix') or [])} 个 method×oracle 组合"
@@ -1347,6 +1417,8 @@ def build(coverage=None, state=None, exploration=None, attack=None, cases=None,
             "req_issue_candidates": len(req_issue_candidates),
             "attributions": len(attributions),
             "attribution_gaps": len(attribution_gaps),
+            "reentry_candidates": reentry["counts"]["candidates"],
+            "reentry_rejected": reentry["counts"]["rejected"],
             "total": len(entries),
         },
         "uncovered": buckets["uncovered"],
@@ -1357,6 +1429,7 @@ def build(coverage=None, state=None, exploration=None, attack=None, cases=None,
         "req_issue_candidate_groups": req_issue_candidate_groups,
         "attributions": attributions,
         "attribution_gaps": attribution_gaps,
+        "reentry_candidates": reentry,
         "oracle_cross": oracle_cross or None,
         "blind_spots": blind_spots or None,
         "frontier": frontier,
@@ -1394,6 +1467,10 @@ def main(argv=None):
                          "并满足 design/time 条件；evidence 仅辅助；"
                          "deferred/amended 必须同时有非空原因和显式批准")
     ap.add_argument("--attribution", help="漏网归因表 JSON（missed_by 反查校验）")
+    ap.add_argument("--unregistered",
+                    help="计划外执行回流 JSON（iteration_delta unregistered_expansion "
+                         "attempt 清单；元素为 attempt_id 字符串或含 "
+                         "attempt_id/surf_id/case_id 的对象）")
     ap.add_argument("--oracle-cross", dest="oracle_cross",
                     help="oracle_cross.py 输出 JSON（挂入缺口视图作披露）")
     ap.add_argument("--blind-spots", dest="blind_spots",
@@ -1437,6 +1514,7 @@ def main(argv=None):
         phase_state = _load(args.phase_state)
         dirty_dispositions = _load(args.dirty_dispositions)
         attribution = _load(args.attribution)
+        unregistered = _load(args.unregistered)
         oracle_cross = _load(args.oracle_cross)
         blind_spots = _load(args.blind_spots)
     except ValueError as exc:
@@ -1449,7 +1527,7 @@ def main(argv=None):
                  oracle_cross=oracle_cross, blind_spots=blind_spots,
                  execution=execution,
                  phase_state=phase_state, dirty_dispositions=dirty_dispositions,
-                 keywords=keywords)
+                 keywords=keywords, unregistered=unregistered)
 
     if args.out:
         out = Path(args.out)
