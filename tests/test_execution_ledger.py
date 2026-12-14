@@ -136,6 +136,52 @@ class ExecutionLedgerTests(unittest.TestCase):
         self.assertEqual(report["counts"]["PASS"], 1)
         self.assertEqual(report["flaky_cases"], [])
 
+    def test_quarantine_view_enters_holds_and_blocks_exit(self):
+        """终裁 #1：flaky 隔离区进／留／出——进用既有判据无阈值，出待 §9 定值。"""
+        self.begin()
+        self.finish(status="FAIL", cause="unknown")
+        self.begin("ATT-2")
+        self.finish("ATT-2")
+        q = self.report()["quarantine"]
+        self.assertEqual(q["count"], 1)
+        entry = q["entries"][0]
+        self.assertEqual(entry["subclass"], "flaky")
+        self.assertEqual(entry["case_id"], "TC-NAME-001")
+        self.assertEqual(entry["enter"]["fail_attempt_ids"], ["ATT-1"])
+        self.assertEqual(entry["enter"]["pass_attempt_ids"], ["ATT-2"])
+        self.assertTrue(entry["enter"]["first_failure_kept"])
+        self.assertEqual(entry["hold"]["status"], "BLOCKED")
+        self.assertEqual(entry["hold"]["verdict_ceiling"], "待核实")
+        self.assertFalse(entry["exit"]["allowed"])
+        self.assertIn("seed_policy", "；".join(entry["exit"]["required"]))
+        self.assertTrue(q["guard_second_ledger"]["ok"])
+
+    def test_quarantine_holds_product_fail_status_despite_retry_pass(self):
+        """产品 FAIL 复跑 PASS：双侧不一致事实成立照进隔离区，但 hold 保持
+        产品 FAIL 优先（与 summarize 同序）——复跑 PASS 不洗白首败。"""
+        self.begin()
+        self.finish(status="FAIL", cause="product", bug_ids=["BUG-1"])
+        self.begin("ATT-2")
+        self.finish("ATT-2")
+        q = self.report()["quarantine"]
+        self.assertEqual(q["count"], 1)
+        entry = q["entries"][0]
+        self.assertEqual(entry["subclass"], "flaky")
+        self.assertEqual(entry["enter"]["fail_attempt_ids"], ["ATT-1"])
+        self.assertTrue(entry["enter"]["first_failure_kept"])
+        self.assertEqual(entry["hold"]["status"], "FAIL")
+        self.assertEqual(entry["hold"]["verdict_ceiling"], "待核实")
+        self.assertTrue(q["guard_second_ledger"]["ok"])
+
+    def test_quarantine_excludes_single_sided_failures(self):
+        """纯 FAIL（无 PASS 并存）不进隔离区——隔离只收双侧不一致。"""
+        self.begin()
+        self.finish(status="FAIL", cause="product", bug_ids=["BUG-1"])
+        q = self.report()["quarantine"]
+        self.assertEqual(q["count"], 0)
+        self.assertEqual(q["entries"], [])
+        self.assertTrue(q["guard_second_ledger"]["ok"])
+
     def test_plan_change_or_context_change_marks_all_stale(self):
         self.begin()
         self.finish()

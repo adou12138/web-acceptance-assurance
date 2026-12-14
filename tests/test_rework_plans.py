@@ -160,9 +160,31 @@ class ShrinkPlan(unittest.TestCase):
         self.assertEqual(plan["seed_policy"]["seed"], "20261211")
         self.assertIn("同一固定 seed", plan["seed_policy"]["requirement"])
         residual = plan["input_replay_residual"]
-        self.assertEqual(residual["replay_inputs"], ["EVT-1", "EVT-2"])
+        self.assertEqual(residual["sample_event_ids"], ["EVT-1", "EVT-2"])
+        self.assertEqual([item["sample_event_id"] for item in residual["replay_inputs"]],
+                         ["EVT-1", "EVT-2"])
+        self.assertFalse(residual["all_inputs_replayable"])
+        self.assertEqual(residual["unplayable_samples"], 2)
+        self.assertFalse(plan["seed_policy"]["input_replay_ready"])
         self.assertIn("input_replay_not_reproduced", residual["outcome_enum"])
         self.assertIn("verified_minimal", residual["requirement"])
+
+    def test_actual_inputs_are_replay_payload_not_event_ids(self):
+        events = [event("EVT-1", "FIND-1", reproduced=True,
+                        actual_inputs=[{"field": "name", "value": "x" * 21}])]
+        plan, _ = rw.shrink_plan(events, "FIND-1", "reproduced", "EVT-1",
+                                 self.CONDITIONS, seed="20261211")
+        item = plan["input_replay_residual"]["replay_inputs"][0]
+        self.assertTrue(item["replayable"])
+        self.assertIsNone(item["reason"])
+        self.assertEqual(item["actual_inputs"], [{"field": "name", "value": "x" * 21}])
+        self.assertTrue(plan["input_replay_residual"]["all_inputs_replayable"])
+        self.assertTrue(plan["seed_policy"]["input_replay_ready"])
+
+    def test_blank_seed_rejected(self):
+        with self.assertRaises(ValueError):
+            rw.shrink_plan(self.EVENTS, "FIND-1", "reproduced", "EVT-1",
+                           self.CONDITIONS, seed="   ")
 
     def test_seed_absent_marks_unfixed_and_forbids_execution(self):
         """seed 缺省＝未固定：计划不得默认可执行，声明先固定 seed。"""

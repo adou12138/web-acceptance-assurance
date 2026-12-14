@@ -2837,3 +2837,85 @@ J2 两段式落点——检测器新建挂⑩核查（原"无等价物"断言作
 追溯矩阵工具就绪、真实需求跑批未做（无孤岛不可声明），CDP 盘点骨架已出、实测未做，
 两项不阻塞引擎编码但阻塞"G3 第一批完成"的验收声明。详见执行定稿第七节裁定记录。
 
+**十、AUTO-PLAN-v2.5.0-NEXT-01 v2.2 首轮落地（2026-12-14，S0～S3 可无争议部分＋S5 泄题自污染修复）**
+
+范围声明：本节只登记方案（AUTO-PLAN-v2.5.0-NEXT-01 v2.2）中**有明确契约支撑、可测试**的
+代码缺口修复；需要真实环境数据、用户定值或改跨会话协议的条目均未动、未伪装完成（清单见
+下"争议跳过"）。
+
+1. `scripts/rework_plans.py`（T09/E 残差契约补实）：shrink 计划的 `input_replay_residual`
+   原把**事件 ID 列表**直接当 `replay_inputs`——事件 ID 只是证据引用不是可重放输入，
+   "输入重放已闭环"仅是文字承诺。修正为逐样本结构化条目：`sample_event_id`／
+   `attempt_id`／`actual_inputs`／`replayable`／`reason`；未登记完整 `actual_inputs`
+   的样本标 `replayable=false` 并披露"须补齐输入或走非 Node 降级"，`unplayable_samples`
+   ＋`all_inputs_replayable` 汇总；`seed_policy` 增 `input_replay_ready`（区分"seed 已
+   固定"与"输入重放条件齐备"），且空白 `--seed` 直接报错。计划产物不参与裁决，
+   不撤销首败、不产生 PASS。
+2. `scripts/delivery_ledger_binding.py`（S2/T07 绑定口径修正）：原只取**末条 FINISH**
+   与交付 CSV 比对——"先 FAIL 后 PASS"的波动用例在 CSV 写 PASS 时会被判一致，把 flaky
+   洗成通过。修正为案例汇总口径 `case_status`：PASS+FAIL 波动记 BLOCKED（末次 PASS
+   不撤销首败）、任一产品 FAIL 记 FAIL（与 execution_ledger.summarize 同序），
+   `flaky_cases` 单列；mismatch 条目对波动用例附 `last_finish_status`＋原因。
+   `finish_status` 保留供追溯；绑定仍是只读核验，不重裁决。
+3. `scripts/golden_recall.py`（S5/条件 5 自污染修复）：泄露扫描原对产物目录**全量**收文，
+   评测者自己的种子表/召回清单/输出报告若落在产物目录内会把统计工具自己当成泄题源。
+   修正：扫描复用同一份可排除评测侧文件的文本（CLI 自动排除 --seeds/--recall/--out）；
+   泄题即作废落为字段语义——正式 `recall_rate` 置 null、`observed_recall_rate` 保留供
+   排查、counts 分列；`rotation_due` 非法日期明确报错并输出 `rotation_due_valid`。
+4. 测试：`tests/test_rework_plans.py`（replay 载荷非事件 ID＋空白 seed 拒绝）、
+   `tests/test_v156_substance.py`（末次 PASS 不洗 flaky/产品 FAIL、mismatch 附原因）、
+   `tests/test_golden_recall.py`（泄题作废语义、评测文件排除、非法轮换日期、CLI out
+   落产物目录不自污染）。
+
+**争议跳过（未动，待拍板/待环境）**：①flaky 隔离区容器结构与连续失败 N 值（方案未定
+结构，N 待实测校准 C4）；②探索反馈权重公式（T05"权重落点"无既定接口定义，擅自发明
+公式违反 C4）；③S4 filter 化条款与策略参数批准（依赖 S3 门通过＋用户批准机制设计）；
+④跨会话 resume 的 `user_declared/verified=false` 与 C6"具名人类放行人"的冲突——属
+仓库既有能力边界定稿，改写须走变更清单；⑤P1 门槛数值／P2 真实需求跑批／P3 E1/E2
+复跑环境——依赖真实运行，不编造。
+
+**十一、终裁五条合并落地（2026-12-14，AUTO-PLAN v2.3 终裁合并版）**
+
+五条争议的终裁全部按"向仓库既有事实靠拢、零新增、默认关闭、诚实记账"处置；本节登记
+实际落地的部分。**放行端不动**：终裁 #4 明确不改 resume/approve 代码，四条引用纪律只
+约束表述与引用（方案 §2.1），本包放行端相关脚本本轮零改动。
+
+1. **#1 flaky 隔离区（结构立即落地）**：`execution_ledger.py` 新增 `_quarantine_view`
+   并挂 summarize 输出（`quarantine` 键）——进＝既有判据（同用例既有 PASS 又有 FAIL）
+   自动标记、全量标记＋全量人工复核、无阈值；留＝BLOCKED＋待核实＋首败保留（产品 FAIL
+   复跑 PASS 照进区但 hold 保持 FAIL 优先，复跑不洗白）；出＝挂既有出区验证（复现确认/
+   单变量缩减 seed_policy/input_replay_residual），隔离触发阈值／容量上限属 §9 待定值
+   （`docs/借鉴清单-阶段0定案与阶段1改造.md` §9 已加两行，来源标"首轮跑批实测"），
+   **未定值前只进不出**。进出记录复用台账 BEGIN/FINISH，零新增事件字段；守卫
+   `guard_second_ledger` 机械核验容器内每项必须带 flaky 事实；不进 gap_view 三分类。
+   "连续失败计数"驳回出 flaky 语境（另立机制须⑩核查＋变更清单），不入本结构。
+2. **#2 T05 拆分**：T05-a 已落地——`exploration_state.py` 的 `_next_actions` 增可选
+   `feedback` 入参（`failure_case_ids` 并入异常跟进键、`seen_fingerprints` 并入新颖度
+   键），经 `summarize`/`_gate`/CLI `--exploration-feedback` 接线；**只扩排序键输入源**，
+   不新增输出字段、不改判定权（ceiling 不读 feedback）、缺省 None 时行为与旧版逐项
+   相同；未知键拒绝（其余反馈走对应工具，不发明接口）。T05-b（乘性权重）默认关闭，
+   权重表入 §9 待定。原权重公式 v1 作废留痕（指纹参与选择踩红线）。
+3. **#3 销项落地（P0-2）**：新建 `docs/AUTO-PLAN-v2.5.0-NEXT-01.md` v2.3——原第四阶段
+   整条删除（理由链三条：v3.0 不做清单已列／属改放行端红线／与 autonomous 职能重叠
+   phase_gate.py:53），T10/T11 删除、T11 降披露走定案 §9＋变更清单既有通道；计划内
+   争议词零命中已 grep 验证（0/0）。旧理由"前置门未开"作废留痕：E 项残差 2026-12-11
+   落地后前置门其实已开——"用已开的门给已判不做的工作续命＝把删除伪装成待办"入纪律。
+4. **#4 引用纪律（P0-3）**：四条引用纪律写入方案 §2.1（具名放行人只认两条 fail-closed
+   路径；by=executor/user_declared 只表述为"阶段推进来源"且必带 verified=false；自主/
+   续跑结论不得表述为"人工核验通过"、autonomous warning 不得摘除；"resume 后压待核实"
+   驳回留痕）。附加披露项（verified 三写零读＋纯 gated+resume 路径无 warning）按守门
+   规则登记，不改放行端。
+5. **#5 启动前提刷新＋作废记账（P0-2 关联）**：方案 §3 按"P3 仓库内可点火（bench 两套
+   自检退出码 0）／P1 输入可产（bench 变异注入、候选强制标注来源）／P2 维持阻塞但并行
+   解耦"重写；bench 报告口径写死（只报四层召回计数＋误报计数带分母 detected/total，
+   无百分比无显著性）；**run-B1 作废记账**：新建 `bench/scores/VOID.txt`——
+   baseline-v1.56.2-run1.json 永久排除在一切统计之外，环境保持随时可重新点火
+   （**重新点火本身待用户一句话批准，未执行**）；10/36 缺口作业单（T-02/T-03/T-04、
+   R-03/R-04、B-04/B-07/B-13、X-01/X-04）入方案 §3。
+6. 测试：`test_execution_ledger.py`（隔离区进留出＋产品 FAIL 复跑不洗白＋单侧 FAIL
+   不进区＋守卫）、`test_exploration_state.py`（反馈提升不翻行时异常跟进排序＋新颖度
+   键扩展＋未知键/空串拒绝＋判定权不受反馈影响）。
+
+**治理格式固化（终裁第三节，随本节生效）**：变更清单五件套（依据锚点＋改动性质＋
+生效标准＋不宣称口径＋责任人＋期限）、合法等待状态单列、校准产出物化、审核自我修订
+留痕、裁定基线随上游刷新、作废运行进账目、保守默认原则、契约先行＋先核验再落点。

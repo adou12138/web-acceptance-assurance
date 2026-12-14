@@ -130,6 +130,8 @@ def shrink_plan(events, finding_id, repro_status, repro_ref,
     """
     if repro_status not in REPRO_STATES:
         raise ValueError(f"--repro-status 必须为 {list(REPRO_STATES)} 之一")
+    if seed is not None and not str(seed).strip():
+        raise ValueError("--seed 不得为空白字符串；未固定 seed 请省略该参数")
     for cond in conditions or []:
         if not isinstance(cond, dict) or not str(cond.get("id") or "").strip():
             raise ValueError("conditions 每项须为含非空 id 的对象")
@@ -138,11 +140,32 @@ def shrink_plan(events, finding_id, repro_status, repro_ref,
     if repro_status != "reproduced":
         return None, (f"原失败复现状态为 {repro_status}：缩小前必须确认原失败可复现，"
                       "未复现/前置不满足都不缩减、不撤销首败（首败样本保留原状）")
-    samples = sorted({str(e.get("event_id")) for e in events
-                      if isinstance(e, dict) and _FS._field(e, "finding_id") == finding_id
-                      and e.get("event_id")})
+    sample_events = sorted(
+        (e for e in events if isinstance(e, dict)
+         and _FS._field(e, "finding_id") == finding_id and e.get("event_id")),
+        key=lambda e: str(e.get("event_id")))
+    samples = sorted({str(e.get("event_id")) for e in sample_events})
     if not samples:
         raise ValueError(f"{finding_id} 在事件台账中无样本，无从缩减")
+    # 事件 ID 只是证据引用，不是可重放输入。只有 actual_inputs 才是执行时
+    # 登记的真实取值；缺失时明确标为不可重放，不能拿 ID 顶替后宣称闭环。
+    replay_inputs = []
+    for event in sample_events:
+        raw_inputs = event.get("actual_inputs")
+        valid_inputs = (
+            isinstance(raw_inputs, list) and bool(raw_inputs)
+            and all(isinstance(item, dict) and str(item.get("field") or "").strip()
+                    and "value" in item for item in raw_inputs))
+        replay_inputs.append({
+            "sample_event_id": str(event.get("event_id")),
+            "attempt_id": str(event.get("attempt_id") or "") or None,
+            "actual_inputs": raw_inputs if valid_inputs else None,
+            "replayable": valid_inputs,
+            "reason": (None if valid_inputs else
+                       "原事件未登记完整 actual_inputs，不能用事件 ID 代替原始输入；"
+                       "须先补齐可核验输入或登记非 Node 降级方案"),
+        })
+    unplayable = sum(1 for item in replay_inputs if not item["replayable"])
     # 复现引用可审计：--repro-ref 由人工传入，若台账里既无同名 event_id 也无同名
     # attempt_id，照常出计划但显式标记「未在台账中找到」——不假装已核验，
     # 是否采信由裁决裁定（复跑证据可能尚未归档到本次输入)。
@@ -175,19 +198,25 @@ def shrink_plan(events, finding_id, repro_status, repro_ref,
         # E 项定案补残差（fast-check shrink 对齐）：seed 固定＋输入重放。
         # 残差核验是计划的执行要求，不判定——结果三态与翻案口径同 replay。
         "seed_policy": {
-            "seed": str(seed) if seed is not None else None,
+            "seed": str(seed).strip() if seed is not None else None,
             "fixed": seed is not None,
+            "input_replay_ready": seed is not None and unplayable == 0,
             "requirement": ("全部验证复跑必须使用同一固定 seed，"
                             "计划留痕 seed 值；seed 缺省时不得执行缩减验证，"
-                            "须先固定 seed（非 Node 环境降级另落，不在本计划）"),
+                            "须先固定 seed（非 Node 环境降级另落，不在本计划）；"
+                            "存在不可重放样本时同样不得宣称输入重放条件齐备"),
         },
         "input_replay_residual": {
-            "requirement": ("最小化确认前必须用固定 seed 逐条重放 original_samples "
-                            "原始输入：重放仍失败才允许登记 verified_minimal；"
+            "requirement": ("最小化确认前必须用固定 seed 逐条重放 replay_inputs "
+                            "中的 actual_inputs：重放仍失败才允许登记 verified_minimal；"
                             "重放不复现记 input_replay_not_reproduced——"
                             "可能是最小化误删条件或复现本身不稳定，"
-                            "不撤销首败、由裁决区分"),
-            "replay_inputs": samples,
+                            "不撤销首败、由裁决区分；replayable=false 的样本"
+                            "不得当作已具备输入重放条件"),
+            "sample_event_ids": samples,
+            "replay_inputs": replay_inputs,
+            "unplayable_samples": unplayable,
+            "all_inputs_replayable": unplayable == 0,
             "outcome_enum": list(REPRO_STATES) + ["input_replay_not_reproduced"],
         },
         "evidence_binding_required": "verified_minimal 必须绑定 minimization_evidence"

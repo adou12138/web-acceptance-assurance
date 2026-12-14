@@ -515,6 +515,43 @@ class S10DeliveryBinding(unittest.TestCase):
         self.assertEqual(result["status_mismatched"][0]["ledger"], "BLOCKED")
         self.assertEqual(result["verdict_ceiling_suggestion"], "待核实")
 
+    def test_pass_after_fail_does_not_erase_flaky_or_first_failure(self):
+        """末条 PASS 不能把同用例 FAIL+PASS 洗成 PASS；产品 FAIL 优先保留。"""
+        import execution_ledger as el
+        ledger = self.folder / "events.jsonl"
+        previous = None
+        rows = []
+        for index, (attempt, case_id, status, cause) in enumerate([
+                ("a1", "TC-FLAKY", "FAIL", "requirement"),
+                ("a2", "TC-FLAKY", "PASS", "none"),
+                ("b1", "TC-PRODUCT", "FAIL", "product"),
+                ("b2", "TC-PRODUCT", "PASS", "none")], 1):
+            content = {"kind": "FINISH", "attempt_id": attempt, "case_id": case_id,
+                       "status": status, "cause": cause, "seq": index,
+                       "previous": previous}
+            digest = el.fingerprint(content)
+            rows.append(dict(content, digest=digest))
+            previous = digest
+        ledger.write_text("\n".join(json.dumps(row) for row in rows), encoding="utf-8")
+        csv_f = self.folder / "delivery.csv"
+        csv_f.write_text("用例ID,状态\nTC-FLAKY,BLOCKED\nTC-PRODUCT,FAIL\n",
+                          encoding="utf-8")
+        result = self.d.check(str(csv_f), str(ledger))
+        self.assertEqual(result["status_mismatched"], [])
+        self.assertEqual(result["flaky_cases"], ["TC-FLAKY"])
+        self.assertEqual(result["case_status"]["TC-FLAKY"], "BLOCKED")
+        self.assertEqual(result["case_status"]["TC-PRODUCT"], "FAIL")
+        self.assertIsNone(result["verdict_ceiling_suggestion"])
+
+        csv_f.write_text("用例ID,状态\nTC-FLAKY,PASS\nTC-PRODUCT,PASS\n",
+                          encoding="utf-8")
+        result = self.d.check(str(csv_f), str(ledger))
+        mismatched = {row["case_id"]: row for row in result["status_mismatched"]}
+        self.assertEqual(mismatched["TC-FLAKY"]["ledger"], "BLOCKED")
+        self.assertEqual(mismatched["TC-FLAKY"]["last_finish_status"], "PASS")
+        self.assertEqual(mismatched["TC-PRODUCT"]["ledger"], "FAIL")
+        self.assertEqual(result["verdict_ceiling_suggestion"], "待核实")
+
     def test_custom_event_filename_validates_the_actual_file(self):
         import execution_ledger as el
         content = {"kind": "FINISH", "attempt_id": "a1", "case_id": "TC-1",

@@ -65,13 +65,16 @@ def validate_seeds(doc):
         problems.append("种子表缺 version（条件 5 要求版本化）")
     rotation_due = _text(doc.get("rotation_due"))
     rotation_passed = False
+    rotation_due_valid = False
     if not rotation_due:
         problems.append("种子表缺 rotation_due（条件 5 要求定期轮换）")
     else:
         try:
-            rotation_passed = rotation_due < datetime.date.today().isoformat()
+            due = datetime.date.fromisoformat(rotation_due)
+            rotation_due_valid = True
+            rotation_passed = due < datetime.date.today()
         except ValueError:
-            problems.append(f"rotation_due 非法日期：{rotation_due}")
+            problems.append(f"rotation_due 非法日期（须 YYYY-MM-DD）：{rotation_due}")
     seeds = [s for s in (doc.get("seeds") or []) if isinstance(s, dict)]
     if not seeds:
         problems.append("种子表无种子条目")
@@ -93,13 +96,27 @@ def validate_seeds(doc):
             problems.append(f"种子 {sid} 缺 description（召回比对需要特征描述）")
     return {"problems": problems, "ids": ids, "types": types,
             "version": version, "rotation_due": rotation_due,
+            "rotation_due_valid": rotation_due_valid,
             "rotation_passed": rotation_passed, "seeds": seeds}
 
 
-def _collect_texts(artifacts_dir):
+def _collect_texts(artifacts_dir, excluded_paths=()):
     texts = []
+    excluded = set()
+    for value in excluded_paths:
+        if not value:
+            continue
+        try:
+            excluded.add(Path(value).resolve())
+        except (OSError, ValueError):
+            continue
     for path in Path(artifacts_dir).rglob("*"):
         if not path.is_file():
+            continue
+        try:
+            if path.resolve() in excluded:
+                continue
+        except OSError:
             continue
         if path.suffix.lower() not in {".json", ".jsonl", ".md", ".txt", ".csv", ".html"}:
             continue
@@ -110,26 +127,28 @@ def _collect_texts(artifacts_dir):
     return texts
 
 
-def build(seeds_doc, artifacts_dir, recall_doc=None):
+def build(seeds_doc, artifacts_dir, recall_doc=None, excluded_paths=()):
     check = validate_seeds(seeds_doc)
     ids = check["ids"]
+    artifact_texts = (_collect_texts(artifacts_dir, excluded_paths)
+                      if artifacts_dir else [])
     found = None
     weak_inference = False
     if recall_doc is not None:
         found = set(_text(i) for i in (recall_doc.get("found") or []))
     elif artifacts_dir and ids:
         # 弱口径：产物文本出现种子 id 即算"疑似召回"；须披露是弱口径
-        texts = _collect_texts(artifacts_dir)
-        blob = "\n".join(texts)
+        blob = "\n".join(artifact_texts)
         found = {sid for sid in ids if sid in blob}
         weak_inference = True
     missing = [sid for sid in ids if found is None or sid not in found]
-    recall_rate = round((len(ids) - len(missing)) / len(ids), 4) if ids else None
+    observed_recall_rate = round((len(ids) - len(missing)) / len(ids), 4) if ids else None
 
+    # 泄露扫描复用同一份已排除评测侧文件的文本：种子表、召回清单、输出报告
+    # 本身含有种子 id，混入扫描会把统计工具自己当成泄题源（观测值自污染）。
     leaks = []
-    if artifacts_dir and ids:
-        texts = _collect_texts(artifacts_dir)
-        blob = "\n".join(texts).lower()
+    if artifact_texts and ids:
+        blob = "\n".join(artifact_texts).lower()
         for seed in check["seeds"]:
             sid = _text(seed.get("id"))
             if sid and sid.lower() in blob:
@@ -141,10 +160,10 @@ def build(seeds_doc, artifacts_dir, recall_doc=None):
             if hit:
                 leaks.append({"seed_id": sid, "via": f"description:{hit}"})
     # 产物里出现整张种子表文件名也是泄题信号
-    if artifacts_dir:
-        blob = "\n".join(_collect_texts(artifacts_dir)).lower()
-        if "golden-seeds" in blob:
-            leaks.append({"seed_id": "（种子表文件名出现）", "via": "filename"})
+    if artifact_texts and "golden-seeds" in "\n".join(artifact_texts).lower():
+        leaks.append({"seed_id": "（种子表文件名出现）", "via": "filename"})
+    # 泄题即作废：正式 recall_rate 置空（不粉饰），观测值保留供排查
+    recall_rate = None if leaks else observed_recall_rate
 
     by_type = [{"type": t, "total": len(sids),
                 "found": len([s for s in sids if found and s in found])}
@@ -157,7 +176,8 @@ def build(seeds_doc, artifacts_dir, recall_doc=None):
                           "应轮换后再回测，否则有过拟合风险")
     if leaks:
         disclosure.append(f"不可见性违规 {len(leaks)} 处：种子信息出现在探索产物中，"
-                          "回测结果作废（防过拟合）")
+                          "回测结果作废（防过拟合）——正式 recall_rate 置空，"
+                          f"观测值 {observed_recall_rate} 仅留排查")
     if weak_inference:
         disclosure.append("召回为弱口径（按产物文本含种子 id 推断）："
                           "正式回测应提供 --recall 显式召回清单")
@@ -193,11 +213,13 @@ def build(seeds_doc, artifacts_dir, recall_doc=None):
             "found": len(ids) - len(missing) if found is not None else None,
             "missing": len(missing) if found is not None else None,
             "recall_rate": recall_rate,
+            "observed_recall_rate": observed_recall_rate,
             "leaks": len(leaks),
             "types": len(check["types"]),
         },
         "seed_table": {"version": check["version"],
                        "rotation_due": check["rotation_due"],
+                       "rotation_due_valid": check["rotation_due_valid"],
                        "rotation_passed": check["rotation_passed"]},
         "rotation_directive": rotation_directive,
         "recall_rate": recall_rate,
@@ -230,7 +252,9 @@ def main(argv=None):
         print("必须提供 --artifacts 或 --recall 之一（否则无从统计召回）", file=sys.stderr)
         return 2
 
-    view = build(seeds_doc, args.artifacts, recall_doc)
+    # 评测侧文件（种子表/召回清单/本工具输出）不进泄露扫描范围
+    view = build(seeds_doc, args.artifacts, recall_doc,
+                 excluded_paths=[args.seeds, args.recall, args.out])
     if args.out:
         out = Path(args.out)
         out.parent.mkdir(parents=True, exist_ok=True)

@@ -111,14 +111,37 @@ def _read_finish_events(ledger_path):
         details["chain_verified"] = True
         raw_events = events
     ids, finish_status = set(), {}
+    attempts = {}
     for event in raw_events:
         if event.get("kind") != "FINISH" or not event.get("case_id"):
             continue
         case_id = str(event["case_id"]).strip()
         ids.add(case_id)
-        # 同一用例多次 FINISH 时以最后一次为准；交付表记录的是最终状态。
-        finish_status[case_id] = _normalize_status(event.get("status"))
-    details["finish_status"] = finish_status
+        status = _normalize_status(event.get("status"))
+        # 末条 FINISH 仅表示最后一次尝试，不能覆盖首败或把波动洗成 PASS。
+        finish_status[case_id] = status
+        if status in {"PASS", "FAIL"}:
+            attempts.setdefault(case_id, []).append(event)
+    case_status = dict(finish_status)
+    flaky_cases = []
+    for case_id, events in attempts.items():
+        statuses = {_normalize_status(event.get("status")) for event in events}
+        if any(_normalize_status(event.get("status")) == "FAIL"
+               and event.get("cause") == "product" for event in events):
+            # 与 execution_ledger.summarize 同序：产品 FAIL 优先于 flaky/末次 PASS。
+            case_status[case_id] = "FAIL"
+        elif statuses == {"PASS", "FAIL"}:
+            flaky_cases.append(case_id)
+            case_status[case_id] = "BLOCKED"
+        elif "FAIL" in statuses:
+            case_status[case_id] = "FAIL"
+    details.update({
+        "finish_status": finish_status,
+        "case_status": case_status,
+        "flaky_cases": sorted(flaky_cases),
+        "status_semantics": ("finish_status=最后一条 FINISH；case_status=绑定核对用的"
+                             "案例汇总（PASS+FAIL 波动记 BLOCKED，任一 FAIL 记 FAIL）"),
+    })
     return ids, None, details
 
 
@@ -144,19 +167,22 @@ def check(delivery_csv, ledger):
     required = sorted({row["case_id"] for row in rows
                        if row["status"] not in NOT_RUN_STATUSES})
     missing = sorted({case_id for case_id in required if case_id not in finish_ids})
-    finish_status = details.get("finish_status") or {}
+    case_status = details.get("case_status") or {}
     status_mismatched, status_unverified = [], []
     for row in rows:
         case_id, status = row["case_id"], row["status"]
         if status in NOT_RUN_STATUSES or case_id in missing or not status:
             continue
-        ledger_status = finish_status.get(case_id)
+        ledger_status = case_status.get(case_id)
         if not ledger_status:
             # 旧 FINISH 没有状态字段：不能证明状态一致，但也无法证明造假。
             status_unverified.append(case_id)
         elif status != ledger_status:
-            status_mismatched.append({"case_id": case_id,
-                                      "delivery": status, "ledger": ledger_status})
+            item = {"case_id": case_id, "delivery": status, "ledger": ledger_status}
+            if case_id in (details.get("flaky_cases") or []):
+                item["last_finish_status"] = (details.get("finish_status") or {}).get(case_id)
+                item["reason"] = "同一用例既有 PASS 又有 FAIL，按 flaky 记 BLOCKED；末次 PASS 不撤销首败"
+            status_mismatched.append(item)
     chain_verified = bool(details["chain_verified"])
     needs_ceiling = bool(missing or not chain_verified
                          or (chain_verified and status_mismatched))

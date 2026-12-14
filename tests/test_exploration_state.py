@@ -214,6 +214,44 @@ class ExplorationStateTests(unittest.TestCase):
         self.assertEqual(actions["ordered"][0]["reason"], "异常跟进（与 FAIL 用例同链路）")
         self.assertIn("EXP-F", actions["fail_candidates"])
 
+    def test_feedback_failure_cases_promote_without_row_fail(self):
+        """T05-a：台账失败信号只扩异常跟进键输入——清单行未翻转 FAIL 也排前；
+        不提供反馈时行为与旧版逐项相同；判定权不受反馈影响。"""
+        self.data["items"] = [
+            self.item("EXP-A", risk="high"),
+            self.item("EXP-C", risk="high", case_id="TC-99"),
+        ]
+        baseline = self.report()
+        self.assertEqual([a["id"] for a in baseline["gate"]["next_actions"]["ordered"]],
+                         ["EXP-A", "EXP-C"])
+        self.assertFalse(baseline["gate"]["next_actions"]["ordered"][1]["linked_fail"])
+        fed = self.tool.summarize(self.data, feedback={"failure_case_ids": ["TC-99"]})
+        self.assertEqual([a["id"] for a in fed["gate"]["next_actions"]["ordered"]],
+                         ["EXP-C", "EXP-A"])
+        self.assertTrue(fed["gate"]["next_actions"]["ordered"][0]["linked_fail"])
+        self.assertEqual(fed["gate"]["next_actions"]["ordered"][0]["reason"],
+                         "异常跟进（执行反馈：台账存在该链路 FAIL）")
+        # 判定权不受反馈影响：verdict_ceiling 只由既有门禁判定
+        self.assertEqual(baseline["gate"]["verdict_ceiling"], fed["gate"]["verdict_ceiling"])
+
+    def test_feedback_seen_fingerprints_extend_novelty_key(self):
+        """T05-a：水位线内已计数指纹并入新颖度键——已处理状态不再按未见过排序。"""
+        self.data["items"] = [
+            self.item("EXP-A", fingerprint="FP-watermarked"),
+            self.item("EXP-B", fingerprint="FP-new"),
+        ]
+        actions = self.tool.summarize(
+            self.data, feedback={"seen_fingerprints": ["FP-watermarked"]})["gate"]["next_actions"]
+        self.assertEqual([a["id"] for a in actions["ordered"]], ["EXP-B", "EXP-A"])
+        self.assertIn("FP-watermarked", actions["frontier"]["seen_fingerprints"])
+
+    def test_feedback_rejects_unknown_keys_and_blank_entries(self):
+        """反馈只收两键：其余反馈走对应工具，不在此发明接口（终裁 #2）。"""
+        with self.assertRaises(ValueError):
+            self.tool.summarize(self.data, feedback={"weights": {"risk": 2}})
+        with self.assertRaises(ValueError):
+            self.tool.summarize(self.data, feedback={"failure_case_ids": ["TC-1", ""]})
+
     def test_fingerprint_accepted_and_history_only_reorders_same_risk(self):
         self.data["items"] = [
             self.item("EXP-A", fingerprint="FP-seen"),

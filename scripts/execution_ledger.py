@@ -1706,7 +1706,55 @@ def summarize(workspace, design, context, bugs=None, phase_state=None,
     headline = _build_headline(baseline, counts, executed, cases, final_precondition,
                                 verdict_ceiling, evidence_issues, flaky_cases,
                                 context, missing_inputs, delegated_inputs, outcomes=outcomes)
-    return {"round_id": baseline["round_id"], "compatible": same, "baseline": baseline, "current_context": context, "context_changed": not same, "planned": len(cases), "executed": executed, "counts": counts, "execution_rate": executed / len(cases) if cases else None, "pass_rate": counts["PASS"] / executed if executed else None, "outcomes": outcomes, "ready": ready, "needs_reconcile": reconcile, "stale_cases": [] if same else list(cases), "retest_candidates": [c for c, o in outcomes.items() if o["status"] in {"FAIL", "BLOCKED", "SKIPPED"}], "flaky_cases": flaky_cases, "evidence_issues": evidence_issues, "evidence_unverified": evidence_unverified, "open_bugs": open_bugs, "bug_delta": bug_delta, "missing_bug_ids": missing_bugs, "design_warnings": warnings, "missing_inputs": missing_inputs, "missing_input_reasons": missing_reasons, "delegated_inputs": delegated_inputs, "delegated_input_reasons": delegated_reasons, "final_precondition": final_precondition, "headline": headline, "verdict_ceiling": verdict_ceiling, "scope": "progress only; no acceptance or release verdict; evidence content requires human/tool review"}
+    return {"round_id": baseline["round_id"], "compatible": same, "baseline": baseline, "current_context": context, "context_changed": not same, "planned": len(cases), "executed": executed, "counts": counts, "execution_rate": executed / len(cases) if cases else None, "pass_rate": counts["PASS"] / executed if executed else None, "outcomes": outcomes, "ready": ready, "needs_reconcile": reconcile, "stale_cases": [] if same else list(cases), "retest_candidates": [c for c, o in outcomes.items() if o["status"] in {"FAIL", "BLOCKED", "SKIPPED"}], "flaky_cases": flaky_cases, "evidence_issues": evidence_issues, "evidence_unverified": evidence_unverified, "open_bugs": open_bugs, "bug_delta": bug_delta, "missing_bug_ids": missing_bugs, "design_warnings": warnings, "missing_inputs": missing_inputs, "missing_input_reasons": missing_reasons, "delegated_inputs": delegated_inputs, "delegated_input_reasons": delegated_reasons, "final_precondition": final_precondition, "headline": headline, "verdict_ceiling": verdict_ceiling, "quarantine": _quarantine_view(outcomes), "scope": "progress only; no acceptance or release verdict; evidence content requires human/tool review"}
+
+
+def _quarantine_view(outcomes):
+    """flaky 隔离区（终裁 #1：进／留／出三段，零新增事件字段）。
+
+    - 进＝既有判据（同用例既有 PASS 又有 FAIL）自动标记，无阈值——结构不等数字；
+    - 留＝BLOCKED＋结论上限待核实＋首败保留（attempt_results 是台账事实，不可改写）；
+    - 出＝挂既有出区验证（原失败复现确认／单变量缩减：seed_policy 固定＋
+      input_replay_residual 记 not_reproduced 不撤销首败；复跑不计 PASS、翻案重走
+      裁决）。隔离触发阈值／容量上限属 §9 待定值——未定值前只进不出（保守默认：
+      不作判定优于用默认值顶着）。
+    - 守卫（防第二账本）：容器内每项必须带 flaky 事实（PASS 与 FAIL 并存），
+      guard_ok 机械核验；不进 gap_view 三分类、不动 observation_to_lead 的
+      CLASSES（失败三分类冻结）。“连续失败计数”不借 flaky 名目——单侧连击与
+      双侧不一致概念不同源，另立机制须走 ⑩ 核查＋变更清单。
+    """
+    entries = []
+    for case_id, outcome in outcomes.items():
+        if not outcome.get("flaky"):
+            continue
+        attempt_results = outcome.get("attempt_results") or {}
+        fail_ids = sorted(a for a, s in attempt_results.items() if s == "FAIL")
+        pass_ids = sorted(a for a, s in attempt_results.items() if s == "PASS")
+        entries.append({
+            "subclass": "flaky",
+            "case_id": case_id,
+            "enter": {"trigger": "同用例既有 PASS 又有 FAIL（既有判据，无阈值）",
+                      "fail_attempt_ids": fail_ids, "pass_attempt_ids": pass_ids,
+                      "first_failure_kept": bool(fail_ids)},
+            "hold": {"status": outcome.get("status"), "verdict_ceiling": "待核实",
+                     "last_pass_fail_status": outcome.get("last_pass_fail_status"),
+                     "note": "全量人工复核：隔离项不自动定性，复跑不计 PASS"},
+            "exit": {"allowed": False,
+                     "required": ["原失败可复现确认（rework_plans shrink 前提）",
+                                  "单变量缩减计划（seed_policy 固定＋input_replay_residual）",
+                                  "重放不复现记 input_replay_not_reproduced，不撤销首败",
+                                  "翻案重走裁决，复跑不计 PASS"],
+                     "reason": "隔离触发阈值／容量上限属 §9 待定值，未定值前只进不出"},
+        })
+    entries.sort(key=lambda e: e["case_id"])
+    guard_ok = all(e["enter"]["fail_attempt_ids"] and e["enter"]["pass_attempt_ids"]
+                   for e in entries)
+    return {"entries": entries, "count": len(entries),
+            "guard_second_ledger": {"ok": guard_ok,
+                                    "rule": "隔离区不得出现任何未标 flaky 的项"},
+            "note": ("进＝既有判据自动标记（无阈值）；留＝BLOCKED＋待核实＋首败保留；"
+                     "出＝既有出区验证，隔离参数 §9 未定值前只进不出；进出记录复用"
+                     "台账 BEGIN/FINISH，零新增事件字段；不进 gap_view 三分类")}
 
 
 def _load(path):

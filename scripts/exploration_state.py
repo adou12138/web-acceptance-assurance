@@ -372,7 +372,7 @@ def _must_visit_report(entries, rows):
 
 def _gate(rows, executed_views, executed_cells=None, rulings=None, view_scope=None,
           measurement_gaps=None, strict=False, target_url=None, version=None,
-          seen_fingerprints=None, must_visit=None):
+          seen_fingerprints=None, must_visit=None, feedback=None):
     """按已提供清单计算执行门禁：未消费候选、必查视角覆盖不足、缺控件遍历条目或存在 FAIL 时降低结论上限。
 
     SKIPPED / BLOCKED 属于"已留痕但未执行"，不能使必查视角计为已覆盖；
@@ -573,7 +573,8 @@ def _gate(rows, executed_views, executed_cells=None, rulings=None, view_scope=No
         "message": message,
     }
     report_gate["next_actions"] = _next_actions(
-        rows, report_gate, failed, seen_fingerprints=seen_fingerprints)
+        rows, report_gate, failed, seen_fingerprints=seen_fingerprints,
+        feedback=feedback)
     return report_gate
 
 
@@ -582,7 +583,7 @@ def _gate(rows, executed_views, executed_cells=None, rulings=None, view_scope=No
 # 下一步——收尾仍有 3 项可执行（含 1 项高风险）照样结束。这里把「还剩什么可做」变成
 # 带重排依据的确定性清单：排除前置不满足/副作用待核对/被阻塞项，按风险→复现候选→
 # 稳定 ID 排序；阻塞项单独列出复查条件，异常候选单列追踪动作。
-def _next_actions(rows, gate, failed, seen_fingerprints=None):
+def _next_actions(rows, gate, failed, seen_fingerprints=None, feedback=None):
     """按风险与异常线索排序的可执行清单；判定业务仍由专家负责。
 
     FAIL 条目本身不可执行，不进 ordered；与 FAIL 用例同 case_id 的待执行项
@@ -593,14 +594,31 @@ def _next_actions(rows, gate, failed, seen_fingerprints=None):
     指纹只是排序键——**不剔除任何行**，`gate.signal_probe.sampled` 单元与必选
     遍历单元即使指纹已见也照常保留在 ordered 里，避免给门禁复测开绕过通道。
     行上无 `fingerprint` 字段时新颖度同值，顺序与旧版完全一致。
+
+    T05-a（终裁 #2：接线替代发明）：探索反馈**只扩排序键的输入源**——
+    - `failure_case_ids`（台账失败信号，如 iteration_delta 的 fail_attempt_ids
+      对应 case）并入**异常跟进键**的 fail_cases：台账已有 FAIL 而清单行尚未
+      翻转时，同链路待执行项照样排前；
+    - `seen_fingerprints`（指纹前沿/水位线内已计数指纹）并入**新颖度键**的
+      seen：已计入水位线的状态不再按未见过排序。
+    不新增输出字段、不改判定权（ceiling/gate 不读 feedback）；feedback 缺省
+    None 时行为与旧版逐项相同（可 diff 验证）。注入反馈后 ordered 顺序变化
+    逐项可由四键（风险/异常跟进/新颖度/稳定 ID）解释。
     """
+    fb = feedback if isinstance(feedback, dict) else {}
     seen = set(seen_fingerprints or ())
+    seen |= {str(f).strip() for f in (fb.get("seen_fingerprints") or [])
+             if str(f).strip()}
 
     def _novelty(row):
         fp = str(row.get("fingerprint") or "").strip()
         return 0 if (fp and fp not in seen) else 1
     fail_cases = {row.get("case_id") for row in rows
                   if row["status"] == "FAIL" and row.get("case_id")}
+    fail_cases |= {str(c).strip() for c in (fb.get("failure_case_ids") or [])
+                   if str(c).strip()}
+    ledger_linked = fail_cases - {row.get("case_id") for row in rows
+                                  if row["status"] == "FAIL" and row.get("case_id")}
     ready_rows = [row for row in rows
                   if row["status"] == "NOT_RUN" and not row["side_effect_pending"]
                   and not row["blocked_reason"].strip() and not _acknowledged(row)]
@@ -611,7 +629,9 @@ def _next_actions(rows, gate, failed, seen_fingerprints=None):
                    "risk": row["risk"],
                    "linked_fail": row.get("case_id") in fail_cases and bool(fail_cases),
                    "case_id": row.get("case_id"),
-                   "reason": ("异常跟进（与 FAIL 用例同链路）"
+                   "reason": ("异常跟进（执行反馈：台账存在该链路 FAIL）"
+                              if row.get("case_id") in ledger_linked
+                              else "异常跟进（与 FAIL 用例同链路）"
                               if row.get("case_id") in fail_cases
                               else f"可执行（{row['risk']} 风险）")}
                   for row in ready_rows]
@@ -682,12 +702,17 @@ def history_fingerprints(reports):
     return seen
 
 
-def summarize(data, seen_fingerprints=None):
+def summarize(data, seen_fingerprints=None, feedback=None):
     """校验单份探索输入，返回当前进度、候选 ID、检查视角和带证据指纹的记录。
 
     `seen_fingerprints` 可直接传集合，也可传历史报告/指纹列表（由
     history_fingerprints 归一）；不传时不虚构历史，当前条目指纹仅进入 frontier，
     不用于把任何单元标成“已覆盖”。
+
+    `feedback`（T05-a，可选）：探索反馈只扩 next_actions 排序键的输入源——
+    `failure_case_ids`（台账失败信号 case 列表）并入异常跟进键、
+    `seen_fingerprints`（水位线内已计数指纹）并入新颖度键；
+    不新增输出字段、不改判定权；缺省 None 时行为与旧版逐项相同。
 
     schema_version=1.1 额外要求：视觉/无障碍 PASS 挂结构化测量产物、存在
     EXP-KBD- 键盘遍历条目（纯接口批次以 accessibility=not_applicable 豁免）；
@@ -704,6 +729,21 @@ def summarize(data, seen_fingerprints=None):
             _text(fingerprint, "fingerprint_history[]", False)
     seen_fingerprints = (history_fingerprints(embedded_history)
                          | history_fingerprints(seen_fingerprints))
+    if feedback is not None:
+        if not isinstance(feedback, dict):
+            raise ValueError("feedback: 必须为对象")
+        unknown = set(feedback) - {"failure_case_ids", "seen_fingerprints"}
+        if unknown:
+            raise ValueError(f"feedback: 未知键 {sorted(unknown)}（只收 "
+                             "failure_case_ids/seen_fingerprints，其余反馈走"
+                             "对应工具，不在此发明接口）")
+        for key in ("failure_case_ids", "seen_fingerprints"):
+            value = feedback.get(key)
+            if value is None:
+                continue
+            if (not isinstance(value, list)
+                    or any(not isinstance(x, str) or not x.strip() for x in value)):
+                raise ValueError(f"feedback.{key}: 必须为非空字符串数组")
     fingerprint_status = data.get("fingerprint_status", "unspecified")
     if fingerprint_status not in {"unspecified", "collected_embedded",
                                   "collected_external", "not_collected"}:
@@ -839,7 +879,8 @@ def summarize(data, seen_fingerprints=None):
                            measurement_gaps, strict_measurement,
                            context["target_url"], context["application_version"],
                            seen_fingerprints=seen_fingerprints,
-                           must_visit=_must_visit_report(must_visit_rows, rows))
+                           must_visit=_must_visit_report(must_visit_rows, rows),
+                           feedback=feedback)
     report["gate"]["fingerprint_status"] = fingerprint_status
     if fingerprint_status == "not_collected":
         report["gate"].setdefault("disclosure", []).append(
@@ -848,9 +889,9 @@ def summarize(data, seen_fingerprints=None):
     return report
 
 
-def export_csv(data, output, seen_fingerprints=None):
+def export_csv(data, output, seen_fingerprints=None, feedback=None):
     """先完整校验，再独占新建 CSV；各检查视角复用同一项，不增加整体计数。"""
-    report = summarize(data, seen_fingerprints=seen_fingerprints)
+    report = summarize(data, seen_fingerprints=seen_fingerprints, feedback=feedback)
     output = Path(output)
     if output.suffix.lower() != ".csv" or not output.parent.is_dir():
         raise ValueError("输出必须为 CSV，父目录必须已存在")
@@ -889,12 +930,19 @@ def main(argv=None):
     parser.add_argument("--output", required=True)
     parser.add_argument("--history-report", action="append", default=[],
                         help="历史探索摘要/gate JSON，可重复；只汇总指纹用于排序，不视为已覆盖")
+    parser.add_argument("--exploration-feedback",
+                        help="探索反馈 JSON（T05-a，可选）：{failure_case_ids:[…], "
+                             "seen_fingerprints:[…]}——只扩 next_actions 排序键输入源，"
+                             "不改判定权；缺省行为与旧版逐项相同")
     args = parser.parse_args(argv)
     try:
         data = json.loads(Path(args.input).read_text(encoding="utf-8-sig"), object_pairs_hook=_unique_object)
         history = [json.loads(Path(path).read_text(encoding="utf-8-sig"))
                    for path in args.history_report]
-        report = export_csv(data, args.output, seen_fingerprints=history)
+        feedback = (json.loads(Path(args.exploration_feedback).read_text(encoding="utf-8-sig"))
+                    if args.exploration_feedback else None)
+        report = export_csv(data, args.output, seen_fingerprints=history,
+                            feedback=feedback)
         print(json.dumps(report, ensure_ascii=True, allow_nan=False, indent=2))
         return 0
     except (ValueError, OSError) as exc:
