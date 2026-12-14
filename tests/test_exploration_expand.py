@@ -3,7 +3,8 @@
 守住五件事：
   1. 规则展开＝方向×L1–L4 减已登记层；格点来源只消费 state_matrix 既有产物；
   2. B6 汇流：ordered 基线全量原样保留（只排序不剔除），候选池补充在后；
-  3. 差集双比例带分母；未覆盖比例≠0 → coverage_closed=false 不得声明闭合；
+  3. 差集双比例带分母；闭合判据与候选展开同粒度（方向×层槽位＋未覆盖格点），
+     未覆盖比例≠0 → coverage_closed=false 不得声明闭合；
   4. 三重上限未设＝全量并披露（不预设数字）；历史哈希去重；
   5. 只产候选：候选零判定字段，自检机械可查；冷启动降级如实披露。
 """
@@ -102,6 +103,26 @@ class MergeAndDiffTests(unittest.TestCase):
         d2 = ee.expand(full)["diff"]
         self.assertEqual(d2["covered_ratio"], "1/1")
         self.assertTrue(d2["coverage_closed"])
+
+    def test_partial_layer_registration_is_not_closed(self):
+        """回归守卫（bench 演练实测误导形态）：所有方向只登记 L1 时，
+        方向触达比 1/1 已"覆盖"，但方向×层槽位 1/4 未覆盖——不得声明闭合。"""
+        only_l1 = {"directions": [{"id": "C01", "covered_layers": ["L1"]}]}
+        d = ee.expand(only_l1)["diff"]
+        self.assertEqual(d["covered_ratio"], "1/1")
+        self.assertEqual(d["slots_total"], 4)
+        self.assertEqual(d["slots_covered"], 1)
+        self.assertEqual(d["slots_uncovered"], 3)
+        self.assertEqual(d["uncovered_slot_ratio"], "3/4")
+        self.assertFalse(d["coverage_closed"])
+
+    def test_uncovered_lattice_cells_block_closure(self):
+        """方向×层全登记但 state_matrix 仍有未覆盖格点 → 不闭合。"""
+        full = {"directions": [{"id": "C01", "covered_layers": ["L1", "L2",
+                                                         "L3", "L4"]}]}
+        view = ee.expand(full, state_matrix=_matrix())
+        self.assertEqual(view["diff"]["lattice_uncovered"], 1)
+        self.assertFalse(view["diff"]["coverage_closed"])
 
     def test_empty_directions_diff_unknown_not_closed(self):
         view = ee.expand({"directions": []})

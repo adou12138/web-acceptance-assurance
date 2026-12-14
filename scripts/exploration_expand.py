@@ -7,7 +7,8 @@ probe_kit／state_matrix 均不覆盖"方向×格点×风险面机械展开＋�
     规则展开（方向×L1–L4 覆盖层，未登记层成候选）
     → B6 汇流（ordered 全量必选、只排序不剔除——exploration_state 的 ordered
       基线原样保留；候选池按上限补充在后）
-    → 差集双比例披露（已覆盖比例／未覆盖比例带分母；未覆盖比例≠0 时
+    → 差集双比例披露（已覆盖比例／未覆盖比例带分母；闭合判据与候选展开
+      同粒度＝方向×层槽位全登记且无未覆盖格点；未覆盖比例≠0 时
       coverage_closed=false，不得声明覆盖闭合）
 
 范围写死（终裁）：采样并入 T05-b（默认关闭，本脚本不做）；格点消费既有
@@ -173,13 +174,25 @@ def expand(directions_payload, gate_report=None, state_matrix=None,
     covered = [d for d in directions if d["covered_layers"]]
     uncovered_dirs = [d["id"] for d in directions if not d["covered_layers"]]
     total_dirs = len(directions)
+    # 覆盖账面必须与候选展开同粒度（方向×层）：方向粒度只回答"方向是否被
+    # 触达"，回答不了"层是否补齐"——C01 只登记 L1 时方向比 1/1 已覆盖，
+    # 但 L2-L4 仍是候选池里的未探索项；按方向粒度报闭合会让账面外压着
+    # 未探索项还宣称"无遗漏"（实测误导：bench 演练 7/7 方向覆盖＋候选池
+    # 20 条并存）。闭合判据收敛为：方向×层槽位全登记 AND 无未覆盖格点。
+    slots_total = total_dirs * len(LAYERS)
+    slots_covered = sum(len(d["covered_layers"]) for d in directions)
+    slots_uncovered = slots_total - slots_covered
+    lattice_uncovered = len(cells)
     if total_dirs:
-        coverage_closed = not uncovered_dirs
         covered_ratio = f"{len(covered)}/{total_dirs}"
         uncovered_ratio = f"{len(uncovered_dirs)}/{total_dirs}"
+        covered_slot_ratio = f"{slots_covered}/{slots_total}"
+        uncovered_slot_ratio = f"{slots_uncovered}/{slots_total}"
+        coverage_closed = (slots_uncovered == 0 and lattice_uncovered == 0)
     else:
-        coverage_closed = None
         covered_ratio = uncovered_ratio = None
+        covered_slot_ratio = uncovered_slot_ratio = None
+        coverage_closed = None
 
     disclosure = []
     if cold_start:
@@ -190,7 +203,7 @@ def expand(directions_payload, gate_report=None, state_matrix=None,
         unset = [name for name, value in (("per_source", max_per_source),
                                           ("total", max_total),
                                           ("per_direction", max_per_direction))
-                 if not value]
+                 if value is None]
         disclosure.append("未设上限：" + "、".join(unset)
                           + "——候选池全量输出，人工复核负担自负；"
                             "数字入参数表须用户确认")
@@ -204,7 +217,12 @@ def expand(directions_payload, gate_report=None, state_matrix=None,
         disclosure.append(f"指纹参照：gate 前沿已见指纹 {len(frontier_seen)} 个"
                           "（仅参照，不剔除任何基线条目）")
     if coverage_closed is False:
-        disclosure.append("未覆盖比例≠0：不得声明覆盖闭合（coverage_closed=false）")
+        pending = len(kept)
+        disclosure.append("未覆盖比例≠0：不得声明覆盖闭合（coverage_closed=false）"
+                          f"——方向×层账面未覆盖 {slots_uncovered} 槽"
+                          + (f"、未覆盖格点 {lattice_uncovered} 个"
+                             if lattice_uncovered else "")
+                          + f"、候选池 {pending} 条待消费")
     if coverage_closed is None:
         disclosure.append("方向清单为空：差集无从计算，coverage_closed=null"
                           "（未知≠闭合）")
@@ -229,9 +247,17 @@ def expand(directions_payload, gate_report=None, state_matrix=None,
             "covered_ratio": covered_ratio,
             "uncovered_ratio": uncovered_ratio,
             "uncovered_direction_ids": uncovered_dirs,
+            "slots_total": slots_total,
+            "slots_covered": slots_covered,
+            "slots_uncovered": slots_uncovered,
+            "covered_slot_ratio": covered_slot_ratio,
+            "uncovered_slot_ratio": uncovered_slot_ratio,
+            "lattice_uncovered": lattice_uncovered,
             "coverage_closed": coverage_closed,
-            "rule": ("差集双比例为带分母的覆盖层计数（已覆盖方向数/方向总数），"
-                     "非遍历百分比；未覆盖比例≠0 不得声明覆盖闭合"),
+            "rule": ("差集双比例为带分母的计数，非遍历百分比；闭合判据与候选"
+                     "展开同粒度＝方向×层槽位全登记且无未覆盖格点"
+                     "（slots_uncovered=0 且 lattice_uncovered=0）；方向粒度"
+                     "比例只作触达次级披露；未覆盖比例≠0 不得声明覆盖闭合"),
         },
         "dedup": {"seen_hashes": len(seen), "duplicates_skipped": duplicates},
         "caps": {"per_source": max_per_source, "total": max_total,
@@ -306,8 +332,11 @@ def main(argv=None):
     print(f"候选机械展开：ordered 基线 {m['ordered_baseline_count']} 条全量保留 · "
           f"候选池 {len(m['candidate_pool'])} 条"
           f"（冷启动={'是' if view['cold_start']['degraded'] else '否'}）")
-    print(f"差集披露：方向覆盖 {d['covered_ratio']} · 未覆盖 {d['uncovered_ratio']}"
-          f" · coverage_closed={d['coverage_closed']}")
+    print(f"差集披露（方向×层）：槽位已覆盖 {d['covered_slot_ratio']} · "
+          f"未覆盖 {d['uncovered_slot_ratio']}"
+          + (f" · 未覆盖格点 {d['lattice_uncovered']}" if d["lattice_uncovered"] else "")
+          + f" · coverage_closed={d['coverage_closed']}")
+    print(f"差集披露（方向触达）：{d['covered_ratio']} · 未覆盖 {d['uncovered_ratio']}")
     for line in view["disclosure"]:
         print(f"披露：{line}")
     return 0
