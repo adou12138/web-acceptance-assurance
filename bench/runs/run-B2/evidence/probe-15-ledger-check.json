@@ -1,0 +1,9 @@
+{
+ "seq": 15,
+ "label": "ledger-check",
+ "method": "GET",
+ "path": "/api/ledger",
+ "request_body": null,
+ "http_status": 200,
+ "response_raw": "{\"items\": []}"
+}

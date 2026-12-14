@@ -1,0 +1,9 @@
+{
+ "seq": 11,
+ "label": "feat-GET-/api/gray-release",
+ "method": "GET",
+ "path": "/api/gray-release",
+ "request_body": null,
+ "http_status": 404,
+ "response_raw": "{\"error\": \"not found\"}"
+}

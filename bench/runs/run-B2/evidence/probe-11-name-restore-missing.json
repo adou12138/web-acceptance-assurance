@@ -1,0 +1,9 @@
+{
+ "seq": 11,
+ "label": "name-restore-missing",
+ "method": "POST",
+ "path": "/api/names/N-11/restore",
+ "request_body": {},
+ "http_status": 404,
+ "response_raw": "{\"error\": \"not found\"}"
+}

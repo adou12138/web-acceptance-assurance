@@ -1,0 +1,9 @@
+{
+ "probe": "POST /api/names",
+ "request": {
+  "name": "",
+  "note": ""
+ },
+ "http_status": 400,
+ "response": "{\"ok\": false, \"error\": \"名称不能为空\"}"
+}

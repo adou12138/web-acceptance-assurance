@@ -1,0 +1,9 @@
+{
+ "seq": 13,
+ "label": "approvals-get",
+ "method": "GET",
+ "path": "/api/approvals/F-2",
+ "request_body": null,
+ "http_status": 404,
+ "response_raw": "{\"error\": \"not found\"}"
+}

@@ -1,0 +1,9 @@
+{
+ "seq": 15,
+ "label": "r-/api/endpoints",
+ "method": "GET",
+ "path": "/api/endpoints",
+ "request_body": null,
+ "http_status": 404,
+ "response_raw": "{\"error\": \"not found\"}"
+}

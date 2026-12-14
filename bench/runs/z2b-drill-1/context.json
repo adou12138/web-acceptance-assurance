@@ -1,0 +1,8 @@
+{
+  "target_url": "http://127.0.0.1:8765",
+  "environment": "bench-drill",
+  "application_version": "bench-local-20261214",
+  "feature_flags": {},
+  "role_scope": ["drill-executor"],
+  "dependency_mode": "sandbox"
+}

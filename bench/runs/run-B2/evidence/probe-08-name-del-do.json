@@ -1,0 +1,9 @@
+{
+ "seq": 8,
+ "label": "name-del-do",
+ "method": "DELETE",
+ "path": "/api/names/N-11",
+ "request_body": null,
+ "http_status": 404,
+ "response_raw": "{\"ok\": false}"
+}

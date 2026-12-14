@@ -1,0 +1,9 @@
+{
+ "seq": 2,
+ "label": "quota-initial",
+ "method": "GET",
+ "path": "/api/quota",
+ "request_body": null,
+ "http_status": 200,
+ "response_raw": "{\"limit_cents\": 100000, \"used_cents\": 90000}"
+}

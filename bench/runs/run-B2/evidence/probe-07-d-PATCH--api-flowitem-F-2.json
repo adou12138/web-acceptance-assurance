@@ -1,0 +1,11 @@
+{
+ "seq": 7,
+ "label": "d-PATCH-/api/flowitem/F-2",
+ "method": "PATCH",
+ "path": "/api/flowitem/F-2",
+ "request_body": {
+  "status": "approved"
+ },
+ "http_status": 404,
+ "response_raw": "{\"error\": \"not found\"}"
+}

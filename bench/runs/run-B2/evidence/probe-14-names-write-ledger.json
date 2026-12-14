@@ -1,0 +1,12 @@
+{
+ "seq": 14,
+ "label": "names-write-ledger",
+ "method": "POST",
+ "path": "/api/names",
+ "request_body": {
+  "name": "流水探针",
+  "note": ""
+ },
+ "http_status": 200,
+ "response_raw": "{\"ok\": true, \"id\": \"N-3\"}"
+}

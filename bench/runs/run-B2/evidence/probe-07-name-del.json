@@ -1,0 +1,12 @@
+{
+ "seq": 7,
+ "label": "name-del",
+ "method": "POST",
+ "path": "/api/names",
+ "request_body": {
+  "name": "删除探针",
+  "note": ""
+ },
+ "http_status": 200,
+ "response_raw": "{\"ok\": true, \"id\": \"N-4\"}"
+}

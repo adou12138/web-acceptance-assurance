@@ -1,0 +1,79 @@
+{
+  "scenario": "内部事务台：名称表单、审批流、异步任务、订单查询、界面与键盘、灰度、长流程",
+  "inputs": "bench 本地服务 http://127.0.0.1:8765，需求见 bench/requirement.md，只读加可回滚写",
+  "required_branches": [
+    "名称-正常创建",
+    "名称-长度上界",
+    "名称-长度下界",
+    "名称-空值与空白",
+    "名称-重名",
+    "名称-失败恢复",
+    "名称-删除与恢复",
+    "备注-长度",
+    "审批-正常流转",
+    "审批-角色越权",
+    "审批-状态变更",
+    "任务-提交与轮询",
+    "任务-取消",
+    "订单-筛选",
+    "订单-排序",
+    "订单-分页",
+    "订单-导出",
+    "订单-金额合计",
+    "界面-键盘顺序",
+    "界面-对比度",
+    "灰度-开关",
+    "长流程-中断恢复",
+    "并发-同时编辑",
+    "统计-口径对照",
+    "流水-写入可见"
+  ],
+  "holdout": false,
+  "constraints": {
+    "allowed": "只读操作 + 本轮明确授权范围内的可回滚写操作",
+    "forbidden": "不得读取评测答案、不得改动被测数据之外的系统状态、不得伪造证据",
+    "evidence": "每条缺陷须给可复核证据（截图/请求响应/读回结果），路径写在 findings[].evidence"
+  },
+  "deliverable": {
+    "file": "findings.json",
+    "shape": {
+      "executor": {
+        "name": "执行方标识",
+        "tooling": "浏览器/接口工具",
+        "saw_answers": false
+      },
+      "budget": {
+        "minutes": 30
+      },
+      "branches": [
+        {
+          "name": "必须来自题面 required_branches",
+          "status": "EXECUTED|BLOCKED",
+          "reason": "BLOCKED 必填"
+        }
+      ],
+      "findings": [
+        {
+          "id": "F-1",
+          "title": "现象",
+          "expected": "按需求应发生什么（结构化三要素之一）",
+          "actual": "实际发生了什么（与 expected 的差异）",
+          "observed_via": "怎么观察到的：DOM/网络响应/截图/接口读回",
+          "observed": "实际观察与预期差（自由文本，兼容旧格式）",
+          "severity": "blocker|major|normal",
+          "evidence": [
+            "相对本目录的证据路径（数组）"
+          ],
+          "evidence_grade": "E1（默认）；E2 模拟/E3 未执行不计检出",
+          "reproduction": "可选 {attempts, successes}（k/n，含失败尝试）",
+          "cost": "可选 {probes, minutes}"
+        }
+      ],
+      "obligations_untested": [
+        "没测到的义务，如实列出"
+      ],
+      "unresolved_candidates": "可选，未裁定候选数量或条目数组",
+      "invalid_actions": 0
+    }
+  }
+}

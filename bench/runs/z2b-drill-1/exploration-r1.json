@@ -1,0 +1,76 @@
+{
+  "schema_version": "1.0",
+  "context": {
+    "target_url": "http://127.0.0.1:8765",
+    "application_version": "bench-local-20261214",
+    "environment": "bench-drill"
+  },
+  "items": [
+    {
+      "id": "EX-DRILL-001",
+      "requirement_ids": ["REQ-BENCH-2"],
+      "page_url": "http://127.0.0.1:8765/form",
+      "role": "name-input",
+      "viewport": "1440x900",
+      "state": "新建表单默认态",
+      "action": "提交 2-20 字符边界与重名场景（HTTP 通道，机制演练）",
+      "risk": "high",
+      "status": "NOT_RUN",
+      "observation": "",
+      "evidence_paths": [],
+      "blocked_reason": "",
+      "side_effect_pending": false,
+      "attributes": ["functional"],
+      "case_id": "TC-NAME-001"
+    },
+    {
+      "id": "EX-DRILL-002",
+      "requirement_ids": ["REQ-BENCH-2"],
+      "page_url": "http://127.0.0.1:8765/form",
+      "role": "name-input",
+      "viewport": "1440x900",
+      "state": "新建表单默认态",
+      "action": "提交空名称验证拒绝路径（HTTP 通道，机制演练）",
+      "risk": "high",
+      "status": "NOT_RUN",
+      "observation": "",
+      "evidence_paths": [],
+      "blocked_reason": "",
+      "side_effect_pending": false,
+      "attributes": ["functional"],
+      "case_id": "TC-NAME-002"
+    },
+    {
+      "id": "EX-DRILL-003",
+      "requirement_ids": ["REQ-BENCH-4"],
+      "page_url": "http://127.0.0.1:8765/orders",
+      "role": "orders-table",
+      "viewport": "1440x900",
+      "state": "订单列表默认态",
+      "action": "筛选/排序/分页组合查询（机制演练登记，本轮不执行）",
+      "risk": "medium",
+      "status": "NOT_RUN",
+      "observation": "",
+      "evidence_paths": [],
+      "blocked_reason": "",
+      "side_effect_pending": false,
+      "attributes": ["functional"]
+    },
+    {
+      "id": "EX-DRILL-004",
+      "requirement_ids": ["REQ-BENCH-3"],
+      "page_url": "http://127.0.0.1:8765/flow",
+      "role": "flow-board",
+      "viewport": "1440x900",
+      "state": "审批流默认态",
+      "action": "状态机迁移合法性（机制演练登记，本轮不执行）",
+      "risk": "medium",
+      "status": "NOT_RUN",
+      "observation": "",
+      "evidence_paths": [],
+      "blocked_reason": "",
+      "side_effect_pending": false,
+      "attributes": ["functional"]
+    }
+  ]
+}

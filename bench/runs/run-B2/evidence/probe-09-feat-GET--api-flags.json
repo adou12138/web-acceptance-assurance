@@ -1,0 +1,9 @@
+{
+ "seq": 9,
+ "label": "feat-GET-/api/flags",
+ "method": "GET",
+ "path": "/api/flags",
+ "request_body": null,
+ "http_status": 404,
+ "response_raw": "{\"error\": \"not found\"}"
+}

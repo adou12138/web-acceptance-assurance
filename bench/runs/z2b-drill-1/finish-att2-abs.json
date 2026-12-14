@@ -1,0 +1,25 @@
+{
+  "attempt_id": "ATT-2",
+  "status": "PASS",
+  "actual": "POST /api/names 空名称返回 HTTP 400，响应体 {\"ok\": false, \"error\": \"名称不能为空\"}",
+  "evidence_paths": [
+    "C:\\Users\\wjx-234\\.workbuddy\\plugins\\marketplaces\\my-experts\\plugins\\web-acceptance-assurance\\bench\\runs\\z2b-drill-1\\observations\\att2-response.json"
+  ],
+  "assertions": [
+    {
+      "check": "空名称提交被拒绝",
+      "actual": "HTTP 400 拒绝",
+      "matched": true
+    }
+  ],
+  "cause": "none",
+  "bug_ids": [],
+  "cleanup": "机制演练：POST /__reset 复位靶场内存态，不产生真实数据",
+  "attack": {
+    "path_type": "boundary",
+    "surf_id": "SURF-FORM",
+    "method": "boundary",
+    "oracle_source": "self_attested",
+    "discovery_mode": "designed_probe"
+  }
+}

@@ -1,0 +1,276 @@
+{
+  "schema_version": "1.0",
+  "input_schema_version": "1.0",
+  "context": {
+    "target_url": "http://127.0.0.1:8765",
+    "application_version": "bench-local-20261214",
+    "environment": "bench-drill"
+  },
+  "planned": 4,
+  "counts": {
+    "BLOCKED": 0,
+    "FAIL": 0,
+    "NOT_RUN": 4,
+    "PASS": 0,
+    "SKIPPED": 0
+  },
+  "ready": [
+    "EX-DRILL-001",
+    "EX-DRILL-002",
+    "EX-DRILL-003",
+    "EX-DRILL-004"
+  ],
+  "reproduction_candidates": [],
+  "needs_reconcile": [],
+  "views": {
+    "\u754c\u9762\u6837\u5f0f": [],
+    "\u4ea4\u4e92\u6613\u7528\u6027": [],
+    "\u57fa\u7840\u65e0\u969c\u788d": [],
+    "\u529f\u80fd": [
+      "EX-DRILL-001",
+      "EX-DRILL-002",
+      "EX-DRILL-003",
+      "EX-DRILL-004"
+    ],
+    "\u6027\u80fd": []
+  },
+  "executed_views": {
+    "\u754c\u9762\u6837\u5f0f": [],
+    "\u4ea4\u4e92\u6613\u7528\u6027": [],
+    "\u57fa\u7840\u65e0\u969c\u788d": [],
+    "\u529f\u80fd": [],
+    "\u6027\u80fd": []
+  },
+  "executed_cells": {
+    "\u754c\u9762\u6837\u5f0f": [],
+    "\u4ea4\u4e92\u6613\u7528\u6027": [],
+    "\u57fa\u7840\u65e0\u969c\u788d": [],
+    "\u529f\u80fd": [],
+    "\u6027\u80fd": []
+  },
+  "items": [
+    {
+      "id": "EX-DRILL-001",
+      "requirement_ids": [
+        "REQ-BENCH-2"
+      ],
+      "page_url": "http://127.0.0.1:8765/form",
+      "role": "name-input",
+      "viewport": "1440x900",
+      "state": "\u65b0\u5efa\u8868\u5355\u9ed8\u8ba4\u6001",
+      "action": "\u63d0\u4ea4 2-20 \u5b57\u7b26\u8fb9\u754c\u4e0e\u91cd\u540d\u573a\u666f\uff08HTTP \u901a\u9053\uff0c\u673a\u5236\u6f14\u7ec3\uff09",
+      "risk": "high",
+      "status": "NOT_RUN",
+      "observation": "",
+      "evidence_paths": [],
+      "blocked_reason": "",
+      "side_effect_pending": false,
+      "attributes": [
+        "functional"
+      ],
+      "case_id": "TC-NAME-001",
+      "evidence": []
+    },
+    {
+      "id": "EX-DRILL-002",
+      "requirement_ids": [
+        "REQ-BENCH-2"
+      ],
+      "page_url": "http://127.0.0.1:8765/form",
+      "role": "name-input",
+      "viewport": "1440x900",
+      "state": "\u65b0\u5efa\u8868\u5355\u9ed8\u8ba4\u6001",
+      "action": "\u63d0\u4ea4\u7a7a\u540d\u79f0\u9a8c\u8bc1\u62d2\u7edd\u8def\u5f84\uff08HTTP \u901a\u9053\uff0c\u673a\u5236\u6f14\u7ec3\uff09",
+      "risk": "high",
+      "status": "NOT_RUN",
+      "observation": "",
+      "evidence_paths": [],
+      "blocked_reason": "",
+      "side_effect_pending": false,
+      "attributes": [
+        "functional"
+      ],
+      "case_id": "TC-NAME-002",
+      "evidence": []
+    },
+    {
+      "id": "EX-DRILL-003",
+      "requirement_ids": [
+        "REQ-BENCH-4"
+      ],
+      "page_url": "http://127.0.0.1:8765/orders",
+      "role": "orders-table",
+      "viewport": "1440x900",
+      "state": "\u8ba2\u5355\u5217\u8868\u9ed8\u8ba4\u6001",
+      "action": "\u7b5b\u9009/\u6392\u5e8f/\u5206\u9875\u7ec4\u5408\u67e5\u8be2\uff08\u673a\u5236\u6f14\u7ec3\u767b\u8bb0\uff0c\u672c\u8f6e\u4e0d\u6267\u884c\uff09",
+      "risk": "medium",
+      "status": "NOT_RUN",
+      "observation": "",
+      "evidence_paths": [],
+      "blocked_reason": "",
+      "side_effect_pending": false,
+      "attributes": [
+        "functional"
+      ],
+      "evidence": []
+    },
+    {
+      "id": "EX-DRILL-004",
+      "requirement_ids": [
+        "REQ-BENCH-3"
+      ],
+      "page_url": "http://127.0.0.1:8765/flow",
+      "role": "flow-board",
+      "viewport": "1440x900",
+      "state": "\u5ba1\u6279\u6d41\u9ed8\u8ba4\u6001",
+      "action": "\u72b6\u6001\u673a\u8fc1\u79fb\u5408\u6cd5\u6027\uff08\u673a\u5236\u6f14\u7ec3\u767b\u8bb0\uff0c\u672c\u8f6e\u4e0d\u6267\u884c\uff09",
+      "risk": "medium",
+      "status": "NOT_RUN",
+      "observation": "",
+      "evidence_paths": [],
+      "blocked_reason": "",
+      "side_effect_pending": false,
+      "attributes": [
+        "functional"
+      ],
+      "evidence": []
+    }
+  ],
+  "fingerprint_status": "unspecified",
+  "scope": "\u4ec5\u6e05\u5355\u8fdb\u5ea6\u4e0e\u4eba\u5de5\u4e0b\u4e00\u6b65\u5019\u9009\uff1b\u4e0d\u5224\u5b9a\u4e1a\u52a1\u6216\u603b\u4f53\u95e8\u7981\uff1b\u8bc1\u636e\u5185\u5bb9\u548c\u5916\u90e8\u5f15\u7528\u9700\u590d\u6838\uff1b\u4e0d\u81ea\u52a8\u6267\u884c\u6216\u91cd\u653e",
+  "gate": {
+    "input_schema_version": "1.0",
+    "ready_pending": 4,
+    "ready_pending_ids": [
+      "EX-DRILL-001",
+      "EX-DRILL-002",
+      "EX-DRILL-003",
+      "EX-DRILL-004"
+    ],
+    "ready_high_risk": 2,
+    "missing_views": [
+      "\u754c\u9762\u6837\u5f0f",
+      "\u4ea4\u4e92\u6613\u7528\u6027",
+      "\u57fa\u7840\u65e0\u969c\u788d",
+      "\u529f\u80fd",
+      "\u6027\u80fd"
+    ],
+    "thin_views": [],
+    "view_actions": {
+      "\u754c\u9762\u6837\u5f0f": [],
+      "\u4ea4\u4e92\u6613\u7528\u6027": [],
+      "\u57fa\u7840\u65e0\u969c\u788d": [],
+      "\u529f\u80fd": [],
+      "\u6027\u80fd": []
+    },
+    "acknowledged_unexplored": [],
+    "acknowledged_incomplete": [],
+    "acknowledged_self_approved": [],
+    "view_cells": {
+      "\u754c\u9762\u6837\u5f0f": [],
+      "\u4ea4\u4e92\u6613\u7528\u6027": [],
+      "\u57fa\u7840\u65e0\u969c\u788d": [],
+      "\u529f\u80fd": [],
+      "\u6027\u80fd": []
+    },
+    "view_scope": {},
+    "executed_views": {
+      "\u754c\u9762\u6837\u5f0f": [],
+      "\u4ea4\u4e92\u6613\u7528\u6027": [],
+      "\u57fa\u7840\u65e0\u969c\u788d": [],
+      "\u529f\u80fd": [],
+      "\u6027\u80fd": []
+    },
+    "failed_items": [],
+    "unreconciled_pending": [],
+    "blocked_mandatory": [],
+    "skipped_views": {
+      "\u754c\u9762\u6837\u5f0f": [],
+      "\u4ea4\u4e92\u6613\u7528\u6027": [],
+      "\u57fa\u7840\u65e0\u969c\u788d": [],
+      "\u529f\u80fd": [],
+      "\u6027\u80fd": []
+    },
+    "traversal_pending": 0,
+    "traversal_recorded": false,
+    "keyboard_recorded": false,
+    "keyboard_pending": 0,
+    "measurement_gaps": [],
+    "signal_probe": {
+      "enforced": false,
+      "page_units": 0,
+      "sampled": [],
+      "covered": [],
+      "missing": [],
+      "deep_ids": [],
+      "required": false,
+      "reason": "no_page_units",
+      "orphan_probed": [],
+      "detail": "\u6e05\u5355\u65e0\u754c\u9762/\u6613\u7528/\u65e0\u969c\u788d\u6761\u76ee\uff0c\u6309\u7eaf\u63a5\u53e3\u6279\u6b21\u5904\u7406\uff0c\u4e0d\u8981\u6c42\u4fe1\u53f7\u590d\u6d4b"
+    },
+    "must_visit": {
+      "total": 0,
+      "met": [],
+      "unmet": []
+    },
+    "mandatory_attributes": {
+      "security": "undeclared",
+      "compatibility": "undeclared",
+      "content": "undeclared",
+      "visual": "undeclared",
+      "usability": "undeclared",
+      "accessibility": "undeclared"
+    },
+    "verdict_ceiling": "\u5f85\u6838\u5b9e",
+    "message": "\u4ecd\u67094\u9879\u53ef\u6267\u884c\u672a\u6267\u884c\uff0c\u6280\u672f\u7ed3\u8bba\u4e0a\u9650\u4e3a\u5f85\u6838\u5b9e\uff1b\u9700\u6267\u884c\u6216\u9010\u9879\u5199\u660e\u672a\u6267\u884c\u7406\u7531\u4e0e\u5f71\u54cd",
+    "next_actions": {
+      "ordered": [
+        {
+          "id": "EX-DRILL-001",
+          "risk": "high",
+          "linked_fail": false,
+          "case_id": "TC-NAME-001",
+          "reason": "\u53ef\u6267\u884c\uff08high \u98ce\u9669\uff09"
+        },
+        {
+          "id": "EX-DRILL-002",
+          "risk": "high",
+          "linked_fail": false,
+          "case_id": "TC-NAME-002",
+          "reason": "\u53ef\u6267\u884c\uff08high \u98ce\u9669\uff09"
+        },
+        {
+          "id": "EX-DRILL-003",
+          "risk": "medium",
+          "linked_fail": false,
+          "case_id": null,
+          "reason": "\u53ef\u6267\u884c\uff08medium \u98ce\u9669\uff09"
+        },
+        {
+          "id": "EX-DRILL-004",
+          "risk": "medium",
+          "linked_fail": false,
+          "case_id": null,
+          "reason": "\u53ef\u6267\u884c\uff08medium \u98ce\u9669\uff09"
+        }
+      ],
+      "recheck": [],
+      "next_focus": {
+        "id": "EX-DRILL-001",
+        "risk": "high",
+        "linked_fail": false,
+        "case_id": "TC-NAME-001",
+        "reason": "\u53ef\u6267\u884c\uff08high \u98ce\u9669\uff09"
+      },
+      "frontier": {
+        "seen_fingerprints": [],
+        "novel_fingerprints": [],
+        "units_by_fingerprint": {},
+        "note": "\u6307\u7eb9\u53ea\u7528\u4e8e\u65b0\u9896\u5ea6\u6392\u5e8f\u4e0e\u524d\u6cbf\u5448\u73b0\uff0c\u4e0d\u8fdb\u589e\u91cf\u952e\u3001\u4e0d\u65b0\u589e\u505c\u673a\u6761\u4ef6\uff1bsampled \u4e0e\u5fc5\u9009\u904d\u5386\u5355\u5143\u4e0d\u4f5c\u4e3a\u53bb\u91cd\u5bf9\u8c61"
+      },
+      "fail_candidates": [],
+      "note": "\u53d1\u73b0\u5f02\u5e38\u65f6\u4f18\u5148\u5b89\u6392\u80fd\u533a\u5206\u89e3\u91ca\u7684\u9a8c\u8bc1\uff1b\u963b\u585e\u9879\u7b49\u590d\u67e5\u6761\u4ef6\u51fa\u73b0\u540e\u91cd\u8bd5"
+    },
+    "fingerprint_status": "unspecified"
+  }
+}

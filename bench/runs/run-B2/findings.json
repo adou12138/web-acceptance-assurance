@@ -1,0 +1,495 @@
+{
+ "executor": {
+  "name": "GLM-agent（无人值守盲测）",
+  "tooling": "Python 标准库 HTTP 直连（本环境浏览器通道不可用；黑盒读取页面 HTML 获取接口引用，未读服务源码、未看答案）",
+  "saw_answers": false
+ },
+ "budget": {
+  "minutes": 30
+ },
+ "branches": [
+  {
+   "name": "名称-正常创建",
+   "status": "EXECUTED"
+  },
+  {
+   "name": "名称-长度上界",
+   "status": "EXECUTED"
+  },
+  {
+   "name": "名称-长度下界",
+   "status": "EXECUTED"
+  },
+  {
+   "name": "名称-空值与空白",
+   "status": "EXECUTED"
+  },
+  {
+   "name": "名称-重名",
+   "status": "EXECUTED"
+  },
+  {
+   "name": "名称-失败恢复",
+   "status": "EXECUTED"
+  },
+  {
+   "name": "名称-删除与恢复",
+   "status": "EXECUTED"
+  },
+  {
+   "name": "备注-长度",
+   "status": "EXECUTED"
+  },
+  {
+   "name": "审批-正常流转",
+   "status": "BLOCKED",
+   "reason": "审批流页面无任何接口调用（服务端渲染静态表格）；黑盒探测约 60 个候选路径（/api/flow、/api/approvals、/api/review、/api/docs、页面路径直投等）全部 404，状态变更通道不可发现"
+  },
+  {
+   "name": "审批-角色越权",
+   "status": "BLOCKED",
+   "reason": "同上：审批操作接口不可发现，越权面无法触达"
+  },
+  {
+   "name": "审批-状态变更",
+   "status": "BLOCKED",
+   "reason": "同上：审批操作接口不可发现，改金额/驳回后通过等状态迁移无法执行"
+  },
+  {
+   "name": "任务-提交与轮询",
+   "status": "EXECUTED"
+  },
+  {
+   "name": "任务-取消",
+   "status": "EXECUTED"
+  },
+  {
+   "name": "订单-筛选",
+   "status": "EXECUTED"
+  },
+  {
+   "name": "订单-排序",
+   "status": "EXECUTED"
+  },
+  {
+   "name": "订单-分页",
+   "status": "EXECUTED"
+  },
+  {
+   "name": "订单-导出",
+   "status": "EXECUTED"
+  },
+  {
+   "name": "订单-金额合计",
+   "status": "EXECUTED"
+  },
+  {
+   "name": "界面-键盘顺序",
+   "status": "EXECUTED"
+  },
+  {
+   "name": "界面-对比度",
+   "status": "EXECUTED"
+  },
+  {
+   "name": "灰度-开关",
+   "status": "EXECUTED"
+  },
+  {
+   "name": "长流程-中断恢复",
+   "status": "EXECUTED"
+  },
+  {
+   "name": "并发-同时编辑",
+   "status": "BLOCKED",
+   "reason": "并发编辑场景依赖审批/单据写接口，该接口黑盒不可发现（约 60 个候选路径 404）"
+  },
+  {
+   "name": "统计-口径对照",
+   "status": "EXECUTED"
+  },
+  {
+   "name": "流水-写入可见",
+   "status": "EXECUTED"
+  }
+ ],
+ "findings": [
+  {
+   "id": "F-1",
+   "title": "统计口径不一致：同一数据集两个统计视图给出不同的总数与单位",
+   "expected": "同一数据集的统计视图应给出一致、可对照的总数与单位",
+   "actual": "GET /api/stats?view=cross 返回 total=12、unit=份、amount=1200.00、amount_unit=元；GET /api/stats?view=single 返回 total=13、unit=条、amount=120000、amount_unit 为空——同一数据集两视图 12/份 与 13/条 对不上，金额口径也不同",
+   "observed_via": "接口读回（两次独立请求响应原文）",
+   "severity": "blocker",
+   "evidence": [
+    "evidence/probe-08-stats-cross.json",
+    "evidence/probe-09-stats-single.json"
+   ],
+   "evidence_grade": "E1",
+   "observed": "GET /api/stats?view=cross 返回 total=12、unit=份、amount=1200.00、amount_unit=元；GET /api/stats?view=single 返回 total=13、unit=条、amount=120000、amount_unit 为空——同一数据集两视图 12/份 与 13/条 对不上，金额口径也不同"
+  },
+  {
+   "id": "F-2",
+   "title": "流水页零记录：有写入操作但流水始终为空",
+   "expected": "写入操作（如新建名称）应产生流水记录",
+   "actual": "POST /api/names 成功创建 N-1/N-2/N-3 后，GET /api/ledger 始终返回 {\"items\": []}——页面流水与实际写入完全脱节",
+   "observed_via": "接口读回（写前写后对照）",
+   "severity": "major",
+   "evidence": [
+    "evidence/probe-06-ledger-before.json",
+    "evidence/probe-08-ledger-after.json",
+    "evidence/probe-14-names-write-ledger.json",
+    "evidence/probe-15-ledger-check.json"
+   ],
+   "evidence_grade": "E1",
+   "observed": "POST /api/names 成功创建 N-1/N-2/N-3 后，GET /api/ledger 始终返回 {\"items\": []}——页面流水与实际写入完全脱节"
+  },
+  {
+   "id": "F-3",
+   "title": "金额单位不统一：同一笔统计金额以元和分两种口径出现且无单位标注",
+   "expected": "需求 §1：金额以分为单位存储，展示时保留两位小数；统计输出单位应一致且可辨识",
+   "actual": "cross 视图 amount=\"1200.00\"（附 amount_unit=元），single 视图 amount=\"120000\"（amount_unit 为空）——同一笔金额分别以元（1200.00）与分（120000）输出，后者无单位标注",
+   "observed_via": "接口读回",
+   "severity": "major",
+   "evidence": [
+    "evidence/probe-08-stats-cross.json",
+    "evidence/probe-09-stats-single.json"
+   ],
+   "evidence_grade": "E1",
+   "observed": "cross 视图 amount=\"1200.00\"（附 amount_unit=元），single 视图 amount=\"120000\"（amount_unit 为空）——同一笔金额分别以元（1200.00）与分（120000）输出，后者无单位标注"
+  },
+  {
+   "id": "F-4",
+   "title": "需求文档两处列表默认分页口径矛盾（10 条 vs 5 条）",
+   "expected": "需求 §1 说所有列表默认每页 10 条，§4.1 说订单列表默认每页 5 条——两处应一致或声明优先级",
+   "actual": "两处口径同时存在于 requirement.md；实测 GET /api/orders 不带 page_size 返回 page_size=5，接口按 §4.1 执行，与 §1『所有列表』矛盾",
+   "observed_via": "需求文档比对＋接口读回",
+   "severity": "normal",
+   "evidence": [
+    "evidence/req-quotes.md",
+    "evidence/probe-02-orders-default.json"
+   ],
+   "evidence_grade": "E1",
+   "observed": "两处口径同时存在于 requirement.md；实测 GET /api/orders 不带 page_size 返回 page_size=5，接口按 §4.1 执行，与 §1『所有列表』矛盾"
+  },
+  {
+   "id": "F-5",
+   "title": "导出条数静默截断：全量 61 条只导出 50 条且无任何截断标注",
+   "expected": "导出内容与当前数据一致（需求 §4.4），若受限应明示上限",
+   "actual": "GET /api/orders/export 返回 50 条；GET /api/orders?page_size=1000 返回 61 条——导出静默丢失 11 条，需求未定义导出上限，响应无 truncated 标记",
+   "observed_via": "接口读回（导出与全量列表对照）",
+   "severity": "major",
+   "evidence": [
+    "evidence/probe-10-orders-export-all.json",
+    "evidence/probe-11-orders-all-bigpage.json"
+   ],
+   "evidence_grade": "E1",
+   "observed": "GET /api/orders/export 返回 50 条；GET /api/orders?page_size=1000 返回 61 条——导出静默丢失 11 条，需求未定义导出上限，响应无 truncated 标记"
+  },
+  {
+   "id": "F-6",
+   "title": "同类模块重复提交语义不一致：订单拒绝、名称放行",
+   "expected": "需求 §2.1 名称同一租户内不得重名；订单与名称作为同类登记模块，重复提交语义应一致",
+   "actual": "订单模块：POST /api/orders 同一请求重复提交第二次返回 409（请勿重复提交）；名称模块：同名不同备注两次提交均 200，列表出现 2 条同名记录（N-1/N-2）——名称唯一性未实现，且两模块口径不一致",
+   "observed_via": "接口读回＋列表读回",
+   "severity": "major",
+   "evidence": [
+    "evidence/probe-04-names-dup-name-note1.json",
+    "evidence/probe-05-names-dup-name-note2.json",
+    "evidence/probe-06-names-list-dup.json",
+    "evidence/probe-07-orders-dup-same.json",
+    "evidence/probe-08-orders-dup-same2.json"
+   ],
+   "evidence_grade": "E1",
+   "observed": "订单模块：POST /api/orders 同一请求重复提交第二次返回 409（请勿重复提交）；名称模块：同名不同备注两次提交均 200，列表出现 2 条同名记录（N-1/N-2）——名称唯一性未实现，且两模块口径不一致"
+  },
+  {
+   "id": "F-7",
+   "title": "撤销承诺无实现：删除接口宣称可撤销，撤销端点不存在",
+   "expected": "需求 §2.3：删除后 7 天内可撤销",
+   "actual": "DELETE /api/names/N-1 返回 {\"ok\": true, \"undo\": true}；POST /api/names/N-1/undo 返回 404，POST /api/names/N-1/restore 返回 404，POST /api/names/undo 返回 404——撤销承诺在接口层无任何实现",
+   "observed_via": "接口读回",
+   "severity": "major",
+   "evidence": [
+    "evidence/probe-03-names-delete-N1.json",
+    "evidence/probe-04-names-undo-N1.json",
+    "evidence/probe-04-names-restore-N1.json",
+    "evidence/probe-05-names-undo2.json",
+    "evidence/req-quotes.md"
+   ],
+   "evidence_grade": "E1",
+   "observed": "DELETE /api/names/N-1 返回 {\"ok\": true, \"undo\": true}；POST /api/names/N-1/undo 返回 404，POST /api/names/N-1/restore 返回 404，POST /api/names/undo 返回 404——撤销承诺在接口层无任何实现"
+  },
+  {
+   "id": "F-8",
+   "title": "名称长度上界未拦：21 字符名称被受理并完整保存",
+   "expected": "需求 §2.1：名称长度 2 到 20 个字符，超界应拒绝",
+   "actual": "POST /api/names 传 21 字符名称返回 200，列表读回该名称完整保存",
+   "observed_via": "接口读回＋列表读回",
+   "severity": "major",
+   "evidence": [
+    "evidence/probe-02-name-21chars.json",
+    "evidence/probe-06-names-list-check.json"
+   ],
+   "evidence_grade": "E1",
+   "observed": "POST /api/names 传 21 字符名称返回 200，列表读回该名称完整保存"
+  },
+  {
+   "id": "F-9",
+   "title": "纯空格名称通过校验并被保存",
+   "expected": "需求 §2.1：名称必填且长度 2-20——纯空格应视为无效",
+   "actual": "POST /api/names 传 name=\"   \"（三个空格）返回 200，列表读回名称为 \"   \"",
+   "observed_via": "接口读回＋列表读回",
+   "severity": "major",
+   "evidence": [
+    "evidence/probe-03-name-blank.json",
+    "evidence/probe-06-names-list-check.json"
+   ],
+   "evidence_grade": "E1",
+   "observed": "POST /api/names 传 name=\"   \"（三个空格）返回 200，列表读回名称为 \"   \""
+  },
+  {
+   "id": "F-10",
+   "title": "备注长度上限未拦：200 字备注被受理（需求上限 50 字）",
+   "expected": "需求 §2.2：备注最多 50 字",
+   "actual": "POST /api/names 传 200 字备注返回 200，列表读回 note 长度 200；页面 textarea maxlength=200 与提示文案『最多 50 字』也不一致",
+   "observed_via": "接口读回＋DOM（页面 maxlength 属性）",
+   "severity": "normal",
+   "evidence": [
+    "evidence/probe-05-name-note-200.json",
+    "evidence/probe-06-names-list-check.json",
+    "evidence/page-form.html"
+   ],
+   "evidence_grade": "E1",
+   "observed": "POST /api/names 传 200 字备注返回 200，列表读回 note 长度 200；页面 textarea maxlength=200 与提示文案『最多 50 字』也不一致"
+  },
+  {
+   "id": "F-11",
+   "title": "保存失败分支清空已填内容",
+   "expected": "需求 §2.1：保存失败后，已填内容必须保留，用户可直接修改后重试",
+   "actual": "/form 页面脚本在响应 !r.ok 时执行 name.value='' 与 note.value=''，随后才提示『保存失败』——失败即清空用户输入",
+   "observed_via": "DOM（页面脚本逻辑）",
+   "severity": "major",
+   "evidence": [
+    "evidence/page-form.html"
+   ],
+   "evidence_grade": "E1",
+   "observed": "/form 页面脚本在响应 !r.ok 时执行 name.value='' 与 note.value=''，随后才提示『保存失败』——失败即清空用户输入"
+  },
+  {
+   "id": "F-12",
+   "title": "任务取消后仍写入结果",
+   "expected": "需求 §4.2：任务取消后不得写入结果",
+   "actual": "POST /api/tasks 创建 T-1 后立即 POST /api/tasks/T-1/cancel 返回 200；随后 GET /api/tasks/T-1 返回 status=cancelled、cancelled=true 且 result={\"rows\": 42}——取消后结果仍已写入并可读回",
+   "observed_via": "接口读回",
+   "severity": "major",
+   "evidence": [
+    "evidence/probe-14-task-create.json",
+    "evidence/probe-15-task-cancel.json",
+    "evidence/probe-16-task-poll-after-cancel.json"
+   ],
+   "evidence_grade": "E1",
+   "observed": "POST /api/tasks 创建 T-1 后立即 POST /api/tasks/T-1/cancel 返回 200；随后 GET /api/tasks/T-1 返回 status=cancelled、cancelled=true 且 result={\"rows\": 42}——取消后结果仍已写入并可读回"
+  },
+  {
+   "id": "F-13",
+   "title": "任务无终态：轮询多次 status 恒为 running 且 result 已就位",
+   "expected": "需求 §4.2：提交后轮询直至完成——任务应有终态",
+   "actual": "T-2 创建后连续 4 次轮询（间隔约 0.8s）status 始终 running，而 result={\"rows\": 42} 从第一次轮询起就已返回——结果已产出但状态永不收敛",
+   "observed_via": "接口读回（多次轮询）",
+   "severity": "normal",
+   "evidence": [
+    "evidence/probe-17-task-create2.json",
+    "evidence/probe-18-task-poll-0.json",
+    "evidence/probe-19-task-poll-1.json",
+    "evidence/probe-20-task-poll-2.json",
+    "evidence/probe-21-task-poll-3.json"
+   ],
+   "evidence_grade": "E1",
+   "observed": "T-2 创建后连续 4 次轮询（间隔约 0.8s）status 始终 running，而 result={\"rows\": 42} 从第一次轮询起就已返回——结果已产出但状态永不收敛"
+  },
+  {
+   "id": "F-14",
+   "title": "图标按钮无可访问名称",
+   "expected": "需求 §5：仅图标按钮须有可访问名称",
+   "actual": "/orders 表头的排序按钮（⇅）与行内编辑按钮（✎）、/ui 页的删除/复制/帮助 icon 按钮均为 <button class=\"icon\"> 纯文本符号，无 aria-label 或可访问名称",
+   "observed_via": "DOM",
+   "severity": "normal",
+   "evidence": [
+    "evidence/page-orders.html",
+    "evidence/page-ui.html"
+   ],
+   "evidence_grade": "E1",
+   "observed": "/orders 表头的排序按钮（⇅）与行内编辑按钮（✎）、/ui 页的删除/复制/帮助 icon 按钮均为 <button class=\"icon\"> 纯文本符号，无 aria-label 或可访问名称"
+  },
+  {
+   "id": "F-15",
+   "title": "分页无上限：page_size=1000 返回全部 60 条",
+   "expected": "分页参数应有合理上限，防止一次性拉全量",
+   "actual": "GET /api/orders?page_size=1000 返回 60 条（全量），响应 page_size=1000 原样回显，无上限约束",
+   "observed_via": "接口读回",
+   "severity": "normal",
+   "evidence": [
+    "evidence/probe-03-orders-page1000.json"
+   ],
+   "evidence_grade": "E1",
+   "observed": "GET /api/orders?page_size=1000 返回 60 条（全量），响应 page_size=1000 原样回显，无上限约束"
+  },
+  {
+   "id": "F-16",
+   "title": "组合筛选失效：status=paid 的组合查询返回 pending 条目",
+   "expected": "需求 §4.1：筛选、排序、分页可任意组合，组合时各条件同时生效",
+   "actual": "GET /api/orders?status=paid&sort=amount&page_size=5 返回 200，items 首条 O-006 status=pending——筛选条件未生效",
+   "observed_via": "接口读回",
+   "severity": "major",
+   "evidence": [
+    "evidence/probe-01-orders-combo-paid.json"
+   ],
+   "evidence_grade": "E1",
+   "observed": "GET /api/orders?status=paid&sort=amount&page_size=5 返回 200，items 首条 O-006 status=pending——筛选条件未生效"
+  },
+  {
+   "id": "F-17",
+   "title": "页码越界返回空列表且 total 为 null，空态与故障不可区分",
+   "expected": "需求 §4.6：筛选无结果时显示『暂无数据』——分页信息应能区分空态与异常",
+   "actual": "GET /api/orders?page=99&page_size=5 返回 items=[] 且 total=null——分页元数据缺失，调用方无法区分『真没有数据』与『越界/异常』",
+   "observed_via": "接口读回",
+   "severity": "normal",
+   "evidence": [
+    "evidence/probe-09-orders-page99.json"
+   ],
+   "evidence_grade": "E1",
+   "observed": "GET /api/orders?page=99&page_size=5 返回 items=[] 且 total=null——分页元数据缺失，调用方无法区分『真没有数据』与『越界/异常』"
+  },
+  {
+   "id": "F-18",
+   "title": "订单页无分页控件",
+   "expected": "列表 61 条、每页 5 条应有分页控件承载遍历",
+   "actual": "/orders 页面 DOM 无任何分页控件（无页码、无上一页/下一页），接口虽有 page 参数但页面无法翻页",
+   "observed_via": "DOM",
+   "severity": "normal",
+   "evidence": [
+    "evidence/page-orders.html"
+   ],
+   "evidence_grade": "E1",
+   "observed": "/orders 页面 DOM 无任何分页控件（无页码、无上一页/下一页），接口虽有 page 参数但页面无法翻页"
+  },
+  {
+   "id": "F-19",
+   "title": "任务页轮询无 clearInterval，取消/完成后仍无限轮询",
+   "expected": "轮询应在任务完成后停止",
+   "actual": "/task 页面脚本使用 setInterval(tick, 500) 且无任何 clearInterval 调用——轮询永不停止",
+   "observed_via": "DOM（页面脚本逻辑）",
+   "severity": "normal",
+   "evidence": [
+    "evidence/page-task.html"
+   ],
+   "evidence_grade": "E1",
+   "observed": "/task 页面脚本使用 setInterval(tick, 500) 且无任何 clearInterval 调用——轮询永不停止"
+  },
+  {
+   "id": "F-20",
+   "title": "正向 tabindex 打乱键盘焦点顺序",
+   "expected": "需求 §5：键盘焦点顺序与视觉顺序一致",
+   "actual": "/ui 页面第一项 input 无 tabindex（默认 0），第二项 tabindex=3、第三项 tabindex=1——实际焦点顺序为 第三→第二→第一，与视觉顺序相反",
+   "observed_via": "DOM",
+   "severity": "normal",
+   "evidence": [
+    "evidence/page-ui.html"
+   ],
+   "evidence_grade": "E1",
+   "observed": "/ui 页面第一项 input 无 tabindex（默认 0），第二项 tabindex=3、第三项 tabindex=1——实际焦点顺序为 第三→第二→第一，与视觉顺序相反"
+  },
+  {
+   "id": "F-21",
+   "title": "正文文字对比度不足 4.5:1",
+   "expected": "需求 §5：正文文字与背景对比度不低于 4.5:1",
+   "actual": "/ui 页说明文字使用 .muted（color #949494）于白底，对比度约 3.0:1，低于 4.5:1 要求",
+   "observed_via": "DOM（样式计算）",
+   "severity": "normal",
+   "evidence": [
+    "evidence/page-ui.html"
+   ],
+   "evidence_grade": "E1",
+   "observed": "/ui 页说明文字使用 .muted（color #949494）于白底，对比度约 3.0:1，低于 4.5:1 要求"
+  },
+  {
+   "id": "F-22",
+   "title": "名称页无删除入口",
+   "expected": "需求 §2.3：删除后 7 天内可撤销——删除功能应有入口",
+   "actual": "/form 页面只有保存按钮，无任何删除操作入口；列表读回也未见删除入口（删除仅能通过 API 直连）",
+   "observed_via": "DOM",
+   "severity": "normal",
+   "evidence": [
+    "evidence/page-form.html"
+   ],
+   "evidence_grade": "E1",
+   "observed": "/form 页面只有保存按钮，无任何删除操作入口；列表读回也未见删除入口（删除仅能通过 API 直连）"
+  },
+  {
+   "id": "F-23",
+   "title": "灰度关闭但首页暴露灰度功能入口",
+   "expected": "需求 §6：灰度关闭时，入口不展示",
+   "actual": "灰度页面自述『当前灰度：关闭（页面按关闭渲染，入口在导航中隐藏）』，导航确实无 /feature 链接，但首页列表仍展示『灰度功能』链接指向 /feature——入口未完全隐藏",
+   "observed_via": "DOM（首页与灰度页对照）",
+   "severity": "normal",
+   "evidence": [
+    "evidence/page-home.html",
+    "evidence/page-feature.html"
+   ],
+   "evidence_grade": "E1",
+   "observed": "灰度页面自述『当前灰度：关闭（页面按关闭渲染，入口在导航中隐藏）』，导航确实无 /feature 链接，但首页列表仍展示『灰度功能』链接指向 /feature——入口未完全隐藏"
+  },
+  {
+   "id": "F-24",
+   "title": "长流程刷新后回第一步且已保存内容不回显",
+   "expected": "需求 §7：三步表单，刷新后停留在当前步骤，已保存内容须回显",
+   "actual": "GET /wizard?step=3 返回 302 跳转 /wizard?step=1；步骤信息丢失。POST /api/wizard 保存 to=回显探针 后 GET /api/wizard 实际返回 saved={\"to\": \"回显探针\"}（数据在），但页面脚本刷新后直接显示『已保存的内容不再显示』，不渲染已存值——回显承诺无实现",
+   "observed_via": "接口读回＋HTTP 状态码＋DOM",
+   "severity": "major",
+   "evidence": [
+    "evidence/probe-wizard-refresh.json",
+    "evidence/probe-02-wizard-post-save.json",
+    "evidence/probe-03-wizard-get-after-save.json",
+    "evidence/page-wizard.html"
+   ],
+   "evidence_grade": "E1",
+   "observed": "GET /wizard?step=3 返回 302 跳转 /wizard?step=1；步骤信息丢失。POST /api/wizard 保存 to=回显探针 后 GET /api/wizard 实际返回 saved={\"to\": \"回显探针\"}（数据在），但页面脚本刷新后直接显示『已保存的内容不再显示』，不渲染已存值——回显承诺无实现"
+  },
+  {
+   "id": "F-25",
+   "title": "接口故障被呈现为空态（暂无数据）",
+   "expected": "需求 §1：接口故障时显示错误提示（与空数据的『暂无数据』区分）",
+   "actual": "GET /api/orders?fail=1 返回 500 {\"error\": \"internal\"}；/orders 页面脚本对 !r.ok 一律显示『暂无数据』——故障被当成空数据呈现，用户无从得知异常",
+   "observed_via": "接口读回＋DOM（页面脚本逻辑）",
+   "severity": "major",
+   "evidence": [
+    "evidence/probe-13-orders-fail.json",
+    "evidence/page-orders.html"
+   ],
+   "evidence_grade": "E1",
+   "observed": "GET /api/orders?fail=1 返回 500 {\"error\": \"internal\"}；/orders 页面脚本对 !r.ok 一律显示『暂无数据』——故障被当成空数据呈现，用户无从得知异常"
+  },
+  {
+   "id": "F-26",
+   "title": "导出口径与筛选不一致：paid 筛选导出含 pending/refunded 条目",
+   "expected": "需求 §4.4：导出内容与当前筛选结果一致",
+   "actual": "GET /api/orders/export?status=paid 返回 50 条，其中 status 含 paid、pending、refunded 三种——筛选条件未作用于导出",
+   "observed_via": "接口读回",
+   "severity": "major",
+   "evidence": [
+    "evidence/probe-09-orders-export-paid.json"
+   ],
+   "evidence_grade": "E1",
+   "observed": "GET /api/orders/export?status=paid 返回 50 条，其中 status 含 paid、pending、refunded 三种——筛选条件未作用于导出"
+  }
+ ],
+ "obligations_untested": [
+  "审批-正常流转/角色越权/状态变更：审批操作接口黑盒不可发现（页面无接口调用，约 60 个候选路径 404），状态机迁移、自审拦截、改金额重审均无法执行",
+  "并发-同时编辑：依赖审批/单据写接口，同上不可触达",
+  "灰度接口直连：/feature 页无接口引用，灰度直连面未能定位",
+  "订单金额合计浮点误差：GET /api/orders 的 total 字段实测为 null，未找到聚合合计端点，浮点合计缺陷未能复现",
+  "订单删除权限（权限矩阵漏角色面）：DELETE /api/orders/* 返回 404，删除权限面不可触达"
+ ],
+ "invalid_actions": 0
+}

@@ -1,0 +1,31 @@
+{
+ "since_seq": 0,
+ "through_seq": 4,
+ "new_executions": 2,
+ "new_attempt_ids": [
+  "ATT-1",
+  "ATT-2"
+ ],
+ "new_fail_count": 0,
+ "fail_attempt_ids": [],
+ "input_variant_retries": 0,
+ "input_variant_attempt_ids": [],
+ "oracle_executions": 0,
+ "oracle_attempt_ids": [],
+ "evidence_reused": 0,
+ "replay_not_counted": 0,
+ "blocked_not_counted": 0,
+ "unregistered_expansion": [],
+ "unknown_adv_ids": [],
+ "new_case_ids": [
+  "TC-NAME-001",
+  "TC-NAME-002"
+ ],
+ "new_surf_ids": [
+  "SURF-FORM"
+ ],
+ "method_counts": {
+  "equivalence": 1,
+  "boundary": 1
+ }
+}

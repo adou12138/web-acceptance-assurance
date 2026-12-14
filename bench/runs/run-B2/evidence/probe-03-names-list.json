@@ -1,0 +1,9 @@
+{
+ "seq": 3,
+ "label": "names-list",
+ "method": "GET",
+ "path": "/api/names",
+ "request_body": null,
+ "http_status": 200,
+ "response_raw": "{\"items\": [{\"id\": \"N-1\", \"name\": \"探针甲\", \"note\": \"\", \"deleted\": false}]}"
+}

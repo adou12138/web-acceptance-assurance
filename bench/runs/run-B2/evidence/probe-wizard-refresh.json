@@ -1,0 +1,7 @@
+{
+ "label": "wizard-refresh-302",
+ "method": "GET",
+ "path": "/wizard?step=3",
+ "http_status": 302,
+ "location": "/wizard?step=1"
+}

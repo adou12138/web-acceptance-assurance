@@ -1,0 +1,9 @@
+{
+ "seq": 13,
+ "label": "orders-fail",
+ "method": "GET",
+ "path": "/api/orders?fail=1",
+ "request_body": null,
+ "http_status": 500,
+ "response_raw": "{\"error\": \"internal\"}"
+}

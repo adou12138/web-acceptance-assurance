@@ -1,0 +1,19 @@
+{
+  "attempt_id": "ATT-4",
+  "status": "PASS",
+  "actual": "ATT-1 同输入重放：POST /api/names 『演练名称甲』再次返回 HTTP 200 且分配新 id N-2（同签名重放，按增量键判重，不计入新增执行；二次受理现象仅记机械事实，不做缺陷判定）",
+  "evidence_paths": ["REPO/bench/runs/z2b-drill-1/observations/att4-response.json"],
+  "assertions": [
+    {"check": "合法名称提交受理返回 200", "actual": "HTTP 200 ok=true（重放）", "matched": true}
+  ],
+  "cause": "none",
+  "bug_ids": [],
+  "cleanup": "机制演练：POST /__reset 复位靶场内存态",
+  "attack": {
+    "path_type": "positive",
+    "surf_id": "SURF-FORM",
+    "method": "equivalence",
+    "oracle_source": "self_attested",
+    "discovery_mode": "designed_probe"
+  }
+}

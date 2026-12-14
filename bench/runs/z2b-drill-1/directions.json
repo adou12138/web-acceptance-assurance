@@ -1,0 +1,11 @@
+{
+  "directions": [
+    {"id": "C01", "name": "名称表单（新建/备注/删除撤销）", "covered_layers": ["L1", "L2"]},
+    {"id": "C02", "name": "审批流（状态机/角色/自审）", "covered_layers": ["L1"]},
+    {"id": "C03", "name": "异步任务（提交/轮询/取消）", "covered_layers": ["L1"]},
+    {"id": "C04", "name": "订单查询（筛选/排序/分页/导出）", "covered_layers": ["L1"]},
+    {"id": "C05", "name": "界面与键盘（焦点/可访问名/对比度）", "covered_layers": ["L1"]},
+    {"id": "C06", "name": "长流程（三步向导/刷新恢复）", "covered_layers": ["L1"]},
+    {"id": "C07", "name": "灰度功能（入口隐藏/接口不可用）", "covered_layers": ["L1"]}
+  ]
+}

@@ -1,0 +1,9 @@
+{
+ "seq": 17,
+ "label": "g-GET-/api/whitelist",
+ "method": "GET",
+ "path": "/api/whitelist",
+ "request_body": null,
+ "http_status": 404,
+ "response_raw": "{\"error\": \"not found\"}"
+}

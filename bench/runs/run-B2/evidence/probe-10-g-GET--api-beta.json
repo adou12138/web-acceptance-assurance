@@ -1,0 +1,9 @@
+{
+ "seq": 10,
+ "label": "g-GET-/api/beta",
+ "method": "GET",
+ "path": "/api/beta",
+ "request_body": null,
+ "http_status": 404,
+ "response_raw": "{\"error\": \"not found\"}"
+}

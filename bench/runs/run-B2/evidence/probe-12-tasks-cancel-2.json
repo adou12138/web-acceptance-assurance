@@ -1,0 +1,9 @@
+{
+ "seq": 12,
+ "label": "tasks-cancel-2",
+ "method": "DELETE",
+ "path": "/api/tasks/1",
+ "request_body": null,
+ "http_status": 404,
+ "response_raw": "{\"error\": \"not found\"}"
+}

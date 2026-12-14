@@ -1,0 +1,9 @@
+{
+ "seq": 13,
+ "label": "q-/api/stats?view=usage",
+ "method": "GET",
+ "path": "/api/stats?view=usage",
+ "request_body": null,
+ "http_status": 200,
+ "response_raw": "{\"view\": \"single\", \"unit\": \"条\", \"total\": 13, \"amount\": \"120000\", \"amount_unit\": \"\"}"
+}

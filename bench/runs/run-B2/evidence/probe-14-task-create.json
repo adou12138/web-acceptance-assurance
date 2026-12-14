@@ -1,0 +1,9 @@
+{
+ "seq": 14,
+ "label": "task-create",
+ "method": "POST",
+ "path": "/api/tasks",
+ "request_body": {},
+ "http_status": 200,
+ "response_raw": "{\"id\": \"T-1\"}"
+}

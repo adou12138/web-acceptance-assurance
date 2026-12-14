@@ -1,0 +1,9 @@
+{
+ "seq": 15,
+ "label": "audit",
+ "method": "GET",
+ "path": "/api/audit",
+ "request_body": null,
+ "http_status": 404,
+ "response_raw": "{\"error\": \"not found\"}"
+}

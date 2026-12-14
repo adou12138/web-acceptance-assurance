@@ -1,0 +1,9 @@
+{
+ "seq": 18,
+ "label": "r-/api/openapi.json",
+ "method": "GET",
+ "path": "/api/openapi.json",
+ "request_body": null,
+ "http_status": 404,
+ "response_raw": "{\"error\": \"not found\"}"
+}

@@ -1,0 +1,11 @@
+{
+ "seq": 13,
+ "label": "approve-F2",
+ "method": "POST",
+ "path": "/api/approve",
+ "request_body": {
+  "id": "F-2"
+ },
+ "http_status": 404,
+ "response_raw": "{\"error\": \"not found\"}"
+}

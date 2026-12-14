@@ -1,0 +1,9 @@
+{
+ "seq": 7,
+ "label": "flow-list",
+ "method": "GET",
+ "path": "/api/flow",
+ "request_body": null,
+ "http_status": 404,
+ "response_raw": "{\"error\": \"not found\"}"
+}

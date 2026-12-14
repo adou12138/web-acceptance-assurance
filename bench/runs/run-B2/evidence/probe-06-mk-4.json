@@ -1,0 +1,12 @@
+{
+ "seq": 6,
+ "label": "mk-4",
+ "method": "POST",
+ "path": "/api/names",
+ "request_body": {
+  "name": "额度探针4",
+  "note": "n4"
+ },
+ "http_status": 200,
+ "response_raw": "{\"ok\": true, \"id\": \"N-5\"}"
+}

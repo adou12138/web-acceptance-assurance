@@ -1,0 +1,12 @@
+{
+ "seq": 4,
+ "label": "g-POST-/api/approval",
+ "method": "POST",
+ "path": "/api/approval",
+ "request_body": {
+  "id": "F-2",
+  "action": "approve"
+ },
+ "http_status": 404,
+ "response_raw": "{\"error\": \"not found\"}"
+}

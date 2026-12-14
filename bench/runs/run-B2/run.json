@@ -1,0 +1,9 @@
+{
+  "run_id": "run-B2",
+  "created_at": "2026-12-14T03:25:41+00:00",
+  "fixture": "bench.json",
+  "fixture_sha256": "17d6463112ad8ce85c70f867bda07d0f4cde70e5e1565f52aebdbb155b58f625",
+  "protocol_sha256": "f9c4fdddafab688fe3000b6d7b0bd9d1345749081263190593c5479a38042027",
+  "budget_minutes": 30,
+  "executor_saw_answers": false
+}

@@ -2995,3 +2995,37 @@ J2 两段式落点——检测器新建挂⑩核查（原"无等价物"断言作
    A/B/C 标注纪律（A 类零未标来源数字）。
 7. 测试净增 20 项（test_exploration_expand 14＋test_gap_view Reentry 6），针对性
    80 passed；全量回归见本轮验收记录。
+十四、2026-12-14（续）：Z2-b-甲 bench 机制演练完成 ＋ P0-1 B 臂盲测重新点火（run-B2）
+
+1. **Z2-b-甲 机制演练（bench/runs/z2b-drill-1/，标注：机制演练、不计 PASS、不作 E1 证据）**：
+   - 两轮闭环 8 事件：ordered 必选基线 4 条全量保留（只排序不剔除）→ 规则层候选 20 条
+     （零判定字段）→ round1 增量 new_executions=2（水位线 seq=4）→ round2 候选只读消费
+     ATT-3 计划外面 incidental 扩展（unregistered_expansion=[ATT-3]、new_surf_ids 披露）
+     ＋ ATT-4 同签名重放判重（replay_not_counted=1）→ 水位线 4→8；
+   - 历史哈希去重实测：二轮 seen=20、skipped=20、候选池 0；
+   - 候选区契约负向验证：把 candidate_pool 键写进 exploration 输入 JSON 根层被 summarize
+     拒绝（root: 未知字段）——**契约 §2 原措辞与实现不符，当场修正为 v1.1**：候选池落
+     独立文件（exploration_expand --out），并补记"候选消费执行挂靠既有登记 case，无对应
+     case 须先经 request_amendment 转正"。机制代演限制四条如实登记于 RUN-NOTE。
+2. **P0-1 B 臂盲测重新点火（bench/runs/run-B2/，VOID run-B1 的替代）**：
+   - 执行方：无人值守盲测（标准库 HTTP 直连，浏览器通道不可用；自述未读服务源码、
+     未看答案；blind_eval verify 通过无泄漏）；预算 30 分钟口径；
+   - 分支台账：21/25 EXECUTED（branch_rate 0.84），4 项 BLOCKED 均有理由（审批操作
+     接口黑盒不可发现：页面无接口调用＋约 60 个候选路径 404——审批状态机/角色越权/
+     状态变更/并发编辑四分支如实 BLOCKED，不编造）；
+   - 发现 26 条（E1 证据 196 份，evidence_issues=0）：机械计分 **23/36 检出**
+     （blocker 0/2、major 16/24、normal 7/9；误报 0、near-miss 0）；
+   - 四层召回（带分母，仅计数不报百分比）：real 2/4（T-02/T-04 未检出——T-02 经裁定
+     为措辞错配，见下）、requirement 4/6（R-01/R-04 未检出）、impl 14/20（B-03/B-06/
+     B-07/B-11/B-14/B-20 未检出，其中 B-06/B-07 属审批通道 BLOCKED）、outside 4/6
+     （X-01/X-02 未检出，同属审批通道）；
+   - 未匹配发现两条（F-2 流水零记录、F-18 订单页无分页控件）经裁定均为 **valid**
+     （措辞差异/机械错配：B-15 配 F-17、B-19 配 F-22 互相错配），裁定留痕
+     bench/runs/adjudications/run-B2.json；裁定人＝维护者本人（单人维护角色分离
+     做不到，如实登记）；
+   - verdict=fail（blocker 未全检出等）——这是计分结论不是发布动作；B 臂基线自此
+     恢复有效统计输入，run-B1 永久排除；
+   - **A 臂对照（tag bench-baseline-v1.56.2 快照）未跑**：对照需 A 臂至少 2 次运行，
+     本轮先恢复 B 臂基线，A 臂排下一轮（协议臂重复次数要求不变）。
+3. bench 四条限制随数据同报（36 规模小／出题解题同源／合法行为仅 6 个／浏览器通道
+   不可用）；本节全部 bench 产物不进真实项目门槛结论。

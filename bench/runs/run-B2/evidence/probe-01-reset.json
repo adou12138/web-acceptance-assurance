@@ -1,0 +1,9 @@
+{
+ "seq": 1,
+ "label": "reset",
+ "method": "POST",
+ "path": "/__reset",
+ "request_body": null,
+ "http_status": 200,
+ "response_raw": "{\"ok\": true}"
+}

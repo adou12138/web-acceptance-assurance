@@ -1,0 +1,434 @@
+{
+  "tool_version": 1,
+  "generated_at": "2026-12-14T11:20:22+08:00",
+  "merge": {
+    "rule": "B6 汇流：ordered 全量必选、只排序不剔除（基线原样保留）；候选池按上限补充在后；不跳过首项对关键路径六类强制、非关键路径披露",
+    "ordered_baseline": [
+      {
+        "id": "EX-DRILL-001",
+        "risk": "high",
+        "linked_fail": false,
+        "case_id": "TC-NAME-001",
+        "reason": "可执行（high 风险）"
+      },
+      {
+        "id": "EX-DRILL-002",
+        "risk": "high",
+        "linked_fail": false,
+        "case_id": "TC-NAME-002",
+        "reason": "可执行（high 风险）"
+      },
+      {
+        "id": "EX-DRILL-003",
+        "risk": "medium",
+        "linked_fail": false,
+        "case_id": null,
+        "reason": "可执行（medium 风险）"
+      },
+      {
+        "id": "EX-DRILL-004",
+        "risk": "medium",
+        "linked_fail": false,
+        "case_id": null,
+        "reason": "可执行（medium 风险）"
+      }
+    ],
+    "ordered_baseline_count": 4,
+    "candidate_pool": [
+      {
+        "candidate_id": "EXP-34508d4b3a3bda74",
+        "hash": "34508d4b3a3bda74",
+        "source": "rule",
+        "direction": "C01",
+        "layer": "L3",
+        "ref": null,
+        "basis": "规则展开：方向 C01 未登记 L3 层覆盖（方向×覆盖层机械展开）"
+      },
+      {
+        "candidate_id": "EXP-b199f9692c2d57a5",
+        "hash": "b199f9692c2d57a5",
+        "source": "rule",
+        "direction": "C01",
+        "layer": "L4",
+        "ref": null,
+        "basis": "规则展开：方向 C01 未登记 L4 层覆盖（方向×覆盖层机械展开）"
+      },
+      {
+        "candidate_id": "EXP-803bf38c0cb228f4",
+        "hash": "803bf38c0cb228f4",
+        "source": "rule",
+        "direction": "C02",
+        "layer": "L2",
+        "ref": null,
+        "basis": "规则展开：方向 C02 未登记 L2 层覆盖（方向×覆盖层机械展开）"
+      },
+      {
+        "candidate_id": "EXP-732c6e6cb3c2cd01",
+        "hash": "732c6e6cb3c2cd01",
+        "source": "rule",
+        "direction": "C02",
+        "layer": "L3",
+        "ref": null,
+        "basis": "规则展开：方向 C02 未登记 L3 层覆盖（方向×覆盖层机械展开）"
+      },
+      {
+        "candidate_id": "EXP-d646eb68636d4ccc",
+        "hash": "d646eb68636d4ccc",
+        "source": "rule",
+        "direction": "C02",
+        "layer": "L4",
+        "ref": null,
+        "basis": "规则展开：方向 C02 未登记 L4 层覆盖（方向×覆盖层机械展开）"
+      },
+      {
+        "candidate_id": "EXP-f17dc79794d3cb26",
+        "hash": "f17dc79794d3cb26",
+        "source": "rule",
+        "direction": "C03",
+        "layer": "L2",
+        "ref": null,
+        "basis": "规则展开：方向 C03 未登记 L2 层覆盖（方向×覆盖层机械展开）"
+      },
+      {
+        "candidate_id": "EXP-59486c8d3afda9c5",
+        "hash": "59486c8d3afda9c5",
+        "source": "rule",
+        "direction": "C03",
+        "layer": "L3",
+        "ref": null,
+        "basis": "规则展开：方向 C03 未登记 L3 层覆盖（方向×覆盖层机械展开）"
+      },
+      {
+        "candidate_id": "EXP-ba29751468926983",
+        "hash": "ba29751468926983",
+        "source": "rule",
+        "direction": "C03",
+        "layer": "L4",
+        "ref": null,
+        "basis": "规则展开：方向 C03 未登记 L4 层覆盖（方向×覆盖层机械展开）"
+      },
+      {
+        "candidate_id": "EXP-9c4cf1e28424db25",
+        "hash": "9c4cf1e28424db25",
+        "source": "rule",
+        "direction": "C04",
+        "layer": "L2",
+        "ref": null,
+        "basis": "规则展开：方向 C04 未登记 L2 层覆盖（方向×覆盖层机械展开）"
+      },
+      {
+        "candidate_id": "EXP-7a6b0f90ac5321df",
+        "hash": "7a6b0f90ac5321df",
+        "source": "rule",
+        "direction": "C04",
+        "layer": "L3",
+        "ref": null,
+        "basis": "规则展开：方向 C04 未登记 L3 层覆盖（方向×覆盖层机械展开）"
+      },
+      {
+        "candidate_id": "EXP-8147999b0419ea58",
+        "hash": "8147999b0419ea58",
+        "source": "rule",
+        "direction": "C04",
+        "layer": "L4",
+        "ref": null,
+        "basis": "规则展开：方向 C04 未登记 L4 层覆盖（方向×覆盖层机械展开）"
+      },
+      {
+        "candidate_id": "EXP-97a76c3ccb14c6b6",
+        "hash": "97a76c3ccb14c6b6",
+        "source": "rule",
+        "direction": "C05",
+        "layer": "L2",
+        "ref": null,
+        "basis": "规则展开：方向 C05 未登记 L2 层覆盖（方向×覆盖层机械展开）"
+      },
+      {
+        "candidate_id": "EXP-692487e445359218",
+        "hash": "692487e445359218",
+        "source": "rule",
+        "direction": "C05",
+        "layer": "L3",
+        "ref": null,
+        "basis": "规则展开：方向 C05 未登记 L3 层覆盖（方向×覆盖层机械展开）"
+      },
+      {
+        "candidate_id": "EXP-c829960e08602b3b",
+        "hash": "c829960e08602b3b",
+        "source": "rule",
+        "direction": "C05",
+        "layer": "L4",
+        "ref": null,
+        "basis": "规则展开：方向 C05 未登记 L4 层覆盖（方向×覆盖层机械展开）"
+      },
+      {
+        "candidate_id": "EXP-d342773874f18ddf",
+        "hash": "d342773874f18ddf",
+        "source": "rule",
+        "direction": "C06",
+        "layer": "L2",
+        "ref": null,
+        "basis": "规则展开：方向 C06 未登记 L2 层覆盖（方向×覆盖层机械展开）"
+      },
+      {
+        "candidate_id": "EXP-4fc85ef0d9437c89",
+        "hash": "4fc85ef0d9437c89",
+        "source": "rule",
+        "direction": "C06",
+        "layer": "L3",
+        "ref": null,
+        "basis": "规则展开：方向 C06 未登记 L3 层覆盖（方向×覆盖层机械展开）"
+      },
+      {
+        "candidate_id": "EXP-fc465aa653e135c4",
+        "hash": "fc465aa653e135c4",
+        "source": "rule",
+        "direction": "C06",
+        "layer": "L4",
+        "ref": null,
+        "basis": "规则展开：方向 C06 未登记 L4 层覆盖（方向×覆盖层机械展开）"
+      },
+      {
+        "candidate_id": "EXP-21bd65faca9f5ec0",
+        "hash": "21bd65faca9f5ec0",
+        "source": "rule",
+        "direction": "C07",
+        "layer": "L2",
+        "ref": null,
+        "basis": "规则展开：方向 C07 未登记 L2 层覆盖（方向×覆盖层机械展开）"
+      },
+      {
+        "candidate_id": "EXP-59e806a68594b363",
+        "hash": "59e806a68594b363",
+        "source": "rule",
+        "direction": "C07",
+        "layer": "L3",
+        "ref": null,
+        "basis": "规则展开：方向 C07 未登记 L3 层覆盖（方向×覆盖层机械展开）"
+      },
+      {
+        "candidate_id": "EXP-029d0df23fdb8fa1",
+        "hash": "029d0df23fdb8fa1",
+        "source": "rule",
+        "direction": "C07",
+        "layer": "L4",
+        "ref": null,
+        "basis": "规则展开：方向 C07 未登记 L4 层覆盖（方向×覆盖层机械展开）"
+      }
+    ]
+  },
+  "candidates": [
+    {
+      "candidate_id": "EXP-34508d4b3a3bda74",
+      "hash": "34508d4b3a3bda74",
+      "source": "rule",
+      "direction": "C01",
+      "layer": "L3",
+      "ref": null,
+      "basis": "规则展开：方向 C01 未登记 L3 层覆盖（方向×覆盖层机械展开）"
+    },
+    {
+      "candidate_id": "EXP-b199f9692c2d57a5",
+      "hash": "b199f9692c2d57a5",
+      "source": "rule",
+      "direction": "C01",
+      "layer": "L4",
+      "ref": null,
+      "basis": "规则展开：方向 C01 未登记 L4 层覆盖（方向×覆盖层机械展开）"
+    },
+    {
+      "candidate_id": "EXP-803bf38c0cb228f4",
+      "hash": "803bf38c0cb228f4",
+      "source": "rule",
+      "direction": "C02",
+      "layer": "L2",
+      "ref": null,
+      "basis": "规则展开：方向 C02 未登记 L2 层覆盖（方向×覆盖层机械展开）"
+    },
+    {
+      "candidate_id": "EXP-732c6e6cb3c2cd01",
+      "hash": "732c6e6cb3c2cd01",
+      "source": "rule",
+      "direction": "C02",
+      "layer": "L3",
+      "ref": null,
+      "basis": "规则展开：方向 C02 未登记 L3 层覆盖（方向×覆盖层机械展开）"
+    },
+    {
+      "candidate_id": "EXP-d646eb68636d4ccc",
+      "hash": "d646eb68636d4ccc",
+      "source": "rule",
+      "direction": "C02",
+      "layer": "L4",
+      "ref": null,
+      "basis": "规则展开：方向 C02 未登记 L4 层覆盖（方向×覆盖层机械展开）"
+    },
+    {
+      "candidate_id": "EXP-f17dc79794d3cb26",
+      "hash": "f17dc79794d3cb26",
+      "source": "rule",
+      "direction": "C03",
+      "layer": "L2",
+      "ref": null,
+      "basis": "规则展开：方向 C03 未登记 L2 层覆盖（方向×覆盖层机械展开）"
+    },
+    {
+      "candidate_id": "EXP-59486c8d3afda9c5",
+      "hash": "59486c8d3afda9c5",
+      "source": "rule",
+      "direction": "C03",
+      "layer": "L3",
+      "ref": null,
+      "basis": "规则展开：方向 C03 未登记 L3 层覆盖（方向×覆盖层机械展开）"
+    },
+    {
+      "candidate_id": "EXP-ba29751468926983",
+      "hash": "ba29751468926983",
+      "source": "rule",
+      "direction": "C03",
+      "layer": "L4",
+      "ref": null,
+      "basis": "规则展开：方向 C03 未登记 L4 层覆盖（方向×覆盖层机械展开）"
+    },
+    {
+      "candidate_id": "EXP-9c4cf1e28424db25",
+      "hash": "9c4cf1e28424db25",
+      "source": "rule",
+      "direction": "C04",
+      "layer": "L2",
+      "ref": null,
+      "basis": "规则展开：方向 C04 未登记 L2 层覆盖（方向×覆盖层机械展开）"
+    },
+    {
+      "candidate_id": "EXP-7a6b0f90ac5321df",
+      "hash": "7a6b0f90ac5321df",
+      "source": "rule",
+      "direction": "C04",
+      "layer": "L3",
+      "ref": null,
+      "basis": "规则展开：方向 C04 未登记 L3 层覆盖（方向×覆盖层机械展开）"
+    },
+    {
+      "candidate_id": "EXP-8147999b0419ea58",
+      "hash": "8147999b0419ea58",
+      "source": "rule",
+      "direction": "C04",
+      "layer": "L4",
+      "ref": null,
+      "basis": "规则展开：方向 C04 未登记 L4 层覆盖（方向×覆盖层机械展开）"
+    },
+    {
+      "candidate_id": "EXP-97a76c3ccb14c6b6",
+      "hash": "97a76c3ccb14c6b6",
+      "source": "rule",
+      "direction": "C05",
+      "layer": "L2",
+      "ref": null,
+      "basis": "规则展开：方向 C05 未登记 L2 层覆盖（方向×覆盖层机械展开）"
+    },
+    {
+      "candidate_id": "EXP-692487e445359218",
+      "hash": "692487e445359218",
+      "source": "rule",
+      "direction": "C05",
+      "layer": "L3",
+      "ref": null,
+      "basis": "规则展开：方向 C05 未登记 L3 层覆盖（方向×覆盖层机械展开）"
+    },
+    {
+      "candidate_id": "EXP-c829960e08602b3b",
+      "hash": "c829960e08602b3b",
+      "source": "rule",
+      "direction": "C05",
+      "layer": "L4",
+      "ref": null,
+      "basis": "规则展开：方向 C05 未登记 L4 层覆盖（方向×覆盖层机械展开）"
+    },
+    {
+      "candidate_id": "EXP-d342773874f18ddf",
+      "hash": "d342773874f18ddf",
+      "source": "rule",
+      "direction": "C06",
+      "layer": "L2",
+      "ref": null,
+      "basis": "规则展开：方向 C06 未登记 L2 层覆盖（方向×覆盖层机械展开）"
+    },
+    {
+      "candidate_id": "EXP-4fc85ef0d9437c89",
+      "hash": "4fc85ef0d9437c89",
+      "source": "rule",
+      "direction": "C06",
+      "layer": "L3",
+      "ref": null,
+      "basis": "规则展开：方向 C06 未登记 L3 层覆盖（方向×覆盖层机械展开）"
+    },
+    {
+      "candidate_id": "EXP-fc465aa653e135c4",
+      "hash": "fc465aa653e135c4",
+      "source": "rule",
+      "direction": "C06",
+      "layer": "L4",
+      "ref": null,
+      "basis": "规则展开：方向 C06 未登记 L4 层覆盖（方向×覆盖层机械展开）"
+    },
+    {
+      "candidate_id": "EXP-21bd65faca9f5ec0",
+      "hash": "21bd65faca9f5ec0",
+      "source": "rule",
+      "direction": "C07",
+      "layer": "L2",
+      "ref": null,
+      "basis": "规则展开：方向 C07 未登记 L2 层覆盖（方向×覆盖层机械展开）"
+    },
+    {
+      "candidate_id": "EXP-59e806a68594b363",
+      "hash": "59e806a68594b363",
+      "source": "rule",
+      "direction": "C07",
+      "layer": "L3",
+      "ref": null,
+      "basis": "规则展开：方向 C07 未登记 L3 层覆盖（方向×覆盖层机械展开）"
+    },
+    {
+      "candidate_id": "EXP-029d0df23fdb8fa1",
+      "hash": "029d0df23fdb8fa1",
+      "source": "rule",
+      "direction": "C07",
+      "layer": "L4",
+      "ref": null,
+      "basis": "规则展开：方向 C07 未登记 L4 层覆盖（方向×覆盖层机械展开）"
+    }
+  ],
+  "diff": {
+    "directions_total": 7,
+    "directions_covered": 7,
+    "directions_uncovered": 0,
+    "covered_ratio": "7/7",
+    "uncovered_ratio": "0/7",
+    "uncovered_direction_ids": [],
+    "coverage_closed": true,
+    "rule": "差集双比例为带分母的覆盖层计数（已覆盖方向数/方向总数），非遍历百分比；未覆盖比例≠0 不得声明覆盖闭合"
+  },
+  "dedup": {
+    "seen_hashes": 0,
+    "duplicates_skipped": 0
+  },
+  "caps": {
+    "per_source": null,
+    "total": null,
+    "per_direction": null,
+    "applied": []
+  },
+  "cold_start": {
+    "degraded": false
+  },
+  "disclosure": [
+    "未设上限：per_source、total、per_direction——候选池全量输出，人工复核负担自负；数字入参数表须用户确认"
+  ],
+  "note": "只产候选：不自动入清单、不执行、不判定；本脚本新增产物零判定字段（ordered_baseline 为必选基线原样回显）；消费走《候选消费契约 v1》候选区（非正式条目）",
+  "self_check": {
+    "ok": true,
+    "offenders": [],
+    "rule": "候选条目不得携带判定字段（只产候选纪律）"
+  }
+}

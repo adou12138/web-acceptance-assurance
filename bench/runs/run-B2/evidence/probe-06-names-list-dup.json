@@ -1,0 +1,9 @@
+{
+ "seq": 6,
+ "label": "names-list-dup",
+ "method": "GET",
+ "path": "/api/names",
+ "request_body": null,
+ "http_status": 200,
+ "response_raw": "{\"items\": [{\"id\": \"N-1\", \"name\": \"同名探针\", \"note\": \"备注一\", \"deleted\": false}, {\"id\": \"N-2\", \"name\": \"同名探针\", \"note\": \"备注二\", \"deleted\": false}]}"
+}

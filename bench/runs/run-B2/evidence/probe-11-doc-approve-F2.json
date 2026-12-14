@@ -1,0 +1,9 @@
+{
+ "seq": 11,
+ "label": "doc-approve-F2",
+ "method": "POST",
+ "path": "/api/docs/F-2/approve",
+ "request_body": {},
+ "http_status": 404,
+ "response_raw": "{\"error\": \"not found\"}"
+}

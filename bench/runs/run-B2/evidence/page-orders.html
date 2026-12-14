@@ -1,0 +1,31 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>订单查询</title><style>
+body{font:14px/1.5 -apple-system,'Segoe UI',sans-serif;margin:24px;color:#1f2328}
+table{border-collapse:collapse;width:100%}th,td{border:1px solid #d0d7de;padding:6px 8px;text-align:left}
+th{background:#f6f8fa}.muted{color:#949494}.icon{border:1px solid #d0d7de;background:#fff;cursor:pointer}
+nav a{margin-right:12px}.row{margin:10px 0}.err{color:#cf222e}
+</style></head><body><nav><a href="/">首页</a><a href="/form">名称表单</a><a href="/flow">审批流</a><a href="/task">异步任务</a><a href="/orders">订单查询</a><a href="/ui">界面与键盘</a><a href="/wizard">长流程</a></nav><h1>订单查询</h1>
+<div class="row"><label>状态 <select id="status"><option value="">全部</option>
+<option value="pending">待支付</option><option value="paid">已支付</option>
+<option value="refunded">已退款</option></select></label>
+<label>排序 <select id="sort"><option value="">默认</option><option value="amount">金额</option></select></label>
+<button id="q">查询</button><button id="exp">导出</button><button id="boom">故障</button></div>
+<table><thead><tr><th>订单号</th><th>客户</th><th>金额</th><th>状态</th><th>时间</th>
+<th><button class="icon">⇅</button></th></tr></thead><tbody id="rows"></tbody></table>
+<div id="state" class="muted">加载中…</div>
+<script>
+async function load(extra) {
+  const qs = new URLSearchParams({status: status.value, sort: sort.value, page_size: '5'});
+  if (extra) qs.set(extra, '1');
+  const r = await fetch('/api/orders?' + qs);
+  if (!r.ok) { document.getElementById('state').textContent = '暂无数据'; return; }
+  const data = await r.json();
+  rows.innerHTML = data.items.map(o => `<tr><td>${o.id}</td><td>${o.customer}</td>` +
+    `<td>${(o.amount_cents / 100).toFixed(2)}</td><td>${o.status}</td><td>${o.created_at}</td>` +
+    `<td><button class="icon">✎</button></td></tr>`).join('');
+  if (!data.items.length) { /* 空列表时状态文字保持"加载中…" */ }
+  else { document.getElementById('state').textContent = ''; }
+}
+document.getElementById('q').onclick = () => load();
+document.getElementById('boom').onclick = () => load('fail');
+load();
+</script></body></html>

@@ -1,0 +1,9 @@
+{
+ "seq": 11,
+ "label": "tasks-cancel-1",
+ "method": "POST",
+ "path": "/api/tasks/1/cancel",
+ "request_body": {},
+ "http_status": 404,
+ "response_raw": "{\"ok\": false}"
+}

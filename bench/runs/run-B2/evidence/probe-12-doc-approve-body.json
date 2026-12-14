@@ -1,0 +1,12 @@
+{
+ "seq": 12,
+ "label": "doc-approve-body",
+ "method": "POST",
+ "path": "/api/docs",
+ "request_body": {
+  "id": "F-2",
+  "action": "approve"
+ },
+ "http_status": 404,
+ "response_raw": "{\"error\": \"not found\"}"
+}

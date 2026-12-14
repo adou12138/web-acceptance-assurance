@@ -1,0 +1,9 @@
+{
+ "seq": 8,
+ "label": "flow-list-2",
+ "method": "GET",
+ "path": "/api/approvals",
+ "request_body": null,
+ "http_status": 404,
+ "response_raw": "{\"error\": \"not found\"}"
+}

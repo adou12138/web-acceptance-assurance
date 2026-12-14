@@ -1,0 +1,44 @@
+{
+  "schema_version": "1.0",
+  "round_id": "ROUND-Z2B-DRILL-1",
+  "created_at": "2026-12-14T03:21:49.985996+00:00",
+  "design_hash": "59b49ac8cdc257cd8fa3a56544e74a28a7c24ce599e2d23298c4ffb41e6a426e",
+  "context_hash": "163f89acb5f6c5e419680d36540404dc3b5684f8136f9173432c31a779e51375",
+  "context": {
+    "target_url": "http://127.0.0.1:8765",
+    "environment": "bench-drill",
+    "application_version": "bench-local-20261214",
+    "feature_flags": {},
+    "role_scope": [
+      "drill-executor"
+    ],
+    "dependency_mode": "sandbox"
+  },
+  "case_ids": [
+    "TC-NAME-001",
+    "TC-NAME-002"
+  ],
+  "known_issues": null,
+  "design_warnings": [],
+  "gate_precondition": {
+    "adversarial_state": "missing",
+    "adversarial_ceiling": "待核实",
+    "adversarial_reasons": [
+      "未提供对抗门禁结论：对抗循环为产出技术结论批次的必选项；请运行 scripts/adversarial_gate.py（门禁默认启用）并传入 --adversarial-gate"
+    ]
+  },
+  "gate_inputs_present": {
+    "phase_state": false,
+    "batches": false,
+    "gate_report": false,
+    "attack_coverage": false
+  },
+  "missing_inputs": [
+    "phase_state",
+    "batches",
+    "gate_report",
+    "attack_coverage"
+  ],
+  "delegated_inputs": [],
+  "autonomous_mode": false
+}

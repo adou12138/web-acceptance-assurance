@@ -1,0 +1,13 @@
+{
+ "seq": 5,
+ "label": "orders-create-dup",
+ "method": "POST",
+ "path": "/api/orders",
+ "request_body": {
+  "customer": "客户探针",
+  "amount_cents": 100,
+  "status": "pending"
+ },
+ "http_status": 409,
+ "response_raw": "{\"ok\": false, \"error\": \"请勿重复提交\"}"
+}

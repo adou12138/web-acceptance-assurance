@@ -1,0 +1,12 @@
+{
+ "seq": 2,
+ "label": "names-create",
+ "method": "POST",
+ "path": "/api/names",
+ "request_body": {
+  "name": "探针甲",
+  "note": ""
+ },
+ "http_status": 200,
+ "response_raw": "{\"ok\": true, \"id\": \"N-1\"}"
+}

@@ -1,0 +1,9 @@
+{
+ "seq": 13,
+ "label": "rm-0",
+ "method": "DELETE",
+ "path": "/api/names/N-1",
+ "request_body": null,
+ "http_status": 200,
+ "response_raw": "{\"ok\": true, \"undo\": true}"
+}

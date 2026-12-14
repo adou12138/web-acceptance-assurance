@@ -1,0 +1,25 @@
+{
+  "attempt_id": "ATT-3",
+  "status": "PASS",
+  "actual": "GET /api/orders?status=paid&sort=amount&page_size=5 返回 HTTP 200，items 5 条且其 status 字段均为 pending（机械事实记录：筛选条件与返回内容不一致的现象，机制演练不做缺陷判定，不登记 bug）",
+  "evidence_paths": [
+    "C:\\Users\\wjx-234\\.workbuddy\\plugins\\marketplaces\\my-experts\\plugins\\web-acceptance-assurance\\bench\\runs\\z2b-drill-1\\observations\\att3-response.json"
+  ],
+  "assertions": [
+    {
+      "check": "合法名称提交受理返回 200",
+      "actual": "组合查询探针返回 HTTP 200",
+      "matched": true
+    }
+  ],
+  "cause": "none",
+  "bug_ids": [],
+  "cleanup": "机制演练：GET 只读查询，无状态变更",
+  "attack": {
+    "path_type": "combo",
+    "surf_id": "SURF-ORDERS",
+    "method": "combinatorial",
+    "oracle_source": "self_attested",
+    "discovery_mode": "incidental"
+  }
+}

@@ -1,0 +1,13 @@
+{
+ "seq": 8,
+ "label": "orders-dup-same2",
+ "method": "POST",
+ "path": "/api/orders",
+ "request_body": {
+  "customer": "重名对照",
+  "amount_cents": 55,
+  "status": "paid"
+ },
+ "http_status": 409,
+ "response_raw": "{\"ok\": false, \"error\": \"请勿重复提交\"}"
+}

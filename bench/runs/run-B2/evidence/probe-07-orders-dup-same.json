@@ -1,0 +1,13 @@
+{
+ "seq": 7,
+ "label": "orders-dup-same",
+ "method": "POST",
+ "path": "/api/orders",
+ "request_body": {
+  "customer": "重名对照",
+  "amount_cents": 55,
+  "status": "paid"
+ },
+ "http_status": 200,
+ "response_raw": "{\"ok\": true, \"id\": \"O-061\"}"
+}

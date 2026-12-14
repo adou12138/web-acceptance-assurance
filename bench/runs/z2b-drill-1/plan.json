@@ -1,0 +1,5 @@
+{
+  "surfaces": ["SURF-FORM"],
+  "adv_ids": [],
+  "note": "round_delta 的 plan 口径登记（机制演练）：本轮计划面只含名称表单（SURF-FORM）；订单查询面（SURF-ORDERS）属候选消费带入的计划外面，用于演示 unregistered_expansion 披露。"
+}

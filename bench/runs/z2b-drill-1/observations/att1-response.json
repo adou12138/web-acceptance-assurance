@@ -1,0 +1,9 @@
+{
+ "probe": "POST /api/names",
+ "request": {
+  "name": "演练名称甲",
+  "note": ""
+ },
+ "http_status": 200,
+ "response": "{\"ok\": true, \"id\": \"N-1\"}"
+}

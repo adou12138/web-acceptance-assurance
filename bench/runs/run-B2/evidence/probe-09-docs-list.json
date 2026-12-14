@@ -1,0 +1,9 @@
+{
+ "seq": 9,
+ "label": "docs-list",
+ "method": "GET",
+ "path": "/api/docs",
+ "request_body": null,
+ "http_status": 404,
+ "response_raw": "{\"error\": \"not found\"}"
+}

@@ -1,0 +1,9 @@
+{
+ "seq": 10,
+ "label": "t-/api/total",
+ "method": "GET",
+ "path": "/api/total",
+ "request_body": null,
+ "http_status": 404,
+ "response_raw": "{\"error\": \"not found\"}"
+}

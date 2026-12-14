@@ -1,0 +1,9 @@
+{
+ "seq": 11,
+ "label": "g-GET-/api/canary",
+ "method": "GET",
+ "path": "/api/canary",
+ "request_body": null,
+ "http_status": 404,
+ "response_raw": "{\"error\": \"not found\"}"
+}

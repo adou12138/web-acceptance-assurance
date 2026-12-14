@@ -1,0 +1,9 @@
+{
+ "seq": 5,
+ "label": "names-delete-1",
+ "method": "DELETE",
+ "path": "/api/names/1",
+ "request_body": null,
+ "http_status": 404,
+ "response_raw": "{\"ok\": false}"
+}

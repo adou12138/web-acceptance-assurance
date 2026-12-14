@@ -1,0 +1,10 @@
+# 砺衡工作区自动生成（凭据与体积产物不入库；需归档的证据请显式 git add -f）
+.auth/
+*.storage.json
+*.png
+*.jpg
+*.jpeg
+*.webm
+*.har
+*.zip
+*.log

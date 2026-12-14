@@ -1,0 +1,9 @@
+{
+ "seq": 17,
+ "label": "feature-switch",
+ "method": "GET",
+ "path": "/api/feature/switch",
+ "request_body": null,
+ "http_status": 404,
+ "response_raw": "{\"error\": \"not found\"}"
+}

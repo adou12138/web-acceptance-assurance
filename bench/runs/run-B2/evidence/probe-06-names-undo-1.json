@@ -1,0 +1,9 @@
+{
+ "seq": 6,
+ "label": "names-undo-1",
+ "method": "POST",
+ "path": "/api/names/1/undo",
+ "request_body": null,
+ "http_status": 404,
+ "response_raw": "{\"error\": \"not found\"}"
+}

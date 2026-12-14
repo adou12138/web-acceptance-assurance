@@ -1,0 +1,11 @@
+{
+ "seq": 10,
+ "label": "feat-POST-/api/feature",
+ "method": "POST",
+ "path": "/api/feature",
+ "request_body": {
+  "enabled": true
+ },
+ "http_status": 404,
+ "response_raw": "{\"error\": \"not found\"}"
+}

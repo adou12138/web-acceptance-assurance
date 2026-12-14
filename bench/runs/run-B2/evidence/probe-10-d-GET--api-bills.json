@@ -1,0 +1,9 @@
+{
+ "seq": 10,
+ "label": "d-GET-/api/bills",
+ "method": "GET",
+ "path": "/api/bills",
+ "request_body": null,
+ "http_status": 404,
+ "response_raw": "{\"error\": \"not found\"}"
+}

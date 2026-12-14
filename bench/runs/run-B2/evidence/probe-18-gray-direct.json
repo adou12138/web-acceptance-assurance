@@ -1,0 +1,9 @@
+{
+ "seq": 18,
+ "label": "gray-direct",
+ "method": "GET",
+ "path": "/api/gray/endpoint",
+ "request_body": null,
+ "http_status": 404,
+ "response_raw": "{\"error\": \"not found\"}"
+}

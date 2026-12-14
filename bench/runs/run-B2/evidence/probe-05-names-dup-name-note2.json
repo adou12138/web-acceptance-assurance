@@ -1,0 +1,12 @@
+{
+ "seq": 5,
+ "label": "names-dup-name-note2",
+ "method": "POST",
+ "path": "/api/names",
+ "request_body": {
+  "name": "同名探针",
+  "note": "备注二"
+ },
+ "http_status": 200,
+ "response_raw": "{\"ok\": true, \"id\": \"N-2\"}"
+}

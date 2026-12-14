@@ -1,0 +1,9 @@
+{
+ "seq": 18,
+ "label": "task-poll-0",
+ "method": "GET",
+ "path": "/api/tasks/T-2",
+ "request_body": null,
+ "http_status": 200,
+ "response_raw": "{\"id\": \"T-2\", \"status\": \"running\", \"result\": {\"rows\": 42}, \"cancelled\": false}"
+}

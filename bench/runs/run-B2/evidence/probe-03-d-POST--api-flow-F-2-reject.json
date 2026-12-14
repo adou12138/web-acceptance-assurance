@@ -1,0 +1,9 @@
+{
+ "seq": 3,
+ "label": "d-POST-/api/flow/F-2/reject",
+ "method": "POST",
+ "path": "/api/flow/F-2/reject",
+ "request_body": {},
+ "http_status": 404,
+ "response_raw": "{\"error\": \"not found\"}"
+}

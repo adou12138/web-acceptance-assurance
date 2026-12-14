@@ -1,0 +1,13 @@
+{
+ "seq": 4,
+ "label": "orders-create",
+ "method": "POST",
+ "path": "/api/orders",
+ "request_body": {
+  "customer": "客户探针",
+  "amount_cents": 100,
+  "status": "pending"
+ },
+ "http_status": 200,
+ "response_raw": "{\"ok\": true, \"id\": \"O-061\"}"
+}

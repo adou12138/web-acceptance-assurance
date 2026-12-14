@@ -1,0 +1,12 @@
+{
+ "seq": 6,
+ "label": "d-POST-/api/approvals",
+ "method": "POST",
+ "path": "/api/approvals",
+ "request_body": {
+  "id": "F-2",
+  "status": "approved"
+ },
+ "http_status": 404,
+ "response_raw": "{\"error\": \"not found\"}"
+}

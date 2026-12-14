@@ -1,0 +1,9 @@
+{
+ "seq": 16,
+ "label": "g-GET-/api/grayed",
+ "method": "GET",
+ "path": "/api/grayed",
+ "request_body": null,
+ "http_status": 404,
+ "response_raw": "{\"error\": \"not found\"}"
+}

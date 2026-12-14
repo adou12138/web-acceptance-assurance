@@ -1,0 +1,12 @@
+{
+ "seq": 7,
+ "label": "names-create-a2",
+ "method": "POST",
+ "path": "/api/names",
+ "request_body": {
+  "name": "重名探针",
+  "note": ""
+ },
+ "http_status": 409,
+ "response_raw": "{\"ok\": false, \"error\": \"请勿重复提交\"}"
+}

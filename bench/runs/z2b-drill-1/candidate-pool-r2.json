@@ -1,0 +1,73 @@
+{
+  "tool_version": 1,
+  "generated_at": "2026-12-14T11:24:13+08:00",
+  "merge": {
+    "rule": "B6 汇流：ordered 全量必选、只排序不剔除（基线原样保留）；候选池按上限补充在后；不跳过首项对关键路径六类强制、非关键路径披露",
+    "ordered_baseline": [
+      {
+        "id": "EX-DRILL-001",
+        "risk": "high",
+        "linked_fail": false,
+        "case_id": "TC-NAME-001",
+        "reason": "可执行（high 风险）"
+      },
+      {
+        "id": "EX-DRILL-002",
+        "risk": "high",
+        "linked_fail": false,
+        "case_id": "TC-NAME-002",
+        "reason": "可执行（high 风险）"
+      },
+      {
+        "id": "EX-DRILL-003",
+        "risk": "medium",
+        "linked_fail": false,
+        "case_id": null,
+        "reason": "可执行（medium 风险）"
+      },
+      {
+        "id": "EX-DRILL-004",
+        "risk": "medium",
+        "linked_fail": false,
+        "case_id": null,
+        "reason": "可执行（medium 风险）"
+      }
+    ],
+    "ordered_baseline_count": 4,
+    "candidate_pool": []
+  },
+  "candidates": [],
+  "diff": {
+    "directions_total": 7,
+    "directions_covered": 7,
+    "directions_uncovered": 0,
+    "covered_ratio": "7/7",
+    "uncovered_ratio": "0/7",
+    "uncovered_direction_ids": [],
+    "coverage_closed": true,
+    "rule": "差集双比例为带分母的覆盖层计数（已覆盖方向数/方向总数），非遍历百分比；未覆盖比例≠0 不得声明覆盖闭合"
+  },
+  "dedup": {
+    "seen_hashes": 20,
+    "duplicates_skipped": 20
+  },
+  "caps": {
+    "per_source": null,
+    "total": null,
+    "per_direction": null,
+    "applied": []
+  },
+  "cold_start": {
+    "degraded": false
+  },
+  "disclosure": [
+    "未设上限：per_source、total、per_direction——候选池全量输出，人工复核负担自负；数字入参数表须用户确认",
+    "历史哈希去重：跳过 20 条已见候选"
+  ],
+  "note": "只产候选：不自动入清单、不执行、不判定；本脚本新增产物零判定字段（ordered_baseline 为必选基线原样回显）；消费走《候选消费契约 v1》候选区（非正式条目）",
+  "self_check": {
+    "ok": true,
+    "offenders": [],
+    "rule": "候选条目不得携带判定字段（只产候选纪律）"
+  }
+}

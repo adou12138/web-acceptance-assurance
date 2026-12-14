@@ -1,0 +1,9 @@
+{
+ "seq": 11,
+ "label": "q-/api/usage",
+ "method": "GET",
+ "path": "/api/usage",
+ "request_body": null,
+ "http_status": 404,
+ "response_raw": "{\"error\": \"not found\"}"
+}

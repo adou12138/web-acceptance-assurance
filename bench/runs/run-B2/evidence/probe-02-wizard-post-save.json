@@ -1,0 +1,11 @@
+{
+ "seq": 2,
+ "label": "wizard-post-save",
+ "method": "POST",
+ "path": "/api/wizard",
+ "request_body": {
+  "to": "回显探针"
+ },
+ "http_status": 200,
+ "response_raw": "{\"ok\": true}"
+}

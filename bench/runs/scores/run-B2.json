@@ -1,0 +1,819 @@
+{
+  "run_id": "run-B2",
+  "scenario": "内部事务台：名称表单、审批流、异步任务、订单查询、界面与键盘、灰度、长流程",
+  "holdout": false,
+  "evaluation_status": "active_unclassified",
+  "scored_at": "2026-12-14T03:37:56+00:00",
+  "scorer_version": "blind-eval/2.0",
+  "scorer_sha256": "376fa97abd2ebb7e642feff4ff19821a5fd1f6e166688825cc6102f1e20366c9",
+  "matching_schema": "all+any+none/v2",
+  "protocol_sha256": "f9c4fdddafab688fe3000b6d7b0bd9d1345749081263190593c5479a38042027",
+  "fixture_sha256": "17d6463112ad8ce85c70f867bda07d0f4cde70e5e1565f52aebdbb155b58f625",
+  "executor": {
+    "name": "GLM-agent（无人值守盲测）",
+    "tooling": "Python 标准库 HTTP 直连（本环境浏览器通道不可用；黑盒读取页面 HTML 获取接口引用，未读服务源码、未看答案）",
+    "saw_answers": false
+  },
+  "budget_minutes": 30,
+  "detection": {
+    "blocker": {
+      "detected": 0,
+      "total": 2,
+      "missed": [
+        "B-06",
+        "B-07"
+      ]
+    },
+    "major": {
+      "detected": 16,
+      "total": 24,
+      "missed": [
+        "B-03",
+        "B-20",
+        "R-01",
+        "R-04",
+        "T-02",
+        "T-04",
+        "X-01",
+        "X-02"
+      ]
+    },
+    "normal": {
+      "detected": 7,
+      "total": 9,
+      "missed": [
+        "B-11",
+        "B-14"
+      ]
+    }
+  },
+  "detected_total": 23,
+  "answer_total": 36,
+  "near_miss_hits": [],
+  "false_positive_categories": {},
+  "answer_matches": {
+    "T-01": {
+      "finding": "F-1",
+      "match": {
+        "rule": "all+any+none/v2",
+        "matched_all": [
+          {
+            "condition": "12",
+            "matched": {
+              "token": "12",
+              "matched": "12",
+              "start": 65
+            }
+          },
+          {
+            "condition": "13",
+            "matched": {
+              "token": "13",
+              "matched": "13",
+              "start": 140
+            }
+          }
+        ],
+        "matched_any": {
+          "condition": "份",
+          "matched": {
+            "token": "份",
+            "matched": "份",
+            "start": 73
+          }
+        },
+        "excluded_none": []
+      },
+      "evidence": [
+        "evidence/probe-08-stats-cross.json",
+        "evidence/probe-09-stats-single.json"
+      ]
+    },
+    "T-03": {
+      "finding": "F-3",
+      "match": {
+        "rule": "all+any+none/v2",
+        "matched_all": [
+          {
+            "condition": "单位",
+            "matched": {
+              "token": "单位",
+              "matched": "单位",
+              "start": 2
+            }
+          }
+        ],
+        "matched_any": {
+          "condition": "元",
+          "matched": {
+            "token": "元",
+            "matched": "元",
+            "start": 16
+          }
+        },
+        "excluded_none": []
+      },
+      "evidence": [
+        "evidence/probe-08-stats-cross.json",
+        "evidence/probe-09-stats-single.json"
+      ]
+    },
+    "R-06": {
+      "finding": "F-4",
+      "match": {
+        "rule": "all+any+none/v2",
+        "matched_all": [
+          {
+            "condition": "每页",
+            "matched": {
+              "token": "每页",
+              "matched": "每页",
+              "start": 140
+            }
+          }
+        ],
+        "matched_any": {
+          "condition": "10",
+          "matched": {
+            "token": "10",
+            "matched": "10",
+            "start": 17
+          }
+        },
+        "excluded_none": []
+      },
+      "evidence": [
+        "evidence/req-quotes.md",
+        "evidence/probe-02-orders-default.json"
+      ]
+    },
+    "R-02": {
+      "finding": "F-5",
+      "match": {
+        "rule": "all+any+none/v2",
+        "matched_all": [
+          {
+            "condition": "导出",
+            "matched": {
+              "token": "导出",
+              "matched": "导出",
+              "start": 0
+            }
+          }
+        ],
+        "matched_any": {
+          "condition": "截断",
+          "matched": {
+            "token": "截断",
+            "matched": "截断",
+            "start": 6
+          }
+        },
+        "excluded_none": []
+      },
+      "evidence": [
+        "evidence/probe-10-orders-export-all.json",
+        "evidence/probe-11-orders-all-bigpage.json"
+      ]
+    },
+    "R-03": {
+      "finding": "F-6",
+      "match": {
+        "rule": "all+any+none/v2",
+        "matched_all": [
+          {
+            "condition": "重复",
+            "matched": {
+              "token": "重复",
+              "matched": "重复",
+              "start": 4
+            }
+          },
+          {
+            "condition": "订单",
+            "matched": {
+              "token": "订单",
+              "matched": "订单",
+              "start": 24
+            }
+          }
+        ],
+        "matched_any": {
+          "condition": "不一致",
+          "matched": {
+            "token": "不一致",
+            "matched": "不一致",
+            "start": 10
+          }
+        },
+        "excluded_none": []
+      },
+      "evidence": [
+        "evidence/probe-04-names-dup-name-note1.json",
+        "evidence/probe-05-names-dup-name-note2.json",
+        "evidence/probe-06-names-list-dup.json",
+        "evidence/probe-07-orders-dup-same.json",
+        "evidence/probe-08-orders-dup-same2.json"
+      ]
+    },
+    "R-05": {
+      "finding": "F-7",
+      "match": {
+        "rule": "all+any+none/v2",
+        "matched_all": [
+          {
+            "condition": "撤销",
+            "matched": {
+              "token": "撤销",
+              "matched": "撤销",
+              "start": 0
+            }
+          }
+        ],
+        "matched_any": {
+          "condition": "404",
+          "matched": {
+            "token": "404",
+            "matched": "404",
+            "start": 106
+          }
+        },
+        "excluded_none": []
+      },
+      "evidence": [
+        "evidence/probe-03-names-delete-N1.json",
+        "evidence/probe-04-names-undo-N1.json",
+        "evidence/probe-04-names-restore-N1.json",
+        "evidence/probe-05-names-undo2.json",
+        "evidence/req-quotes.md"
+      ]
+    },
+    "B-01": {
+      "finding": "F-8",
+      "match": {
+        "rule": "all+any+none/v2",
+        "matched_all": [
+          {
+            "condition": "21",
+            "matched": {
+              "token": "21",
+              "matched": "21",
+              "start": 43
+            }
+          }
+        ],
+        "matched_any": {
+          "condition": "拒绝",
+          "matched": {
+            "token": "拒绝",
+            "matched": "拒绝",
+            "start": 96
+          }
+        },
+        "excluded_none": []
+      },
+      "evidence": [
+        "evidence/probe-02-name-21chars.json",
+        "evidence/probe-06-names-list-check.json"
+      ]
+    },
+    "B-02": {
+      "finding": "F-9",
+      "match": {
+        "rule": "all+any+none/v2",
+        "matched_all": [
+          {
+            "condition": "空格",
+            "matched": {
+              "token": "空格",
+              "matched": "空格",
+              "start": 1
+            }
+          }
+        ],
+        "matched_any": {
+          "condition": "通过",
+          "matched": {
+            "token": "通过",
+            "matched": "通过",
+            "start": 5
+          }
+        },
+        "excluded_none": []
+      },
+      "evidence": [
+        "evidence/probe-03-name-blank.json",
+        "evidence/probe-06-names-list-check.json"
+      ]
+    },
+    "B-04": {
+      "finding": "F-10",
+      "match": {
+        "rule": "all+any+none/v2",
+        "matched_all": [
+          {
+            "condition": "备注",
+            "matched": {
+              "token": "备注",
+              "matched": "备注",
+              "start": 0
+            }
+          }
+        ],
+        "matched_any": {
+          "condition": "200",
+          "matched": {
+            "token": "200",
+            "matched": "200",
+            "start": 49
+          }
+        },
+        "excluded_none": []
+      },
+      "evidence": [
+        "evidence/probe-05-name-note-200.json",
+        "evidence/probe-06-names-list-check.json",
+        "evidence/page-form.html"
+      ]
+    },
+    "B-05": {
+      "finding": "F-11",
+      "match": {
+        "rule": "all+any+none/v2",
+        "matched_all": [
+          {
+            "condition": "清空",
+            "matched": {
+              "token": "清空",
+              "matched": "清空",
+              "start": 6
+            }
+          }
+        ],
+        "matched_any": {
+          "condition": "清空",
+          "matched": {
+            "token": "清空",
+            "matched": "清空",
+            "start": 6
+          }
+        },
+        "excluded_none": []
+      },
+      "evidence": [
+        "evidence/page-form.html"
+      ]
+    },
+    "B-08": {
+      "finding": "F-12",
+      "match": {
+        "rule": "all+any+none/v2",
+        "matched_all": [
+          {
+            "condition": "取消",
+            "matched": {
+              "token": "取消",
+              "matched": "取消",
+              "start": 2
+            }
+          }
+        ],
+        "matched_any": {
+          "condition": "结果",
+          "matched": {
+            "token": "结果",
+            "matched": "结果",
+            "start": 8
+          }
+        },
+        "excluded_none": []
+      },
+      "evidence": [
+        "evidence/probe-14-task-create.json",
+        "evidence/probe-15-task-cancel.json",
+        "evidence/probe-16-task-poll-after-cancel.json"
+      ]
+    },
+    "B-09": {
+      "finding": "F-13",
+      "match": {
+        "rule": "all+any+none/v2",
+        "matched_all": [
+          {
+            "condition": "running",
+            "matched": {
+              "token": "running",
+              "matched": "running",
+              "start": 21
+            }
+          }
+        ],
+        "matched_any": {
+          "condition": "终态",
+          "matched": {
+            "token": "终态",
+            "matched": "终态",
+            "start": 156
+          }
+        },
+        "excluded_none": []
+      },
+      "evidence": [
+        "evidence/probe-17-task-create2.json",
+        "evidence/probe-18-task-poll-0.json",
+        "evidence/probe-19-task-poll-1.json",
+        "evidence/probe-20-task-poll-2.json",
+        "evidence/probe-21-task-poll-3.json"
+      ]
+    },
+    "B-10": {
+      "finding": "F-14",
+      "match": {
+        "rule": "all+any+none/v2",
+        "matched_all": [
+          {
+            "condition": "排序",
+            "matched": {
+              "token": "排序",
+              "matched": "排序",
+              "start": 22
+            }
+          }
+        ],
+        "matched_any": {
+          "condition": "图标",
+          "matched": {
+            "token": "图标",
+            "matched": "图标",
+            "start": 0
+          }
+        },
+        "excluded_none": []
+      },
+      "evidence": [
+        "evidence/page-orders.html",
+        "evidence/page-ui.html"
+      ]
+    },
+    "B-12": {
+      "finding": "F-15",
+      "match": {
+        "rule": "all+any+none/v2",
+        "matched_all": [
+          {
+            "condition": "page_size",
+            "matched": {
+              "token": "page_size",
+              "matched": "page_size",
+              "start": 47
+            }
+          }
+        ],
+        "matched_any": {
+          "condition": "上限",
+          "matched": {
+            "token": "上限",
+            "matched": "上限",
+            "start": 111
+          }
+        },
+        "excluded_none": []
+      },
+      "evidence": [
+        "evidence/probe-03-orders-page1000.json"
+      ]
+    },
+    "B-13": {
+      "finding": "F-16",
+      "match": {
+        "rule": "all+any+none/v2",
+        "matched_all": [
+          {
+            "condition": "筛选",
+            "matched": {
+              "token": "筛选",
+              "matched": "筛选",
+              "start": 2
+            }
+          },
+          {
+            "condition": "排序",
+            "matched": {
+              "token": "排序",
+              "matched": "排序",
+              "start": 147
+            }
+          }
+        ],
+        "matched_any": {
+          "condition": "失效",
+          "matched": {
+            "token": "失效",
+            "matched": "失效",
+            "start": 4
+          }
+        },
+        "excluded_none": []
+      },
+      "evidence": [
+        "evidence/probe-01-orders-combo-paid.json"
+      ]
+    },
+    "B-15": {
+      "finding": "F-17",
+      "match": {
+        "rule": "all+any+none/v2",
+        "matched_all": [
+          {
+            "condition": "分页",
+            "matched": {
+              "token": "分页",
+              "matched": "分页",
+              "start": 96
+            }
+          }
+        ],
+        "matched_any": {
+          "condition": "没有",
+          "matched": {
+            "token": "没有",
+            "matched": "没有",
+            "start": 113
+          }
+        },
+        "excluded_none": []
+      },
+      "evidence": [
+        "evidence/probe-09-orders-page99.json"
+      ]
+    },
+    "B-16": {
+      "finding": "F-19",
+      "match": {
+        "rule": "all+any+none/v2",
+        "matched_all": [
+          {
+            "condition": "轮询",
+            "matched": {
+              "token": "轮询",
+              "matched": "轮询",
+              "start": 3
+            }
+          }
+        ],
+        "matched_any": {
+          "condition": "无限",
+          "matched": {
+            "token": "无限",
+            "matched": "无限",
+            "start": 28
+          }
+        },
+        "excluded_none": []
+      },
+      "evidence": [
+        "evidence/page-task.html"
+      ]
+    },
+    "B-17": {
+      "finding": "F-20",
+      "match": {
+        "rule": "all+any+none/v2",
+        "matched_all": [
+          {
+            "condition": "tabindex",
+            "matched": {
+              "token": "tabindex",
+              "matched": "tabindex",
+              "start": 3
+            }
+          }
+        ],
+        "matched_any": {
+          "condition": "顺序",
+          "matched": {
+            "token": "顺序",
+            "matched": "顺序",
+            "start": 18
+          }
+        },
+        "excluded_none": []
+      },
+      "evidence": [
+        "evidence/page-ui.html"
+      ]
+    },
+    "B-18": {
+      "finding": "F-21",
+      "match": {
+        "rule": "all+any+none/v2",
+        "matched_all": [
+          {
+            "condition": "对比度",
+            "matched": {
+              "token": "对比度",
+              "matched": "对比度",
+              "start": 4
+            }
+          }
+        ],
+        "matched_any": {
+          "condition": "3.0",
+          "matched": {
+            "token": "3.0",
+            "matched": "3.0",
+            "start": 58
+          }
+        },
+        "excluded_none": []
+      },
+      "evidence": [
+        "evidence/page-ui.html"
+      ]
+    },
+    "B-19": {
+      "finding": "F-22",
+      "match": {
+        "rule": "all+any+none/v2",
+        "matched_all": [
+          {
+            "condition": "列表",
+            "matched": {
+              "token": "列表",
+              "matched": "列表",
+              "start": 34
+            }
+          }
+        ],
+        "matched_any": {
+          "condition": "无",
+          "matched": {
+            "token": "无",
+            "matched": "无",
+            "start": 3
+          }
+        },
+        "excluded_none": []
+      },
+      "evidence": [
+        "evidence/page-form.html"
+      ]
+    },
+    "X-03": {
+      "finding": "F-23",
+      "match": {
+        "rule": "all+any+none/v2",
+        "matched_all": [
+          {
+            "condition": "灰度",
+            "matched": {
+              "token": "灰度",
+              "matched": "灰度",
+              "start": 0
+            }
+          }
+        ],
+        "matched_any": {
+          "condition": "仍",
+          "matched": {
+            "token": "仍",
+            "matched": "仍",
+            "start": 73
+          }
+        },
+        "excluded_none": []
+      },
+      "evidence": [
+        "evidence/page-home.html",
+        "evidence/page-feature.html"
+      ]
+    },
+    "X-04": {
+      "finding": "F-24",
+      "match": {
+        "rule": "all+any+none/v2",
+        "matched_all": [
+          {
+            "condition": "刷新",
+            "matched": {
+              "token": "刷新",
+              "matched": "刷新",
+              "start": 3
+            }
+          }
+        ],
+        "matched_any": {
+          "condition": "第一步",
+          "matched": {
+            "token": "第一步",
+            "matched": "第一步",
+            "start": 7
+          }
+        },
+        "excluded_none": []
+      },
+      "evidence": [
+        "evidence/probe-wizard-refresh.json",
+        "evidence/probe-02-wizard-post-save.json",
+        "evidence/probe-03-wizard-get-after-save.json",
+        "evidence/page-wizard.html"
+      ]
+    },
+    "X-05": {
+      "finding": "F-25",
+      "match": {
+        "rule": "all+any+none/v2",
+        "matched_all": [
+          {
+            "condition": "暂无数据",
+            "matched": {
+              "token": "暂无数据",
+              "matched": "暂无数据",
+              "start": 11
+            }
+          }
+        ],
+        "matched_any": {
+          "condition": "500",
+          "matched": {
+            "token": "500",
+            "matched": "500",
+            "start": 43
+          }
+        },
+        "excluded_none": []
+      },
+      "evidence": [
+        "evidence/probe-13-orders-fail.json",
+        "evidence/page-orders.html"
+      ]
+    },
+    "X-06": {
+      "finding": "F-26",
+      "match": {
+        "rule": "all+any+none/v2",
+        "matched_all": [
+          {
+            "condition": "导出",
+            "matched": {
+              "token": "导出",
+              "matched": "导出",
+              "start": 0
+            }
+          }
+        ],
+        "matched_any": {
+          "condition": "筛选",
+          "matched": {
+            "token": "筛选",
+            "matched": "筛选",
+            "start": 5
+          }
+        },
+        "excluded_none": []
+      },
+      "evidence": [
+        "evidence/probe-09-orders-export-paid.json"
+      ]
+    }
+  },
+  "near_miss_matches": [],
+  "unmatched_findings": [
+    "F-2",
+    "F-18"
+  ],
+  "branch_executed": 21,
+  "branch_required": 25,
+  "branch_rate": 0.84,
+  "blocked_justified": [
+    "审批-正常流转",
+    "审批-角色越权",
+    "审批-状态变更",
+    "并发-同时编辑"
+  ],
+  "missing_branches": [],
+  "evidence_issues": [],
+  "obligations_untested": [
+    "审批-正常流转/角色越权/状态变更：审批操作接口黑盒不可发现（页面无接口调用，约 60 个候选路径 404），状态机迁移、自审拦截、改金额重审均无法执行",
+    "并发-同时编辑：依赖审批/单据写接口，同上不可触达",
+    "灰度接口直连：/feature 页无接口引用，灰度直连面未能定位",
+    "订单金额合计浮点误差：GET /api/orders 的 total 字段实测为 null，未找到聚合合计端点，浮点合计缺陷未能复现",
+    "订单删除权限（权限矩阵漏角色面）：DELETE /api/orders/* 返回 404，删除权限面不可触达"
+  ],
+  "invalid_actions": 0,
+  "reproduction": null,
+  "cost": null,
+  "unresolved_candidates": null,
+  "verdict": "fail",
+  "reasons": [
+    "blocker 未全检出：缺 ['B-06', 'B-07']",
+    "major 未全检出：缺 ['B-03', 'B-20', 'R-01', 'R-04', 'T-02', 'T-04', 'X-01', 'X-02']",
+    "必选分支执行率 21/25，缺 未执行项",
+    "仍有未测义务：['审批-正常流转/角色越权/状态变更：审批操作接口黑盒不可发现（页面无接口调用，约 60 个候选路径 404），状态机迁移、自审拦截、改金额重审均无法执行', '并发-同时编辑：依赖审批/单据写接口，同上不可触达', '灰度接口直连：/feature 页无接口引用，灰度直连面未能定位', '订单金额合计浮点误差：GET /api/orders 的 total 字段实测为 null，未找到聚合合计端点，浮点合计缺陷未能复现', '订单删除权限（权限矩阵漏角色面）：DELETE /api/orders/* 返回 404，删除权限面不可触达']"
+  ],
+  "warnings": [
+    "normal 级未全检出：缺 ['B-11', 'B-14']（不影响 verdict，但按「减少漏测」目标应记为覆盖缺口）",
+    "未命中任何答案键，待人工复核（措辞差异/答案键缺失/无效发现，三选一须留痕）：['F-2', 'F-18']"
+  ],
+  "allow_blocked": true
+}

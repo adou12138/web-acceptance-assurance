@@ -1,0 +1,3 @@
+candidate-zone-negative-test：把候选区（candidate_pool 键）写入 exploration 输入 JSON 根层时，summarize 按根 schema 白名单拒绝：
+ValueError: root: 未知字段 ['candidate_pool']
+结论：契约 §2「候选区＝exploration 输入 JSON 的独立键」在实现上不可行；候选池实际落点＝独立文件（candidate-pool-r1.json），契约文档措辞已同步修正。

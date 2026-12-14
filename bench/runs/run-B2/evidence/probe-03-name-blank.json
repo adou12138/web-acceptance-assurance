@@ -1,0 +1,12 @@
+{
+ "seq": 3,
+ "label": "name-blank",
+ "method": "POST",
+ "path": "/api/names",
+ "request_body": {
+  "name": "   ",
+  "note": ""
+ },
+ "http_status": 200,
+ "response_raw": "{\"ok\": true, \"id\": \"N-2\"}"
+}

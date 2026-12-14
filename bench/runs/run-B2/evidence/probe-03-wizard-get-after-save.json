@@ -1,0 +1,9 @@
+{
+ "seq": 3,
+ "label": "wizard-get-after-save",
+ "method": "GET",
+ "path": "/api/wizard",
+ "request_body": null,
+ "http_status": 200,
+ "response_raw": "{\"saved\": {\"to\": \"回显探针\"}}"
+}

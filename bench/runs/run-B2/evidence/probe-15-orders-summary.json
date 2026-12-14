@@ -1,0 +1,9 @@
+{
+ "seq": 15,
+ "label": "orders-summary",
+ "method": "GET",
+ "path": "/api/summary",
+ "request_body": null,
+ "http_status": 404,
+ "response_raw": "{\"error\": \"not found\"}"
+}

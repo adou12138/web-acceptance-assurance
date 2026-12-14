@@ -1,0 +1,9 @@
+{
+ "seq": 13,
+ "label": "r-/api/routes",
+ "method": "GET",
+ "path": "/api/routes",
+ "request_body": null,
+ "http_status": 404,
+ "response_raw": "{\"error\": \"not found\"}"
+}

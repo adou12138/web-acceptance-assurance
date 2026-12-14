@@ -1,0 +1,9 @@
+{
+ "seq": 16,
+ "label": "logs",
+ "method": "GET",
+ "path": "/api/logs",
+ "request_body": null,
+ "http_status": 404,
+ "response_raw": "{\"error\": \"not found\"}"
+}

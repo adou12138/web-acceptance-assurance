@@ -1,0 +1,9 @@
+{
+ "seq": 10,
+ "label": "flow-post",
+ "method": "POST",
+ "path": "/api/flow",
+ "request_body": {},
+ "http_status": 404,
+ "response_raw": "{\"error\": \"not found\"}"
+}

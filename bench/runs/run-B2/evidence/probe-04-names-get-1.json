@@ -1,0 +1,9 @@
+{
+ "seq": 4,
+ "label": "names-get-1",
+ "method": "GET",
+ "path": "/api/names/1",
+ "request_body": null,
+ "http_status": 404,
+ "response_raw": "{\"error\": \"not found\"}"
+}

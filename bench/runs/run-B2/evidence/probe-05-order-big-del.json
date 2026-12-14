@@ -1,0 +1,9 @@
+{
+ "seq": 5,
+ "label": "order-big-del",
+ "method": "DELETE",
+ "path": "/api/orders/O-061",
+ "request_body": null,
+ "http_status": 404,
+ "response_raw": "{\"error\": \"not found\"}"
+}

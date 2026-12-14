@@ -1,0 +1,9 @@
+{
+ "seq": 16,
+ "label": "task-poll-after-cancel",
+ "method": "GET",
+ "path": "/api/tasks/T-1",
+ "request_body": null,
+ "http_status": 200,
+ "response_raw": "{\"id\": \"T-1\", \"status\": \"cancelled\", \"result\": {\"rows\": 42}, \"cancelled\": true}"
+}

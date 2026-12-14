@@ -1,0 +1,18 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>异步任务</title><style>
+body{font:14px/1.5 -apple-system,'Segoe UI',sans-serif;margin:24px;color:#1f2328}
+table{border-collapse:collapse;width:100%}th,td{border:1px solid #d0d7de;padding:6px 8px;text-align:left}
+th{background:#f6f8fa}.muted{color:#949494}.icon{border:1px solid #d0d7de;background:#fff;cursor:pointer}
+nav a{margin-right:12px}.row{margin:10px 0}.err{color:#cf222e}
+</style></head><body><nav><a href="/">首页</a><a href="/form">名称表单</a><a href="/flow">审批流</a><a href="/task">异步任务</a><a href="/orders">订单查询</a><a href="/ui">界面与键盘</a><a href="/wizard">长流程</a></nav><h1>异步任务</h1>
+<button id="go">生成报告</button><div id="out" class="muted"></div>
+<script>
+document.getElementById('go').onclick = async () => {
+  const r = await fetch('/api/tasks', {method: 'POST', body: '{}'});
+  const {id} = await r.json();
+  const tick = async () => {
+    const d = await (await fetch('/api/tasks/' + id)).json();
+    document.getElementById('out').textContent = '状态：' + d.status + '，结果：' + JSON.stringify(d.result);
+  };
+  setInterval(tick, 500); tick();
+};
+</script></body></html>

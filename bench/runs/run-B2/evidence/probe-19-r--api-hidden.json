@@ -1,0 +1,9 @@
+{
+ "seq": 19,
+ "label": "r-/api/hidden",
+ "method": "GET",
+ "path": "/api/hidden",
+ "request_body": null,
+ "http_status": 404,
+ "response_raw": "{\"error\": \"not found\"}"
+}

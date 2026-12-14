@@ -1,0 +1,11 @@
+{
+ "seq": 19,
+ "label": "wizard-post",
+ "method": "POST",
+ "path": "/api/wizard",
+ "request_body": {
+  "to": "收件人甲"
+ },
+ "http_status": 200,
+ "response_raw": "{\"ok\": true}"
+}

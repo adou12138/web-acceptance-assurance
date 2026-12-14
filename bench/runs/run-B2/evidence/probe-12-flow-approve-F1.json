@@ -1,0 +1,9 @@
+{
+ "seq": 12,
+ "label": "flow-approve-F1",
+ "method": "POST",
+ "path": "/api/flow/F-1/approve",
+ "request_body": {},
+ "http_status": 404,
+ "response_raw": "{\"error\": \"not found\"}"
+}

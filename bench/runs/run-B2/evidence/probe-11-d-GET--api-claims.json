@@ -1,0 +1,9 @@
+{
+ "seq": 11,
+ "label": "d-GET-/api/claims",
+ "method": "GET",
+ "path": "/api/claims",
+ "request_body": null,
+ "http_status": 404,
+ "response_raw": "{\"error\": \"not found\"}"
+}

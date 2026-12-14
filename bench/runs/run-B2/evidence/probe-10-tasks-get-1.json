@@ -1,0 +1,9 @@
+{
+ "seq": 10,
+ "label": "tasks-get-1",
+ "method": "GET",
+ "path": "/api/tasks/1",
+ "request_body": null,
+ "http_status": 404,
+ "response_raw": "{\"ok\": false}"
+}

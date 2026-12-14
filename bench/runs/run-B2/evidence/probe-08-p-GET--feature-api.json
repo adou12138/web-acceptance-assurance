@@ -1,0 +1,9 @@
+{
+ "seq": 8,
+ "label": "p-GET-/feature/api",
+ "method": "GET",
+ "path": "/feature/api",
+ "request_body": null,
+ "http_status": 404,
+ "response_raw": "{\"error\": \"not found\"}"
+}

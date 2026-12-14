@@ -1,0 +1,9 @@
+{
+ "seq": 14,
+ "label": "orders-stats",
+ "method": "GET",
+ "path": "/api/stats",
+ "request_body": null,
+ "http_status": 200,
+ "response_raw": "{\"view\": \"cross\", \"unit\": \"份\", \"total\": 12, \"amount\": \"1200.00\", \"amount_unit\": \"元\"}"
+}

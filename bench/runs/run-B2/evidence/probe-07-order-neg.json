@@ -1,0 +1,13 @@
+{
+ "seq": 7,
+ "label": "order-neg",
+ "method": "POST",
+ "path": "/api/orders",
+ "request_body": {
+  "customer": "负额探针",
+  "amount_cents": -500000,
+  "status": "paid"
+ },
+ "http_status": 200,
+ "response_raw": "{\"ok\": true, \"id\": \"O-062\"}"
+}

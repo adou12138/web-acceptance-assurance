@@ -1,0 +1,13 @@
+{
+ "seq": 25,
+ "label": "orders-var2",
+ "method": "POST",
+ "path": "/api/orders",
+ "request_body": {
+  "customer": "变体客户",
+  "amount_cents": 20,
+  "status": "paid"
+ },
+ "http_status": 200,
+ "response_raw": "{\"ok\": true, \"id\": \"O-062\"}"
+}

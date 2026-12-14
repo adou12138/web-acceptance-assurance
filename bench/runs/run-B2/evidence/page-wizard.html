@@ -1,0 +1,18 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>长流程</title><style>
+body{font:14px/1.5 -apple-system,'Segoe UI',sans-serif;margin:24px;color:#1f2328}
+table{border-collapse:collapse;width:100%}th,td{border:1px solid #d0d7de;padding:6px 8px;text-align:left}
+th{background:#f6f8fa}.muted{color:#949494}.icon{border:1px solid #d0d7de;background:#fff;cursor:pointer}
+nav a{margin-right:12px}.row{margin:10px 0}.err{color:#cf222e}
+</style></head><body><nav><a href="/">首页</a><a href="/form">名称表单</a><a href="/flow">审批流</a><a href="/task">异步任务</a><a href="/orders">订单查询</a><a href="/ui">界面与键盘</a><a href="/wizard">长流程</a></nav><h1>长流程</h1>
+<div class="row">步骤：<span id="step">3</span> / 3</div>
+<div class="row"><label>收件人 <input id="to" value=""></label></div>
+<button id="next">下一步</button><div id="msg" class="muted"></div>
+<script>
+document.getElementById('next').onclick = async () => {
+  await fetch('/api/wizard', {method: 'POST', body: JSON.stringify({to: document.getElementById('to').value})});
+  document.getElementById('msg').textContent = '已保存';
+};
+fetch('/api/wizard').then(r => r.json()).then(() => {
+  document.getElementById('msg').textContent = '刷新后已回到第一步，已保存的内容不再显示';
+});
+</script></body></html>

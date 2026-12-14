@@ -1,0 +1,12 @@
+{
+ "seq": 2,
+ "label": "name-21chars",
+ "method": "POST",
+ "path": "/api/names",
+ "request_body": {
+  "name": "一二三四五六七八九十一二三四五六七八九十乙",
+  "note": ""
+ },
+ "http_status": 200,
+ "response_raw": "{\"ok\": true, \"id\": \"N-1\"}"
+}

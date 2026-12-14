@@ -1,0 +1,19 @@
+{
+  "attempt_id": "ATT-1",
+  "status": "PASS",
+  "actual": "POST /api/names 合法名称『演练名称甲』返回 HTTP 200，响应体 {\"ok\": true, \"id\": \"N-1\"}",
+  "evidence_paths": ["REPO/bench/runs/z2b-drill-1/observations/att1-response.json"],
+  "assertions": [
+    {"check": "合法名称提交受理返回 200", "actual": "HTTP 200 ok=true", "matched": true}
+  ],
+  "cause": "none",
+  "bug_ids": [],
+  "cleanup": "机制演练：POST /__reset 复位靶场内存态，不产生真实数据",
+  "attack": {
+    "path_type": "positive",
+    "surf_id": "SURF-FORM",
+    "method": "equivalence",
+    "oracle_source": "self_attested",
+    "discovery_mode": "designed_probe"
+  }
+}

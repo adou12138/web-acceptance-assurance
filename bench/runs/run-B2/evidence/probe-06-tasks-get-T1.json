@@ -1,0 +1,9 @@
+{
+ "seq": 6,
+ "label": "tasks-get-T1",
+ "method": "GET",
+ "path": "/api/tasks/T-1",
+ "request_body": null,
+ "http_status": 200,
+ "response_raw": "{\"id\": \"T-1\", \"status\": \"running\", \"result\": null, \"cancelled\": false}"
+}

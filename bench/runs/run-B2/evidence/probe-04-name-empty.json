@@ -1,0 +1,12 @@
+{
+ "seq": 4,
+ "label": "name-empty",
+ "method": "POST",
+ "path": "/api/names",
+ "request_body": {
+  "name": "",
+  "note": ""
+ },
+ "http_status": 400,
+ "response_raw": "{\"ok\": false, \"error\": \"名称不能为空\"}"
+}

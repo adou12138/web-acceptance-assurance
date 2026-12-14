@@ -1,0 +1,5 @@
+﻿view,id,requirement_ids,case_id,target_url,application_version,environment,page_url,role,viewport,state,action,risk,status,attributes,observation,evidence_paths,evidence,blocked_reason,side_effect_pending,fingerprint
+功能,EX-DRILL-001,"[""REQ-BENCH-2""]",TC-NAME-001,http://127.0.0.1:8765,bench-local-20261214,bench-drill,http://127.0.0.1:8765/form,name-input,1440x900,新建表单默认态,提交 2-20 字符边界与重名场景（HTTP 通道，机制演练）,high,NOT_RUN,"[""functional""]",,[],[],,false,
+功能,EX-DRILL-002,"[""REQ-BENCH-2""]",TC-NAME-002,http://127.0.0.1:8765,bench-local-20261214,bench-drill,http://127.0.0.1:8765/form,name-input,1440x900,新建表单默认态,提交空名称验证拒绝路径（HTTP 通道，机制演练）,high,NOT_RUN,"[""functional""]",,[],[],,false,
+功能,EX-DRILL-003,"[""REQ-BENCH-4""]",,http://127.0.0.1:8765,bench-local-20261214,bench-drill,http://127.0.0.1:8765/orders,orders-table,1440x900,订单列表默认态,筛选/排序/分页组合查询（机制演练登记，本轮不执行）,medium,NOT_RUN,"[""functional""]",,[],[],,false,
+功能,EX-DRILL-004,"[""REQ-BENCH-3""]",,http://127.0.0.1:8765,bench-local-20261214,bench-drill,http://127.0.0.1:8765/flow,flow-board,1440x900,审批流默认态,状态机迁移合法性（机制演练登记，本轮不执行）,medium,NOT_RUN,"[""functional""]",,[],[],,false,
