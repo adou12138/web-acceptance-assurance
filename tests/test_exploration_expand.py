@@ -180,6 +180,31 @@ class SelfCheckTests(unittest.TestCase):
             self.assertFalse(JUDGMENT & set(cand))
         self.assertTrue(ee._self_check(view)["ok"])
 
+    def test_candidate_id_and_hash_match_contract_format(self):
+        """契约 §1/§3 守卫：EXP 候选 candidate_id 须为 `EXP-<16hex>`（§3 正则
+        ^EXP-[0-9a-f]{16}$，不符整批拒绝），hash 为 EXP 专属 16hex 且与
+        candidate_id 同源同值（_candidate 对同一 key 各取一次 _hash_token）。
+        回归背景：RE 侧同类缺陷（误用"剥离 sha256: 前缀"的 _hash_token）曾因
+        无格式断言而 82 passed 未拦住。rule 与 lattice 两生成路径分别断言非空，
+        防单路径候选为空时格式检查空转假绿。"""
+        view = ee.expand(_directions(), gate_report=_gate_report(),
+                         state_matrix=_matrix())
+        rule = [c for c in view["candidates"] if c["source"] == "rule"]
+        lattice = [c for c in view["candidates"] if c["source"] == "lattice"]
+        self.assertTrue(rule, "rule 路径未产候选，格式守卫将空转")
+        self.assertTrue(lattice, "lattice 路径未产候选，格式守卫将空转")
+        hexdigits = set("0123456789abcdef")
+        for cand in rule + lattice:
+            cid = cand["candidate_id"]
+            self.assertTrue(cid.startswith("EXP-"), cid)
+            suffix = cid[len("EXP-"):]
+            self.assertEqual(len(suffix), 16, cid)
+            self.assertTrue(set(suffix) <= hexdigits, cid)
+            h = cand["hash"]
+            self.assertEqual(len(h), 16, cid)
+            self.assertTrue(set(h) <= hexdigits, cid)
+            self.assertEqual(h, suffix, f"hash 与 candidate_id 分叉：{cid}")
+
     def test_cli_roundtrip(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)

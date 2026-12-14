@@ -3089,3 +3089,38 @@ J2 两段式落点——检测器新建挂⑩核查（原"无等价物"断言作
 5. **回归**：根 tests 复跑 `python -m pytest tests/ -q` = 1799 passed＋458 subtests
    全绿（含新增 2 条守卫）。历史 z2b-drill-1／run-B2 的 RE 候选为旧格式产物，按
    "不改写已登记产物"保留原样。
+十七、2026-12-14（续）：P0 能力空转修复——7 项运行期发现能力接线（方案A·按需声明式）
+
+1. **问题（全项目审核 P0）**：gap_audit／mutation_relations／pair_execution／
+   independence_register／resource_leak／exploration_expand／variant_leads 七脚本有
+   README 登记＋单测，但 agents／references 运行指令面零命中、phase_gate 零消费 → 专家
+   按手册跑时不知其存在、何时调、产物给谁（能力空转，直击"深度探索·无遗漏"）。
+
+2. **⑩ 等价物核查结论**：independence_register 的规则本在 oracle-contract §判据独立性
+   四项定义、resource_leak 的纪律在 browser-connection §五 句柄纪律——属"规则在文档、
+   机械脚本未接线"，非新增规则；mutation_relations 为纯新增（references 概念 0）；
+   exploration_expand／variant_leads／gap_audit／pair_execution 与既有 exploration_state／
+   iteration_delta／gap_view／adversarial-testing 互补。
+
+3. **修复（纯指令面，零判定权改动）**：新建单一能力索引 references/discovery-capabilities.md
+   （命令/产物/消费方/适用条件/等价物关系）；agents §六读取契约＋§十一批次门禁（**按需声明式**：
+   跑到交产物、不适用登记理由，仅"声称覆盖却无产物"才压待核实——遵循 §五"不强制配比"、§九
+   "更用力不需许可"，避免待核实通胀与自主性下降）；接线落点 exploration-runtime（候选展开/
+   变体/回灌）、bug-detection-map §三、phase-workflow §2.1/§5、oracle-contract（独立性）、
+   browser-connection（资源泄漏）；README 登记新 reference＋计数 30→31；plugin.json 2.5.0→2.6.0。
+
+4. **守卫（防回退）**：新增 tests/test_capability_wiring.py（脚本级路由守卫：7 脚本∈单一索引＋
+   各自专业落点＋agents 指向索引，复用 test_reference_links 的 file 级路由范式）；
+   tests/test_discovery_chain.py（CLI 冒烟 --help 含文档关键参数＋exploration_expand 真跑断言
+   候选池）。
+
+5. **影响范围与目标**：改的是执行方真正加载的 5 份文档＝改变 agent 运行路径（会真调这些能力），
+   非"零影响"；按需声明式保证扩覆盖而不把自主探索降为打卡，净增强"完全自主＋深度探索＋无遗漏"。
+
+6. **诚实边界（软约束≠机械强制）**：本轮为指令面接线，形成"按需自检＋缺产物才压档"的流程
+   软约束，**不是** phase_gate 代码硬卡口（按用户"不动判定权"未做，留后续单评）；完整 schema 链
+   e2e（cases→expand→台账→gap_view→gap_audit→check-verdict 全串）为 PARTIAL，当前冒烟覆盖 CLI＋
+   exploration_expand 真跑。
+
+7. **回归**：根 tests 全量 `python -m pytest tests/ -q` 全绿（命令与结果见对话记录）；新增 2 个
+   守卫测试文件。

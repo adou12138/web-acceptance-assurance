@@ -72,6 +72,7 @@
 - 快照过大时工具会落盘为文件，**必须读落盘全文**再断言，预览截断处往往正是要判的内容。
 - 截图落盘：Chrome DevTools 默认只允许系统临时目录，需 `--filesystemRoot` 才能写入 `<task>/evidence/`；写入失败按工具限制记录，不要改写到无关目录。
 - 等待用状态信号（文本出现/消失、列表项、按钮恢复、URL 变化），不用固定 `sleep`；超时不是失败，重等一次并记录。
+- 资源泄漏（内存/句柄/监听器/连接池）增长可用 `resource_leak.py` 机械检测（阈值未定只披露、超阈出 pending 候选不直接 FAIL），见 `discovery-capabilities.md`。
 
 ## 六、双通道协同（驱动归 Playwright，观察归 DevTools）
 

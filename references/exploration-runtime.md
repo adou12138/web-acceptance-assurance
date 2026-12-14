@@ -15,6 +15,14 @@
 5. 已失败项列复现候选；写操作状态未知先核对副作用，不能因候选排序自动重放。中断按原执行台账恢复。
 6. 每批核对剩余前沿、重复操作、阻塞与当前版本；需要继续则选下一项，停止则写预算/环境/风险依据及未测项。发现转为可复跑TC，并保留原EXP/RUN证据。
 
+## 候选展开、变体与回灌（见 discovery-capabilities）
+
+探索调度在"清单可执行项（ordered）"之外，还有两类机械候选生成端与一条回灌链，统一登记于 `discovery-capabilities.md`：
+
+- `exploration_expand.py`：按方向全集机械展开方向×层候选（B6 汇流：已执行 ordered 全量保留），产出候选池；`coverage_closed` 仅当方向×层槽位全登记且无未覆盖格点时为真（重复层去重后计）。候选池按《候选消费契约 v1》候选区经 `request_amendment` 人工转正，**不自动入清单**。
+- `variant_leads.py`：从执行台账 FINISH 机械派生有界输入变体候选（三重上限、无判定字段、历史去重），**裁决确认后才入**下一轮。
+- `gap_view.py --unregistered`：产出 `reentry_candidates` 回灌链（归因反查命中／计划外执行披露→候选），同样走候选区，不自动入清单。
+
 ## 探索清单工具
 
 `scripts/exploration_state.py` 标准库实现，测试为 `tests/test_exploration_state.py`。API 为 `summarize(data, seen_fingerprints=None)`、`history_fingerprints(reports)` 和 `export_csv(data, output, seen_fingerprints=None)`；CLI：

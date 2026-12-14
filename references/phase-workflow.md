@@ -73,6 +73,10 @@ python scripts/phase_gate.py start  <state> --phase execute --session SESS-2
 # …执行与采集…
 python scripts/phase_gate.py complete <state> --phase execute --session SESS-2 \
     --attack-coverage <attack_coverage.json>   # 采集收尾必交，缺失即压待核实
+# 采集收尾/裁决前按需跑发现能力自检（命令/产物/消费方见 references/discovery-capabilities.md）：
+#   gap_audit.py（沉默格·条件4）、mutation_relations.py+pair_execution.py（变形·条件2）、
+#   independence_register.py（判据独立性）、resource_leak.py、exploration_expand.py、variant_leads.py
+# 跑到即交产物作证据；判断不适用须登记理由，不因未跑自动压档。
 python scripts/phase_gate.py submit   <state> --phase adjudicate --session SESS-2
 python scripts/phase_gate.py checkpoint <state> --phase execute --session SESS-2
 
@@ -216,6 +220,8 @@ execution_ledger.verdict_ceiling
 `phase_ceiling = "待核实"` 当且仅当：任一阶段未 done、存在**未批准的范围变更修订**（`scope_change`；只读观察 `readonly_lead` 不计）、存在未确认的路由误配、存在**同会话放行**（`approval.mode = same_session`）、交接未消费（`awaiting_session_for` 非空）、执行阶段收尾未交攻击覆盖结论、执行阶段收尾未交探索清单 gate 结论、风险假设未清算或有开放项、回归影响面未评估。
 
 执行阶段的 `--exploration`（`complete` 与 `revise` 均支持，参数可**重复传**）可登记一份或多份 gate：被测对象嵌入跨域 iframe、独立核验页在另一域时，单份同源清单无法表达，按域各出一份后用多个 `--exploration` 路径一起登记（单文件含 JSON 数组亦可）。每份清单必须严格同源——跨域混入单份会让视角覆盖跨池互补（一域的记录补齐另一域缺口），属放水旁路，`exploration_state` 直接拒绝。合并口径是取最严 `ceiling`、合并全部缺口（`mandatory_attributes` 逐键取最严）、任一份缺控件遍历即整体缺——不因「其中一份通过」而解锁验收；每份的判定原样记入 `sources` 供追溯。补登属机械结论回填，不改阶段状态、不清除同会话放行等流程缺口。
+
+（发现能力自检产物按需并入裁决披露，见 `discovery-capabilities.md`：跑到则作证据、判断不适用须登记理由；不因未跑自动压上限，仅"声称要覆盖该面却无产物"压档。）
 
 ### 5.0 授权模式决定的天花板（开工前先说清，别让用户反复收到「待核实」）
 

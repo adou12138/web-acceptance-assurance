@@ -23,6 +23,8 @@
 
 登记口径：**不新增 plan schema 字段**（避免第二事实源），四项逐条写进复核记录（`finding-triage.md` 候选复核）与报告披露；只登记不机械阻断——关键路径上"每问题 ≥2 条满足独立性四项定义的判据"是 G3 验收判据，由裁决按登记完整性压缩结论上限。
 
+（四项登记完整性可用 `independence_register.py` 机械校验，产物 `independence-audit.json`、未登记与不成立分账；见 `discovery-capabilities.md`。只校验不判定、不新增 schema。）
+
 **持久化面与逐轴覆盖（v1.56 S2/S3）**：涉及持久化写入的 SURF 须声明 `persistence: true`——
 声明后台账零条 `data_consistency` 记录即缺口（`consistency_path_absent`，额度任务原形：
 流水页从未访问=0 条记录）；多资源/多变体面声明 `resource_axes`（轴名清单），执行记录用

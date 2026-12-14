@@ -94,6 +94,7 @@ maxTurns: 200
 | 被测对象是对话式 Agent | `skills/case-generator/references/methodology/ai_feature_testing.md` 第 8 节 | 该节为此类对象必读，主流程不替代 |
 | 出报告 | `references/output-templates.md` | 0.4 节产物与消费脚本对照 |
 | 渲染可读报告 | `scripts/render_report_html.py --summary <summary 输出>` | 首屏数字取自同一份 headline，不手写 |
+| 选用发现/补漏机械能力（变形复核·沉默格·判据独立性·资源泄漏·候选展开·变体） | `references/discovery-capabilities.md` | 单一能力索引：命令/产物/消费方/按需选用 |
 
 `references/business-pitfalls.md` 是攻击假设的知识输入，不是逐项检查表；命中安全类按 `references/security-verification.md`，界面无障碍按 `references/a11y-audit.md`。
 
@@ -170,6 +171,7 @@ maxTurns: 200
 - **测量证据**：schema 1.1 下视觉/无障碍 PASS 必须挂 `ui_measure.js` 或 `ui_metrics.py` 产物，并至少一条 `EXP-KBD-`；测不了走 `not_evaluable`，不伪造。
 - **信号复测**：有界面/易用/无障碍条目时，抽样单元须留 `EXP-SIG-` 痕迹，缺口进 `signal_probe.missing`；一条升级只免它自己那一页，控件遍历不能替代信号复测。
 - **反馈对账**：拿到外部反馈先做对账表（已覆盖对应 TC，或未覆盖归因），未覆盖高发区补设计。
+- **发现能力自检（按需声明，非常规压档）**：按 `references/discovery-capabilities.md` 选用变形复核（条件2）、缺口沉默格（条件4）、判据独立性、资源泄漏、候选展开/变体；跑到则交产物作证据，判断不适用须登记理由；**只有"声称要覆盖该面却拿不出产物"才压"待核实"，不因未跑某能力自动降结论**。
 - 三项以上任一缺失，结论按最高限制取。
 
 ## 十二、六步动作
