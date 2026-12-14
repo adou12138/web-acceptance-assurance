@@ -116,6 +116,20 @@ class MergeAndDiffTests(unittest.TestCase):
         self.assertEqual(d["uncovered_slot_ratio"], "3/4")
         self.assertFalse(d["coverage_closed"])
 
+    def test_duplicate_covered_layer_not_false_closure(self):
+        """回归守卫（重复层伪装全覆盖）：covered_layers 重复列同一层
+        （如 ["L1","L1","L1","L1"]）不得把方向×层槽位重复计成 4/4 而误判闭合；
+        去重后 slots_covered=1、候选池仍含 L2–L4、coverage_closed=false。"""
+        dup = {"directions": [{"id": "C01",
+                               "covered_layers": ["L1", "L1", "L1", "L1"]}]}
+        view = ee.expand(dup)
+        d = view["diff"]
+        self.assertEqual(d["slots_covered"], 1)
+        self.assertEqual(d["slots_uncovered"], 3)
+        self.assertFalse(d["coverage_closed"])
+        self.assertEqual({c["layer"] for c in view["candidates"]
+                          if c["source"] == "rule"}, {"L2", "L3", "L4"})
+
     def test_uncovered_lattice_cells_block_closure(self):
         """方向×层全登记但 state_matrix 仍有未覆盖格点 → 不闭合。"""
         full = {"directions": [{"id": "C01", "covered_layers": ["L1", "L2",

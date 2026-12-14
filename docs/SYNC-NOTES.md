@@ -3056,3 +3056,36 @@ J2 两段式落点——检测器新建挂⑩核查（原"无等价物"断言作
    2 blocker 漏检），标候选身份走借鉴清单评审；未落地前声明口径受限（"已探测
    空间"不含黑盒不可达面）。
 6. 回归：全仓 2339 passed＋575 subtests（本轮修复后复跑确认）。
+十六、2026-12-14（续）：外部复审修复——闭合判据重复层漏洞与回灌候选 ID 契约违规（当场修复）
+
+1. **审核范围**：对全部未推送提交（f6932fa／dbd3ecc／6988b3f／164da28）按核心目标
+   "深度自主探索发现需求全部问题、无遗漏"复核代码、测试与文档一致性及影响范围。
+   f6932fa（quarantine 三段／T05-a feedback／golden_recall 泄题自污染／rework_plans
+   输入重放结构化／delivery_ledger_binding 案例汇总）经代码级复核：均属"防粉饰、防
+   漏判、防自污染"，判定权零触碰，无目标级缺陷；delivery_ledger_binding 的 case_status
+   优先级（产品 FAIL > flaky > 末次 PASS）与 execution_ledger.summarize 一致
+   （对照 execution_ledger.py:1630-1662）。6988b3f 为运行事实产物，无代码。
+   164da28 的闭合语义收敛方向（方向→方向×层）正确，但未覆盖"重复层"输入，见下。
+
+2. **当场修复①（goal-critical）重复层伪装全覆盖→误导性闭合**：exploration_expand.py
+   的 `slots_covered = sum(len(covered_layers))` 未去重——`["L1","L1","L1","L1"]` 会
+   重复计成 4/4 已覆盖、`coverage_closed=True`，而 L2–L4 仍在候选池，属 164da28 想
+   消灭的"账面宣称闭合、账面外压着未探索项"换了触发路径。修复：`_directions` 对
+   covered_layers 去重保序。守卫：
+   tests/test_exploration_expand.py::test_duplicate_covered_layer_not_false_closure。
+
+3. **当场修复②（契约违反）RE 回灌候选 ID 不符合契约 §3**：gap_view.py 的
+   `_reentry_candidates` 误用模块级 `_hash_token`（其语义是"剥离 sha256: 前缀并
+   小写、返回原字符串"）生成 candidate_id，产出 `RE-attribution|...` 非法 ID，不匹配
+   契约 §3 `^(EXP|RE)-[0-9a-f]{16}$`，且旧测试无格式守卫（82 passed 未拦住）。后果：
+   回灌候选若按契约被消费端校验将整批拒绝→回灌链断链（损害无遗漏的覆盖回流）。修复：
+   改用 hashlib.sha256(...).hexdigest()[:16] 生成 16hex ID。守卫：
+   tests/test_gap_view.py::ReentryCandidatesTests::test_candidate_id_matches_contract_format。
+
+4. **影响范围评估**：两处修复均为收紧"闭合/候选"的机械可核验性，扩大而非收缩探索面
+   （重复层修复使未覆盖层如实暴露；ID 修复使回灌候选可被消费端接受），不侵蚀"完全自主
+   ＋深度探索＋无遗漏"目标；不改判定权、不改门禁计数、不新增停机条件。
+
+5. **回归**：根 tests 复跑 `python -m pytest tests/ -q` = 1799 passed＋458 subtests
+   全绿（含新增 2 条守卫）。历史 z2b-drill-1／run-B2 的 RE 候选为旧格式产物，按
+   "不改写已登记产物"保留原样。

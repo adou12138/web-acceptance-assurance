@@ -67,11 +67,15 @@ def _directions(payload):
     for row in payload["directions"]:
         if not isinstance(row, dict) or not str(row.get("id") or "").strip():
             raise ValueError("directions 元素必须为对象且含非空 id")
-        layers = [str(x).strip() for x in (row.get("covered_layers") or [])]
-        bad = [x for x in layers if x not in LAYERS]
+        raw_layers = [str(x).strip() for x in (row.get("covered_layers") or [])]
+        bad = [x for x in raw_layers if x not in LAYERS]
         if bad:
             raise ValueError(f"方向 {row['id']} 的 covered_layers 含非法层 {bad}"
                              f"（只收 {list(LAYERS)}）")
+        # 去重保序：重复层会让"方向×层槽位"重复计数、进而误判覆盖闭合
+        # （如 ["L1","L1","L1","L1"] 计成 4/4 已覆盖，而 L2–L4 仍在候选池，
+        # 属"账面宣称闭合、账面外有待探索项"的误导性闭合）。
+        layers = list(dict.fromkeys(raw_layers))
         rows.append({"id": str(row["id"]).strip(),
                      "name": str(row.get("name") or "").strip(),
                      "covered_layers": layers})

@@ -1110,10 +1110,16 @@ def _reentry_candidates(attributions, attribution_gaps, unregistered):
     unregistered_expansion 字段语义、停机判定、ready_pending 口径三不动；
     结论上限仍由 execution_ledger._verdict_ceiling 唯一算出。
     """
+    def _rid(seed):
+        # 契约 §3：candidate_id 须为 `${PREFIX}-<16hex>`。此处不复用模块级
+        # _hash_token——它是"剥离 sha256: 前缀并小写"的既有工具，对任意文本
+        # 会原样返回，产出 `RE-...|...` 非法 ID，会被消费端整批拒绝。
+        return "RE-" + hashlib.sha256(seed.encode("utf-8")).hexdigest()[:16]
+
     candidates, rejected = [], []
     for row in attributions:
         candidates.append({
-            "candidate_id": "RE-" + _hash_token(
+            "candidate_id": _rid(
                 f"attribution|{row.get('kind')}|{row.get('ref')}|{row.get('defect_id')}"),
             "source": "attribution_reentry",
             "kind": row.get("kind"),
@@ -1146,7 +1152,7 @@ def _reentry_candidates(attributions, attribution_gaps, unregistered):
             continue
         seen_attempts.add(attempt)
         candidates.append({
-            "candidate_id": "RE-" + _hash_token(f"unregistered|{attempt}"),
+            "candidate_id": _rid(f"unregistered|{attempt}"),
             "source": "unregistered_expansion",
             "attempt_id": attempt,
             "surf_id": surf,

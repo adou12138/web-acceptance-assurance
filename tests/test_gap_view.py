@@ -883,6 +883,26 @@ class ReentryCandidatesTests(unittest.TestCase):
         self.assertEqual(reentry["counts"]["rejected"], 2)
         self.assertEqual(reentry["candidates"][0]["attempt_id"], "ATT-9")
 
+    def test_candidate_id_matches_contract_format(self):
+        """契约 §3：candidate_id 须匹配 ^(EXP|RE)-[0-9a-f]{16}$。
+        回归守卫：RE- ID 不得复用剥离 sha256: 前缀的 _hash_token（对任意文本
+        原样返回，会产出 `RE-attribution|…` 这类非法 ID，被消费端整批拒绝）。"""
+        unregistered = ["ATT-9",
+                        {"attempt_id": "ATT-10", "surf_id": "SURF-X",
+                         "case_id": "TC-2"}]
+        attribution = {"attributions": [
+            {"defect_id": "BUG-1", "missed_by": "weak_assertion:AS-001"}]}
+        view = gv.build(attribution=attribution, unregistered=unregistered)
+        cands = view["reentry_candidates"]["candidates"]
+        self.assertTrue(cands)
+        hexdigits = set("0123456789abcdef")
+        for cand in cands:
+            cid = cand["candidate_id"]
+            self.assertTrue(cid.startswith("RE-"), cid)
+            suffix = cid[3:]
+            self.assertEqual(len(suffix), 16, cid)
+            self.assertTrue(set(suffix) <= hexdigits, cid)
+
     def test_no_unregistered_input_leaves_view_unchanged(self):
         view = gv.build()
         self.assertEqual(view["reentry_candidates"]["counts"]["candidates"], 0)
