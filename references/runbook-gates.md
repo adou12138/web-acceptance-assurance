@@ -117,6 +117,28 @@
 
 归因必须带**版本溯源**（哪版需求 `design_hash`/需求条目、哪版判据 `tool_version` 下漏的），且不得覆盖未闭环的首败记录——归因是补充说明，不是翻案。归因结果回填对应知识库（ATK / business-pitfalls 的知识输入定位不变 / 统一缺口视图的分类修正），`business-pitfalls.md` 仍是"攻击假设的知识输入，不是逐项检查表"。`gap_view.py --attribution` 对 `gap:`/`weak_assertion:` 两类做机械反查校验：反查不到、编号形态不符或缺原因的条目进 `attribution_gaps` 如实披露，不判缺陷。
 
+## 5.1 批次固定检查节点（规划 / 首批执行 / 交付前，v2.7.1 R12）
+
+把既有检查接到三个固定时点，不等用户追问"都测了吗"才补；每项产物随批次留档，缺口如实披露并按既有口径压上限（待核实），不另发明业务判据。
+
+| 节点 | 必须做什么 | 机械检查/产物 | 缺口后果 |
+|---|---|---|---|
+| **规划收尾**（`submit execute` 前） | ① 用例绑定业务断言：每个用例的断言标注验证层（`--help` / `dry-run` / 请求受理 / 持久化读回 / 最终行为分开标记；上层证据不能当最终行为证据）；② 新增场景/专项走独立编号或计划变更，**不得**挂到既有用例改写其断言/成绩；③ 覆盖盘点从 catalog 机械生成：子命令名按 `[A-Za-z0-9][A-Za-z0-9-]*` 解析（含数字开头如 `360-report`），`source=builtin/shortcut` 本地工具与快捷条目不进 HTTP 接口覆盖分母；④ 需要接口专项时先做契约审查，再用**单条只读请求**校准目标环境/认证/响应（认证失败=测试前置未满足，不计业务接口失败，见 `oracle-contract.md`）；⑤ 有 cases+gap-view 时跑 `gap_audit.py`，宣称多判据交叉时跑 `independence_register.py` | `input_inventory.py`、`case_data.validate`、`gap_audit.py`、`independence_register.py`、catalog 全量子命令清单 | 反思/漏项入缺口；新增场景挂旧用例、接口覆盖用本地工具凑数、认证失败当接口失败均不得计入覆盖 |
+| **首批执行完成**（扩批前） | ① 首批结果先过台账绑定：交付行能在 `events.jsonl` 找到 FINISH；② 跑一次对账（不计问题表全文）：证据存在+哈希、PASS/FAIL 带证据、同用例重复 attempt 的 scope 漂移；③ 早跑 `attack_coverage.py`（不等收尾），把"全正向、无独立判据、unknown path_type"当场暴露 | `delivery_ledger_binding.py --delivery <首批结果.csv> --ledger <ws>`、`delivery_reconcile.py --ledger <ws> --cases <cases.json> [--exploration-records <jsonl>]`、`attack_coverage.py` | 缺口当批修正或登记；后续批次不得以"还没到收尾"为由跳过 |
+| **交付前**（`complete adjudicate` / 出报告前） | ① 全量对账：`delivery_reconcile.py ... --issue-table --report-html --restricted --inventory --catalog --review-log --dispositions --retractions --scope-corrections --exploration-records --enforce`；② 观察—预期—归因分列；翻案/撤回的判据登记 `retractions.json` 并同步全部交付物（问题表/报告/受限清单）；③ 每条原始发现登记去向（展示/合并/排除，`dispositions.json`）；④ 测试数据恢复声明区分恢复/重建（见 `execution-evidence.md`）；⑤ 用例归属更正（`scope-corrections.json`）随报告披露更正前后计数 | `delivery_reconcile.py` 输出（gaps/warnings/regression 更正前后/http 覆盖）、`retractions.json`、`dispositions.json` | 任一 gap 首屏披露并压上限；`--enforce` 退出码 1 供收尾脚本门禁；不允许"报告写通过、问题表仍引用已撤回判据" |
+
+**证据绑定口径（防文件名自证）**：用例"已测"只认台账 `FINISH`（`PASS`/`FAIL` + 证据存在且 sha256 一致）或独立探索记录（同样绑定证据）；证据文件名命中、文件存在、命令受理均不单独构成已测。未走 `execution_ledger` 的补测（如单条命令探索）写入 `--exploration-records` JSONL（`record_id`/`command`/`status`/`evidence`），不冒充 51 条回归用例的 attempt。
+
+**用例归属纠正**：台账是追加式证据链，发现计划外场景挂错用例时**不改写旧事件**——用 `--scope-corrections` 登记（`{"attempt_id","case_id","to","reason"}`），对账脚本重算 `corrected` 成绩并在报告披露更正前后；原 attempt 保留可追溯。
+
+## 5.2 评审补正口径（R12，替代"一刀切强制"表述）
+
+- **能力挖掘三层（命令 → catalog → 源码）仅在源码可得且与被测版本对应时执行**；黑盒任务用契约/文档/可观察行为建清单，源码不可见部分记缺口。源码用于发现分支与定位（如 `invalid()` 校验消息反推语法、解析函数确认入参格式），**业务预期仍须契约或已确认规则支撑**。
+- **写操作检查按风险与适用性覆盖**：持久化写至少核对前后状态；高风险路径再补边界/拒绝后无副作用/状态迁移/回滚，不强制每个写命令套同一套"五件套"。优先跑既有检查（`gap_audit.py`、`independence_register.py`、`delivery_ledger_binding.py`、`delivery_reconcile.py`）。
+- **服务端故障/未持久化归因前先排除参数与前置错误**：核对契约、实际请求体与正确输入对照；探针设计须隔离变量（例如 submit API 不做逻辑裁剪时，不能拿"提交被拒"证明逻辑未持久化）。证据不足时保留现象、根因标 `pending`，不得写成 confirmed 缺陷。
+- **交付物从裁决记录统一派生**：报告、问题表、受限清单、复核记录对同一发现的观察/预期/归因必须一致；翻案走 `retractions.json` + `delivery_reconcile.py`，不得一处改了另一处仍引用旧判据。
+- **源码/接口不可见或版本不符时**记能力缺口并压上限，不编造源码根因或假称已执行。
+
 ## 6. 六步动作清单（规则原文，供执行时逐条核对）
 
 ## 工作流程

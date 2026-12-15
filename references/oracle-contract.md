@@ -14,6 +14,14 @@
 
 **独立判据的同源判定（v1.55 R2）**：台账 `oracle_source=independent` 时必须同时声明 `oracle_scope ∈ {cross_system, cross_module, same_backend}`。同一后端/同一数据表的另一个视图（如同域接口换参数、页面 DOM 再读一遍）**不算独立**——额度任务把 `SubAccountResource.ashx` 的接口读回当独立通道，实际与界面同源。台账落账即拒绝 `independent + same_backend` 组合；未声明 scope 按同源嫌疑计（same_source_unverified）。真正的独立通道来自不同系统或不同模块：交易流水页、素材库、真实扣减行为、第三方账单。
 
+**CLI 封装与裸 HTTP 同源（v2.7.1）**：被测对象是 CLI/命令行包装时，CLI 命令与它调用的裸 HTTP action 共享同一后端——按 `same_backend` 计，只能用来定位"封装层 vs 接口层"差异（例如 CLI 请求体与直调请求对照），**不能算独立业务判据**；写操作结论仍需带外通道（另一入口读回、独立页面/第三方视图、不同系统数据）。
+
+**接口专项（api-test）的调用判据与认证校准（v2.7.1）**：
+- 按**验证目标**决定是否调用：需要验证 HTTP 契约、核对 CLI 之外的接口行为、或定位封装与接口差异时调用；只做界面/功能黑盒且无接口判据需求时不必强套。
+- 调用前先契约审查（schema/契约文件作输入）；目标环境、认证方式与响应口径先用**单条只读请求**校准。
+- **认证失败 = 测试前置未满足**，记测试阻塞/环境前置，不计为业务接口失败或产品缺陷（例如带占位符/未展开的 Key 发出 401，不得统计成接口 FAIL）。
+- catalog 中 `source=builtin/shortcut`（`action=builtin:*`/`shortcut:*`）的本地工具与快捷条目（completion/skill/diagnostics/url/preview-url/shortlink 等）不计入 HTTP 接口覆盖分母——覆盖分母只算 `source=api` 的 HTTP action。
+
 **判据独立性四项定义（借鉴清单改进方案 G3 第一批，登记制）**：同源判定只回答"通道独不独立"，宣称"多判据交叉"还需要逐对登记四项独立性——缺项时交叉结论的采信上限按未登记压档：
 
 1. **来源契约条款不同**：两条判据的 `source` 指向不同的 REQ/AC/contract/invariant 条款，同一条款的两种解读不算；

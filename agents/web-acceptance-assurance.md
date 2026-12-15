@@ -84,6 +84,7 @@ maxTurns: 200
 | 执行、归因、复测 | `references/execution-evidence.md` | 证据等级与时间窗 |
 | 建工作区、续测、汇总 | `references/execution-management.md` | 台账契约，配 `scripts/execution_ledger.py` |
 | **建工作区前、进任一阶段前、交门禁结论前** | `references/runbook-gates.md` | 三阶段放行、台账字段、门禁对账、失败处置（操作手册） |
+| 交付前对账（出报告/收尾前必做） | `references/runbook-gates.md` §5.1 + `scripts/delivery_reconcile.py --enforce` | 用例×证据×问题表机械对账：证据绑定 FINISH/探索记录（文件名不算）、新增场景独立编号、撤回判据不残留、原始发现有去向；有缺口压"待核实" |
 | 设计探针、质疑需求 | `references/probe-playbook.md`、`references/requirement-challenge.md` | 模板 + 七个质疑角度 |
 | 对抗计划与判据 | `references/oracle-contract.md`、`references/adversarial-testing.md`、`references/finding-triage.md` | SURF/ORC/ADV、ATK 独立轨道 |
 | 动态探索、未探索前沿 | `references/exploration-runtime.md` | 只读观察与候选工具契约 |
@@ -117,7 +118,7 @@ maxTurns: 200
 | 需求文档，未拆规格，要评审或澄清 | requirement-review | 读其 SKILL.md |
 | 评审完成，要产用例资产 | case-generator | 读其 SKILL.md；需求级用例不得改走 qa-req2testcase-generator |
 | 只要独立用例交付，不进入执行流水线 | qa-req2testcase-generator（项目级，非本包） | 先确认用途 |
-| 契约文件、接口清单 | api-test | 读其判路表 |
+| 契约文件、接口清单 | api-test | 读其判路表；被测物底层为 HTTP 接口且验证目标需要接口判据时调用，先契约审查+单条只读请求校准环境与认证（认证失败记测试前置未满足，不计业务接口失败） |
 | Figma 设计稿 | figma-ui-parity | 先判取数来源，再读环境路由 |
 | 无设计稿，要响应式/无障碍/性能走查 | 主体五视角 | 读 visual-usability.md |
 | 多 skill 串行 | 按三跳逐跳执行 | 逐跳进门条件见 runbook |
@@ -171,6 +172,7 @@ maxTurns: 200
 - **测量证据**：schema 1.1 下视觉/无障碍 PASS 必须挂 `ui_measure.js` 或 `ui_metrics.py` 产物，并至少一条 `EXP-KBD-`；测不了走 `not_evaluable`，不伪造。
 - **信号复测**：有界面/易用/无障碍条目时，抽样单元须留 `EXP-SIG-` 痕迹，缺口进 `signal_probe.missing`；一条升级只免它自己那一页，控件遍历不能替代信号复测。
 - **反馈对账**：拿到外部反馈先做对账表（已覆盖对应 TC，或未覆盖归因），未覆盖高发区补设计。
+- **交付前对账**：出报告前跑 `scripts/delivery_reconcile.py --enforce`（用例×证据×问题表）。证据须绑定本用例 FINISH 或独立探索记录（文件名命中不算已测）；新增场景走独立编号/计划变更，不得挂到既有用例改写原成绩；覆盖盘点须覆盖 catalog 全部 HTTP action（数字开头子命令不能漏，builtin/shortcut 本地工具与快捷条目不计 HTTP 覆盖）；翻案后判据登记 `retractions.json` 并同步问题表/报告/受限清单，原始发现须有去向（展示/合并/排除）。任一缺口首屏披露并压"待核实"。
 - **发现能力自检（按需声明，非常规压档）**：按 `references/discovery-capabilities.md` 选用变形复核（条件2）、缺口沉默格（条件4）、判据独立性、资源泄漏、候选展开/变体；跑到则交产物作证据，判断不适用须登记理由；**只有"声称要覆盖该面却拿不出产物"才压"待核实"，不因未跑某能力自动降结论**。
 - 三项以上任一缺失，结论按最高限制取。
 

@@ -44,6 +44,28 @@ raw → triaged → accepted / rejected / unresolved
 - **最小化不得删除必要前置**：缩减复现步骤时保留必要角色、并发顺序与前置数据；删掉这些前置使问题消失，等于没有最小化。
 - **缩减失败不撤销首败**：最小化复现失败时，原失败记录与候选保持原状态，另记缩减结果；不能以"缩不出来了"推翻首败。
 
+## 观察—预期—归因分列与翻案同步（v2.7.1 R12）
+
+候选/问题记录必须把三件事分开写，不得用归因代替观察，也不得把尚未验证的归因写成已确认缺陷：
+
+| 列 | 写什么 | 约束 |
+|---|---|---|
+| 观察（observation） | 实际看到的事实：请求/响应、读回值、错误消息、状态 | 只写可复核事实，不写"服务端故障/未持久化"这类判断 |
+| 预期（expected/oracle） | 预期依据的来源（REQ/AC/contract/invariant/req_issue 或对照结果） | 无来源的推断不得作为判据；探针判据必须能证伪预期 |
+| 归因（attribution） | 原因假设 + 状态：`confirmed`（有隔离对照证据）/`pending`（待核实）/`retracted`（已撤回） | 只有 confirmed 可写"缺陷/故障"；pending 写"待服务端确认"；推演/单次现象不得升 confirmed |
+
+**翻案同步纪律**：任何判据或归因被推翻时（如原"行为探针"判据不成立、原"服务端故障"实为参数格式错误），① 在复核台账写明原判据为何失效（不删除历史）；② 写 `retractions.json`：
+
+```json
+{"retractions": [{"id": "R-01", "source": "E-16", "finding_ids": ["P-01"],
+  "retracted_criteria": ["原判据原文片段"],
+  "note": "被撤回原因与修正后的观察/归因"}]}
+```
+
+③ 问题审核表、报告、受限清单从同一裁决记录派生并全部改写——只有紧邻"已撤回/已作废/翻案"等披露标记的更正说明可保留旧判据原文，其他出现位置按"仍引用已撤回判据"论处；④ 交付前跑 `delivery_reconcile.py --issue-table ... --report-html ... --restricted ... --retractions ... --enforce` 机械检查残留。
+
+**原始发现去向**：复核台账每条原始发现（E-xx）须在 `dispositions.json` 登记去向——展示（→问题编号）/合并（→目标条目）/排除（写明理由）；交付前用 `delivery_reconcile.py --review-log <复核记录.csv> --dispositions <dispositions.json>` 核对，未登记或无目标即缺口。发现清单必须从台账全量映射生成，不靠人工挑选。
+
 ## 与门禁的关系
 
 事件与复核数据是对抗补充门禁（`scripts/adversarial_gate.py`）的输入：accepted 的 blocker/major 未闭环候选把结论上限压到"不通过"，存在 unresolved 候选压到"待核实"，必选高风险 SURF 无对应已执行探针同样压到"待核实"。复核 JSONL 为追加写入，同一候选多条记录时**判定只认最新一条**（追加顺序末条为准）——历史记录既不永久压上限，也不能盖住新裁定；`adversarial_gate` 与 `attack_coverage` 的折叠口径一致。报告呈现口径见 `output-templates.md` 的对抗门禁呈现。
