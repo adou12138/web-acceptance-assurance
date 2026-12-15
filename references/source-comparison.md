@@ -97,7 +97,7 @@
 
 ## 8. Horizon的执行管理能力融合
 
-来源为Horizon/qa-testing的角色、qa-testing-cn中的init_qa_project.py、calculate_metrics.py、master_qa_prompt.md及ground_truth_principle.md。本轮静态核对的技能目录为 `C:/Users/wjx-234/.workbuddy/plugins/cache/experts/qa-testing/1.0.0/skills/qa-testing-cn`；新包不依赖该专家或其路径。
+来源为Horizon/qa-testing的角色、qa-testing-cn中的init_qa_project.py、calculate_metrics.py、master_qa_prompt.md及ground_truth_principle.md。本轮静态核对的技能目录为源包内 `skills/qa-testing-cn`；新包不依赖该专家或其路径。
 
 | 借鉴点 | 统一落地 | 调整与边界 |
 |---|---|---|
@@ -114,7 +114,7 @@ execution_ledger.py为按上述契约实现的本地单写者工具，具备教�
 
 ## 9. 功能测试工程师的交付质量能力融合
 
-来源：`C:/Users/wjx-234/.workbuddy/plugins/marketplaces/experts/plugins/flycatsoft-ce-shi-gong-cheng-shi/agents/flycatsoft-ce-shi-gong-cheng-shi.md`。本轮完整读取角色内容；该设定强调事务性标准件，未展示实际运行器或专用字段校验实现，故不将其描述为已有自动执行能力。
+来源：外部参考包 `flycatsoft-ce-shi-gong-cheng-shi` 的角色定义（`agents/flycatsoft-ce-shi-gong-cheng-shi.md`）。本轮完整读取角色内容；该设定强调事务性标准件，未展示实际运行器或专用字段校验实现，故不将其描述为已有自动执行能力。
 
 | 原角色优势与出处 | 砺衡的统一落点 | 取舍 |
 |---|---|---|
@@ -127,7 +127,7 @@ execution_ledger.py为按上述契约实现的本地单写者工具，具备教�
 
 ## 10. 测灵的业务风险与专项分析能力融合
 
-来源：`C:/Users/wjx-234/.workbuddy/plugins/marketplaces/experts/plugins/bug-test-expert/agents/bug-test-expert.md`。本轮定向读取方法论（134–143行）、高频业务风险（496–556行）、预言机与测试数据（1092–1102行）、跨维度组合（2533–2538行）、脚本联动（2770–2808行）和场景五步展开（2869–2876行），结合角色与输出边界（121–132行）分析；并未完整审计全部专项、脚本或历史验证声明。新包不依赖该来源路径。
+来源：外部参考包 `bug-test-expert` 的角色定义（`agents/bug-test-expert.md`）。本轮定向读取方法论（134–143行）、高频业务风险（496–556行）、预言机与测试数据（1092–1102行）、跨维度组合（2533–2538行）、脚本联动（2770–2808行）和场景五步展开（2869–2876行），结合角色与输出边界（121–132行）分析；并未完整审计全部专项、脚本或历史验证声明。新包不依赖该来源路径。
 
 | 测灵的增量长处 | 统一落点 | 调整与边界 |
 |---|---|---|
@@ -145,7 +145,7 @@ execution_ledger.py为按上述契约实现的本地单写者工具，具备教�
 
 ## 11. 享客多质检官的计划与质量闭环能力融合
 
-分析日期：2026-11-14。来源：`C:/Users/wjx-234/.workbuddy/plugins/marketplaces/experts/plugins/software-test-engineer/agents/software-test-engineer.md`，本轮完整读取69行角色设定。只评价设定中的知识和流程，不据“熟练使用”推断已安装工具或真实项目效果，新包不依赖来源专家。
+分析日期：2026-11-14。来源：外部参考包 `software-test-engineer` 的角色定义（`agents/software-test-engineer.md`），本轮完整读取69行角色设定。只评价设定中的知识和流程，不据“熟练使用”推断已安装工具或真实项目效果，新包不依赖来源专家。
 
 | 可借鉴内容与出处 | 统一落点 | 适用方式与边界 |
 |---|---|---|
@@ -161,7 +161,7 @@ execution_ledger.py为按上述契约实现的本地单写者工具，具备教�
 
 ## 12. 软件测试与验收专家的证据治理与传递影响融合
 
-分析日期：2026-11-14。来源为用户本轮提供的完整software-acceptance-expert角色，以及实际读取的缓存技能test-artifacts与acceptance-review。缓存根为 `C:/Users/wjx-234/.workbuddy/plugins/cache/experts/software-acceptance-expert/1.0.0/skills`；核对test-artifacts/references/data-contract.md、references/runtime.md、scripts/build_acceptance.py全文（180行）及acceptance-review/references/review.md。未完整审计该专家其他三个模块，新包不依赖来源专家或缓存路径。
+分析日期：2026-11-14。来源为用户本轮提供的完整software-acceptance-expert角色，以及实际读取的缓存技能test-artifacts与acceptance-review。缓存根为源包内 `skills/`；核对test-artifacts/references/data-contract.md、references/runtime.md、scripts/build_acceptance.py全文（180行）及acceptance-review/references/review.md。未完整审计该专家其他三个模块，新包不依赖来源专家或缓存路径。
 
 | 增量及源码依据 | 统一落点 | 取舍 |
 |---|---|---|
