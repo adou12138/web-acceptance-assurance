@@ -8,7 +8,7 @@
 - 观察器规则引用正确（遮挡 pending / 容器内滚动不误报页面级溢出）。
 
 动态行为验证（真实遮挡生成候选、合法 modal 覆盖不自动判缺陷、320px 横溢出记录）
-需要浏览器会话，由 `skills/figma-ui-parity` 观察器采集与 `docs/spikes/001` 承担，
+需要浏览器会话，由 `skills/figma-ui-parity` 观察器采集与 spike 001（本地留存）承担，
 不在本静态契约的覆盖声明内。
 """
 import re

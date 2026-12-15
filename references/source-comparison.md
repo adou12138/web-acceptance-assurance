@@ -4,13 +4,13 @@
 
 ## 1. 参考资料与证据编号
 
-下列行号以本轮读取的本地版本为准。路径仅为来源定位，新专家运行不依赖原包存在。
+下列行号以本轮读取的版本为准。路径改为包内相对描述（不含本机绝对路径），新专家运行不依赖原包存在。
 
-- **W-A**：`C:/Users/wjx-234/.workbuddy/plugins/marketplaces/experts/plugins/webapp-testing/agents/webapp-testing-expert.md`
-- **W-R**：`C:/Users/wjx-234/.workbuddy/plugins/marketplaces/experts/plugins/webapp-testing/rules/webapp-testing.md`
-- **B**：`C:/Users/wjx-234/.workbuddy/plugins/marketplaces/experts/plugins/code-review-team/agents/system-acceptance-reviewer.md`（白樾）
-- **S**：`C:/Users/wjx-234/.workbuddy/plugins/marketplaces/experts/plugins/code-review-team/agents/test-assurance-reviewer.md`（闻朔）
-- **L**：`C:/Users/wjx-234/.workbuddy/plugins/marketplaces/experts/plugins/code-review-team/agents/code-review-team-team-lead.md`
+- **W-A**：外部参考包 `webapp-testing` 的专家定义（`agents/webapp-testing-expert.md`）
+- **W-R**：同上包的规则文件（`rules/webapp-testing.md`）
+- **B**：外部参考包 `code-review-team` 的系统验收审阅者（`agents/system-acceptance-reviewer.md`）
+- **S**：同上包的测试保障审阅者（`agents/test-assurance-reviewer.md`）
+- **L**：同上包的团队负责人（`agents/code-review-team-team-lead.md`）
 
 同时核对了两包 plugin.json、Web 专家 README、专家团 agent_spec.yaml 与 gate_evaluator.py。源码内存在的工具名并不代表新包自动拥有这些工具。
 
@@ -81,7 +81,7 @@
 
 ## 7. 周严的需求设计能力融合
 
-参考：`functional-test-expert/agents/functional-test-expert.md` 及其 `requirement-to-testcase-standalone` 的数据模型、关键词分类、评审稿规范和数据工具。读取到的技能位置为 `C:/Users/wjx-234/.workbuddy/plugins/cache/experts/functional-test-expert/1.0.0/skills/requirement-to-testcase-standalone`；仅为分析来源，新包不依赖该路径或技能被启用。
+参考：`functional-test-expert/agents/functional-test-expert.md` 及其 `requirement-to-testcase-standalone` 的数据模型、关键词分类、评审稿规范和数据工具。读取到的技能位置为源包内的 `skills/requirement-to-testcase-standalone`；仅为分析来源，新包不依赖该路径或技能被启用。
 
 | 周严的长处 | 融合后的统一能力 | 取舍 |
 |---|---|---|

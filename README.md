@@ -54,16 +54,16 @@
 - **身份键归因收紧（v1.57.4）**：`scripts/phase_gate.py check-adjudication` 的归因接受历史 `record_id` 作为身份键（`id` 仍是契约，首尾空白统一归一）；证据引用命中文件内重复身份键按 `evidence_ambiguous_id` 阻断，重复键未被引用、两条记录共用一份证据不误伤。采集入口放行口径与 v1.57.3 一致。
 - **溢出可见判据（v1.57.5）**：响应式新增 `text_overflow_visible`（medium，进待复核），检出"内容宽于自身盒子且 `overflowX: visible`"的溢出——此前三条判据（文档级溢出 / 裁剪 / 元素重叠）都够不着这一档；输出改为按严重度排序后截断，防止 medium 挤掉 high。已如实登记边界：inline 元素不覆盖、是否真遮挡需人工复核、RTL 未覆盖。
 
-以上均无冻结 A/B 对照，不宣称检出能力提升；判据本体零改动冻结机制，回退按 `docs/SYNC-NOTES.md` 各节说明。
+以上均无冻结 A/B 对照，不宣称检出能力提升；判据本体零改动冻结机制，回退说明见本地留存的 SYNC-NOTES（不入库）。
 
 ## 有效性状态页
 
 | 组件 | 状态 |
 |---|---|
 | 组件级已实证 | 登录页 16 条 fail 收敛 11 条误报；源码变异 5/6 killed；Playwright 注入双侧验证；滑块题四项落地 |
-| E1 检出 A/B（20 run） | 首轮已执行（2026-11-30）——全部 run 环境阻塞（评测者侧未部署被测入口），无有效数据；记录与复跑条件见 `docs/evals-baseline/M1-result.md` |
-| E2 自主性对照 | 首轮已执行（2026-11-30）——runner 链路与 loop 状态机验证通过，但两臂均无有效执行数据（同一环境缺口）；记录见 `docs/evals-baseline/autonomy-result.md` |
-| 真实逃逸样本 | 待项目方提供脱敏素材——现有样本为合成教学需求（`docs/evals-baseline/samples/README.md` 已列接入规范） |
+| E1 检出 A/B（20 run） | 首轮已执行（2026-11-30）——全部 run 环境阻塞（评测者侧未部署被测入口），无有效数据；记录与复跑条件见本地留存的评测基线（不入库） |
+| E2 自主性对照 | 首轮已执行（2026-11-30）——runner 链路与 loop 状态机验证通过，但两臂均无有效执行数据（同一环境缺口）；记录见本地留存的评测基线（不入库） |
+| 真实逃逸样本 | 待项目方提供脱敏素材——现有样本为合成教学需求（接入规范见本地留存的脱敏样本说明，不入库） |
 
 明确不宣称：首次真实 A/B 执行前不得写"已验证改造提升检出能力"；夹具结果不外推全部网站与缺陷类型；E1（检出）与 E2（自主性）分账，不合并分母、不互相外推；负结果如实披露，不改矩阵/阈值/夹具。
 
@@ -94,11 +94,11 @@
 
 **scripts/（50 项，产物→消费方）**：`case_data.py`（用例校验→case-generator 门禁）、`execution_ledger.py`（台账→attack_coverage/报告）、`phase_gate.py`（三阶段状态机→check-verdict/交接包）、`amendment_class.py`（修订分类→phase_gate/台账）、`attack_coverage.py`（攻击覆盖→check-verdict/报告 CSV）、`adversarial_data.py`（plan/场景校验→adversarial_gate）、`adversarial_gate.py`（对抗门禁→check-verdict）、`exploration_state.py`（探索清单+gate→observation_bridge/报告）、`exploration_expand.py`（候选机械展开：规则展开→B6 汇流→差集双比例披露→候选消费契约候选区）、`input_inventory.py`（输入盘点→phase_gate 压档）、`observation_bridge.py`（观察候选→清单条目）、`browser_observer.js`（只读采集→observation_bridge）、`ui_measure.js`+`ui_metrics.py`（UI 量化→报告）、`pairwise.py`/`state_matrix.py`/`control_traversal.py`/`copy_consistency.py`（覆盖构造→清单条目）、`assertion_mutation.py`/`blind_eval.py`/`challenge_summary.py`/`finding_summary.py`（断言挑战与汇总→M1/E2 评测）、`change_impact.py`（影响追踪→回归候选）、`coverage_matrix.py`/`design_fingerprint.py`/`legacy_scan.py`/`eval_cases.py`（结构评分与基线）、`perf_matrix.py`（性能矩阵→报告）、`render_report_html.py`（HTML 呈现）、`runtime_probe.py` 与 `exploration_runner.py`（运行时能力探测与批次编排，`iteration_delta.py` 的增量与水位线供其停机判定）、`variant_leads.py`（执行台账→输入变体候选：第二阶段有界探索的生成端，三重上限有界、候选无判定字段、裁决确认后才可入队）、`rework_plans.py`（对抗事件/复核→受限复跑与最小化计划：回放被丢弃≠通过、缩小前须确认原失败可复现、单变量缩减、必要前置保护、证据绑定）、`gate_absent_check.py`（门禁缺席检测→self-check 交付前第 1 问/收尾退出码）、`delivery_ledger_binding.py`（交付 CSV↔台账 FINISH 绑定→self-check 交付前补问第 13 问/收尾）、`observation_to_lead.py`（专项观察 collect 输出→OBS-ACT- 采集记录与候选清单→phase_gate `--collection`）、`probe_kit.py`（探针载荷与页面内批打片段→台账 `actual_inputs`，写探针只生成不执行，附生成链路语义自检；`scripts/probes/` 下为载荷库与片段）、`gap_view.py`（四门禁缺口→统一缺口视图：应覆盖未覆盖/未确认/不适用三类分账，四态汇入 req_issue 候选，漏网归因反查校验；注册 `gap-view.json` 可选交付）、`oracle_cross.py`（台账 FINISH×ORC→判据形式派生交叉表，不新增字段）、`trace_matrix.py`（cases JSON→需求↔判据(AC/TC)↔探索方向双向追溯矩阵，结构孤岛＋方向缺口只披露不判定——G4「双向矩阵无孤岛」验收输入）、`mutation_relations.py`（cases JSON→AMoRE 四族候选变形关系（等价改写/单调边界/幂等重复/逆操作回滚）＋关键路径自动标记；只编译候选不判定，编不出时标 needs_manual_input，供 5.2 条件 2 变形复核）、`pair_execution.py`（基线/变形两观测→关系是否成立：不成立出 verdict=pending 候选，缺值/未执行一律不得计为通过）、`gap_audit.py`（对缺口视图自身的元检验：九类维度"既未探测也未登记理由"的沉默格＋输入通道缺失披露，5.2 条件 4 前提）、`independence_register.py`（判据独立性四项登记校验：来源/通道/断言逻辑/变异不共杀，未登记与不成立分开披露）、`resource_leak.py`（默认属性网：内存/句柄/监听器/连接池增长检测，阈值未定值只披露、超阈出 pending 候选不直接 FAIL）、`threshold_calibration.py`（assertion_mutation 真实运行结果→杀伤率门槛候选（中位数取 0.05 粒度）：example_only 候选禁止入参数表、污染样本剔除、写入须用户确认）、`golden_recall.py`（黄金集回测统计：召回率/类型分布/漏召回清单＋不可见性校验（种子信息出现在探索产物即作废）、种子表落点由调用者给不预设）、`state_fingerprint.py`（观察器输出→状态指纹与新颖度次级排序，不进增量键、不剪门禁复测单元）、`delivery_bundle.py`（三阶段散落产物→`<workspace>/final/` 三个文件：`最终交付.html`（一页含结论/阻塞原因/缺陷卡片与内嵌截图/交付状态，永不降级）+ `交付清单.csv` + `delivery-manifest.json`；完整探索报告需 `--explore-report`；角色清单单一来源，缺真实渲染输入不伪造，manifest→`phase_gate complete --delivery` 登记压档）。
 
-**skills/（4 个包内 skill）**：requirement-review（需求评审八维度）、case-generator（用例生成，cases JSON 唯一事实源）、api-test（接口专项，契约审查/冒烟/16 列问题单）、figma-ui-parity（页面还原 45 维）。
+**skills/（4 个包内 skill）**：requirement-review（需求评审八维度）、case-generator（用例生成，cases JSON 唯一事实源）、api-test（接口专项，契约审查/冒烟/16 列问题单）、figma-ui-parity（页面还原 50 维）。
 
 **bench/**：本地缺陷靶场（36 个缺陷分四层：真实复现 4 / 需求 6 / 实现 20 / 探针外层 6），`bench/app/server.py` 起服务，`bench/selfcheck.py` 自检，`bench/PROTOCOL.md` 是对照规程，产物在 `bench/scores/`。**不进分发包。**
 
-**docs/**：`docs/evals-baseline/`（检出与自主性评测基线：协议、冻结矩阵、5 夹具 + 99-holdout、脱敏样本）；`docs/SYNC-NOTES.md`（按版本记录变更的日志，含不宣称口径与回退说明）。
+**docs/**：过程性材料（评测基线、方案、变更日志与派生契约）一律本地留存、不入库；分发包不含 `docs/`。
 
 **examples/**：`examples/cases-example.json` 教学示例（同目录 `.yaml` 由脚本生成比对）。
 

@@ -5,7 +5,7 @@
     "source_version": "4.17.0",
     "frozen_at": "2026-11-16T18:12:05+08:00",
     "sync_mode": "manual",
-    "sync_notes": "docs/SYNC-NOTES.md",
+    "sync_notes": "SYNC-NOTES.md（本地留存，不入库）",
     "runtime_dependency": false,
     "data_form": "cases_json_single_source",
     "note": "专家包内唯一判据源，所有条目为一次性复制件，运行时不读取源 skill 的路径、版本或配置。数据形态为方案 A：cases JSON 是唯一事实源，其余视图派生。"

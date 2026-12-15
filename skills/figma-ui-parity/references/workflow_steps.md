@@ -71,7 +71,7 @@ Figma URL 必须优先路由到已连接的 Figma MCP，调用设计数据接口
 
 **缺陷模式池**（`--patterns assets/defect_patterns.json`）：历史高频翻车的维度即使被页面内容门槛挡住也会补出页面级场景（`source=pattern-deep`）、表单校验类高发时加深异常数据，产物 `patternFeedback` 写明加权依据；该模式只影响覆盖与深度，不自动生成断言。不传 `--patterns` 时**场景清单本身**与接入前逐条一致——产物里的 `patternFeedback` 字段恒在，未接入时 `applied=false` 并附说明，那是输出结构的差异、不是场景差异。
 
-**管线默认接入两道防遗漏门禁**：`plan_run`（stabilize 之前）按 `assets/dimension_manifest.json` 对 45 维度逐个排程——auto 维度直接排，manual 维度必须带合规豁免理由（黑名单：待定/TODO/过短），不合规 rc=2 **当场熔断**；`pre_assemble_gate`（assemble 之前）双向对账——计划产物必须存在且含 requiredKeys（空壳假跑拦截），run 目录里已产出的已知产物不在 assemble 入参 = 漏传拦截（实测漏传产物吞掉 confirmed 缺陷的教训固化）。门禁熔断判定 notRun 与 failed 同样算未通过。手工跑驱动的场景也必须先出 run-plan 再开跑。
+**管线默认接入两道防遗漏门禁**：`plan_run`（stabilize 之前）按 `assets/dimension_manifest.json` 对 50 维度逐个排程——auto 维度直接排，manual 维度必须带合规豁免理由（黑名单：待定/TODO/过短），不合规 rc=2 **当场熔断**；`pre_assemble_gate`（assemble 之前）双向对账——计划产物必须存在且含 requiredKeys（空壳假跑拦截），run 目录里已产出的已知产物不在 assemble 入参 = 漏传拦截（实测漏传产物吞掉 confirmed 缺陷的教训固化）。门禁熔断判定 notRun 与 failed 同样算未通过。手工跑驱动的场景也必须先出 run-plan 再开跑。
 
 **管线默认已接入模式池**：`run_parity_pipeline.py` 现在默认把 `--patterns` 指向 `assets/defect_patterns.json`（`--no-patterns` 可关），并在 `generate_reports` 之后追加 `pattern_pool --merge` 阶段，把本轮缺陷按指纹并回池（幂等，无新模式不写盘）。因此**走管线时模式池加权默认生效**——池里现有 31 条 DP-* 模式，会按历史缺陷维度补场景（如 7.31 滚动 UX）。手工逐个调 `discover_scenarios.py` 仍是不传则不生效，两条路径的口径差异就在这。`--combo-depth` / `--roles` / `--breakpoints` 也可由管线透传。
 

@@ -93,7 +93,7 @@ def check_kb(kb_root: str) -> dict:
         result["verdict"] = "stale_drift"
         result["stale"] = True
         result["note"] = ("源文件比语义索引新：索引落后于源，语义通道结果不可信，"
-                          "退回关键词通道并在报告注明“语义通道未更新”；重建入口见 wjx-knowledge-base 文档")
+                          "退回关键词通道并在报告注明“语义通道未更新”；重建入口见领域知识库检索 skill 文档（以 wjx-knowledge-base 为例）")
     else:
         result["note"] = "索引未落后于源文件（漂移判据通过）"
 

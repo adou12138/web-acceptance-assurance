@@ -104,7 +104,7 @@ maxTurns: 200
 - `attack_coverage.py`：**压上限的是构造，不是密度**。压档项：`path_type`/`method` 缺失、全为 positive、`independent` 拿不出通道与证据、一条独立判据都没有、高风险面没有任何可证伪预测、结论将达“通过”却未声明未破攻击面、未提交 ATK 且未说明理由、高风险面单一方法且全部 held 既未复打也无理由。**密度、方法多样性、计划外风险面关联率只作披露，不压上限**（旧文本里“密度不达标即压待核实”以本节为准）。
 - 判据要能被机械核对：`surf_id` 与 plan 一致；`oracle_source=independent` 须点名通道并带**存在且非空**的证据文件；`method` 落方法库枚举。`ui_content`/`usability`/`accessibility`/`data_consistency`/`regression` 都是合法攻击维度。
 - 风险假设写 `assumptions.json`，回归影响面写 `regression.json`，空清单也要声明已审阅。
-- 声明做接口专项、figma 45 维或 Agent 专项时，须在 plan 里登记一条 `risk=high` 的 SURF。
+- 声明做接口专项、figma 50 维或 Agent 专项时，须在 plan 里登记一条 `risk=high` 的 SURF。
 - 台账须能被 `execution_ledger` 校验；自建格式的，报告明写“未走台账门禁”并压上限。
 - 产物带 `schema` 与 `tool_version`；改判定口径必须升版本，归档引用写明是哪一版判的。
 

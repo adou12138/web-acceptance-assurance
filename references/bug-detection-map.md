@@ -1,6 +1,6 @@
 # 检出维度总图（bug-detection-map）
 
-> **衍生对照物声明**：本图是三套冻结维度体系（requirement-review 评审 8 维 / figma-ui-parity 4.47.0 的 45 维 7.x / api-test 5.0.2 的 31 大类 A–L·AA–AE）与专家主体五视角的**交叉索引**，不是第四套事实源，也不替代任何一套门禁。三源升级时须按 `docs/SYNC-NOTES.md` 三张对照表**同步对照本图**（双维护纪律）。三套命名空间**彼此独立**（figma 7.x / api 字母大类 / 评审维度名），跨 skill 报告引用维度时必须带 skill 名，禁止裸编号。
+> **衍生对照物声明**：本图是三套冻结维度体系（requirement-review 评审 8 维 / figma-ui-parity 的 50 维 7.x（当前版本以其 SKILL.md 为准） / api-test 5.0.2 的 31 大类 A–L·AA–AE）与专家主体五视角的**交叉索引**，不是第四套事实源，也不替代任何一套门禁。三源升级时须按 `docs/SYNC-NOTES.md` 三张对照表**同步对照本图**（双维护纪律）。三套命名空间**彼此独立**（figma 7.x / api 字母大类 / 评审维度名），跨 skill 报告引用维度时必须带 skill 名，禁止裸编号。
 
 ## 一、用途
 

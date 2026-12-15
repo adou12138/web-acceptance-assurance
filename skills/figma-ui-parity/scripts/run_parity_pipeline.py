@@ -344,7 +344,7 @@ def main() -> int:
     if args.page_url:
         stage("stabilize", [node, str(HERE / "stabilize.js"), "--url", args.page_url], args.dry_run, log)
 
-    # 【门禁 1/2】跑前计划门禁：45 维度先排程后开跑。
+    # 【门禁 1/2】跑前计划门禁：50 维度先排程后开跑。
     # manual 维度用 manifest 预登记豁免理由；退出码 2 = 必测维度既未排程也无合规
     # 豁免 → 管线当场熔断（此前两类遗漏——产物漏传、驱动漏排——都是跑完才暴露）。
     # 用户显式 --no-* 跳过的驱动，其维度自动转豁免（理由带旗名留痕）——否则

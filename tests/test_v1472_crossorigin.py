@@ -1,6 +1,6 @@
 """v1.47.2/v1.47.3 回归：多份分域 gate 登记 + 跨域单份混排旁路锁死。
 
-背景：本项目星仔在 agent.sojump.cn 域，独立核验页在 drunkyong.sojump.cn 域。
+背景：被测应用在 app.example.com 域，独立核验页在 verify.example.com 域。
 v1.47.2 曾引入 context.allowed_origins 允许单份清单混入跨域记录，复审实证该
 设计构成旁路：视角覆盖按 (page_url, state) 单元跨域同池统计，一域的记录可
 补齐另一域的缺口（受控实验：合并单份=通过，两份独立登记=待核实），"算法
@@ -44,11 +44,11 @@ class CrossOriginBypassBlockedTests(unittest.TestCase):
         self.evidence.write_text("夹具证据，不代表业务验收", encoding="utf-8")
         self.base = {
             "schema_version": "1.0",
-            "context": {"target_url": "https://agent.sojump.cn",
+            "context": {"target_url": "https://app.example.com",
                         "application_version": "build-1", "environment": "测试环境"},
             "items": [{
                 "id": "EXP-1", "requirement_ids": ["REQ-1"],
-                "page_url": "https://agent.sojump.cn/t/abc", "role": "尊享版",
+                "page_url": "https://app.example.com/t/abc", "role": "标准版",
                 "viewport": "1440x900", "state": "会话首轮", "action": "创建草稿卷",
                 "risk": "medium", "status": "NOT_RUN", "observation": "",
                 "evidence_paths": [], "blocked_reason": "", "side_effect_pending": False,
@@ -66,7 +66,7 @@ class CrossOriginBypassBlockedTests(unittest.TestCase):
 
     def test_allowed_origins_is_unknown_field_and_rejected(self):
         """v1.47.2 的旁路字段必须显式拒绝，而不是静默忽略或放宽。"""
-        for value in [["https://drunkyong.sojump.cn"], [], "https://drunkyong.sojump.cn",
+        for value in [["https://verify.example.com"], [], "https://verify.example.com",
                       123, None]:
             data = copy.deepcopy(self.base)
             data["context"]["allowed_origins"] = value
@@ -77,7 +77,7 @@ class CrossOriginBypassBlockedTests(unittest.TestCase):
         """跨域记录被拒时，报错必须指明替代路径（每域一份 + 多份 gate），避免执行者
         在报错面前退回"合成单份"的老路。"""
         data = copy.deepcopy(self.base)
-        data["items"][0]["page_url"] = "https://drunkyong.sojump.cn/wjx/design.aspx"
+        data["items"][0]["page_url"] = "https://verify.example.com/app/design.aspx"
         with self.assertRaises(ValueError) as ctx:
             self.report(data)
         message = str(ctx.exception)
@@ -102,9 +102,9 @@ class CrossOriginBypassBlockedTests(unittest.TestCase):
         domain_a = []
         for index, attrs in enumerate(["visual", "usability", "accessibility",
                                        "functional", "performance"]):
-            domain_a.append(item(f"EXP-A{index}1", "agent.sojump.cn", f"状态{index}1", attrs))
-            domain_a.append(item(f"EXP-A{index}2", "agent.sojump.cn", f"状态{index}2", attrs))
-        domain_a.append(item("EXP-TRAV-A", "agent.sojump.cn", "遍历态", "functional"))
+            domain_a.append(item(f"EXP-A{index}1", "app.example.com", f"状态{index}1", attrs))
+            domain_a.append(item(f"EXP-A{index}2", "app.example.com", f"状态{index}2", attrs))
+        domain_a.append(item("EXP-TRAV-A", "app.example.com", "遍历态", "functional"))
         rulings = {key: {"state": "not_applicable", "reason": "本轮不涉及"}
                    for key in ("security", "compatibility", "content", "visual",
                                "usability", "accessibility")}
@@ -117,14 +117,14 @@ class CrossOriginBypassBlockedTests(unittest.TestCase):
             return {"schema_version": "1.0", "context": context,
                     "items": items, "attribute_rulings": rulings}
 
-        gate_a = self.tool.summarize(make(domain_a, "https://agent.sojump.cn"))["gate"]
+        gate_a = self.tool.summarize(make(domain_a, "https://app.example.com"))["gate"]
         self.assertEqual(gate_a["verdict_ceiling"], "通过")
 
         # 域B：仅功能1单元——覆盖不足，单份必然不达标
-        domain_b = [item("EXP-B1", "drunkyong.sojump.cn", "状态B1", "functional"),
-                    item("EXP-TRAV-B", "drunkyong.sojump.cn", "遍历态B", "functional")]
+        domain_b = [item("EXP-B1", "verify.example.com", "状态B1", "functional"),
+                    item("EXP-TRAV-B", "verify.example.com", "遍历态B", "functional")]
         gate_b = self.tool.summarize(
-            make(domain_b, "https://drunkyong.sojump.cn"))["gate"]
+            make(domain_b, "https://verify.example.com"))["gate"]
         self.assertEqual(gate_b["verdict_ceiling"], "待核实")
         self.assertIn("界面样式", gate_b["missing_views"])
 
@@ -134,16 +134,16 @@ class CrossOriginBypassBlockedTests(unittest.TestCase):
         self.assertTrue(any("missing_views=界面样式" in gap for gap in merged["gaps"]))
 
         # v1.47.2 的旁路：把 B 域记录混进 A 域清单 + allowed_origins —— 现在必须被拒
-        data = make(domain_a + [item("EXP-B1", "drunkyong.sojump.cn", "状态B1", "functional")],
-                    "https://agent.sojump.cn",
-                    {"allowed_origins": ["https://drunkyong.sojump.cn"]})
+        data = make(domain_a + [item("EXP-B1", "verify.example.com", "状态B1", "functional")],
+                    "https://app.example.com",
+                    {"allowed_origins": ["https://verify.example.com"]})
         with self.assertRaises(ValueError):
             self.report(data)
 
     def test_full_report_of_both_domains_summarizes(self):
         """真实形态：两份分域报告各自只含本域 URL，均可独立 summarize。"""
-        for target, url in [("https://agent.sojump.cn", "https://agent.sojump.cn/t/abc"),
-                            ("https://drunkyong.sojump.cn", "https://drunkyong.sojump.cn/pm/1.aspx")]:
+        for target, url in [("https://app.example.com", "https://app.example.com/t/abc"),
+                            ("https://verify.example.com", "https://verify.example.com/pm/1.aspx")]:
             data = copy.deepcopy(self.base)
             data["context"]["target_url"] = target
             data["items"][0]["page_url"] = url
@@ -305,7 +305,7 @@ class MultiExplorationGateTests(unittest.TestCase):
         """自审发现：CLI 把原始清单（schema_version/items，无 gate 结论）直接当 gate
         登记时，报的是误导性的 verdict_ceiling 非法——必须指明先跑 summarize。"""
         raw_plan = {"schema_version": "1.0",
-                    "context": {"target_url": "https://agent.sojump.cn",
+                    "context": {"target_url": "https://app.example.com",
                                 "application_version": "build-1", "environment": "测试环境"},
                     "items": []}
         with self.assertRaises(ValueError) as ctx:
@@ -349,7 +349,7 @@ class MultiExplorationGateTests(unittest.TestCase):
         tool = _load("exploration_state_e2e", "exploration_state.py")
         item = {
             "id": "EXP-1", "requirement_ids": ["REQ-1"],
-            "page_url": "https://agent.sojump.cn/t/abc", "role": "r",
+            "page_url": "https://app.example.com/t/abc", "role": "r",
             "viewport": "1440x900", "state": "s1", "action": "a",
             "risk": "medium", "status": "NOT_RUN", "observation": "",
             "evidence_paths": [], "blocked_reason": "", "side_effect_pending": False,
@@ -357,15 +357,15 @@ class MultiExplorationGateTests(unittest.TestCase):
         }
         report_a = tool.summarize({
             "schema_version": "1.0",
-            "context": {"target_url": "https://agent.sojump.cn",
+            "context": {"target_url": "https://app.example.com",
                         "application_version": "b1", "environment": "T"},
             "items": [dict(item)],
         })
         report_b = tool.summarize({
             "schema_version": "1.0",
-            "context": {"target_url": "https://drunkyong.sojump.cn",
+            "context": {"target_url": "https://verify.example.com",
                         "application_version": "b1", "environment": "T"},
-            "items": [dict(item, page_url="https://drunkyong.sojump.cn/pm/1.aspx")],
+            "items": [dict(item, page_url="https://verify.example.com/pm/1.aspx")],
         })
         with tempfile.TemporaryDirectory() as tmp:
             p1 = Path(tmp) / "report_a.json"

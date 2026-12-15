@@ -1,6 +1,6 @@
 ---
 name: "figma-ui-parity"
-description: "以 Figma 设计稿为基准执行 UI 还原、视觉回归、响应式、可访问性、性能与交互可用性检查，双向盘点设计与页面元素并输出 HTML、JSON、CSV 报告。有 Figma 设计稿或导出物时走本 skill；无设计稿的常规页面走查由砺衡主体五视角承担，仅当砺衡专家按信号主动升级或用户显式要求页面侧 45 维深查时才使用本 skill 的页面侧链路。"
+description: "以 Figma 设计稿为基准执行 UI 还原、视觉回归、响应式、可访问性、性能与交互可用性检查，双向盘点设计与页面元素并输出 HTML、JSON、CSV 报告。有 Figma 设计稿或导出物时走本 skill；无设计稿的常规页面走查由砺衡主体五视角承担，仅当砺衡专家按信号主动升级或用户显式要求页面侧 50 维深查时才使用本 skill 的页面侧链路。"
 version: 4.48.0
 author: TestCase
 agent_created: true
@@ -12,7 +12,7 @@ platforms: [windows, macos, linux]
 
 > **砺衡包内版 · 剥离适配声明（v1.13.0，2026-11-17）**
 > - 剥离源：figma-ui-parity **4.48.0**（版本冻结）；frontmatter `version` 与 `check_environment.py VERSION` 保持源值（版本一致性测试强制）。4.48.0 起通道判定按能力、token 读取兼容 headers 与 env 两种落地形态。
-> - **两套质量体系边界**：本 skill 按自身门禁判定（45 维度覆盖率 / `validate_defects` / `smoke_chain` 全绿），**不套用**砺衡的 S0/G/V/COV/COV-PATH 门禁；报告（HTML/JSON/CSV）自成体系，在砺衡报告中按附件引用。
+> - **两套质量体系边界**：本 skill 按自身门禁判定（50 维度覆盖率 / `validate_defects` / `smoke_chain` 全绿），**不套用**砺衡的 S0/G/V/COV/COV-PATH 门禁；报告（HTML/JSON/CSV）自成体系，在砺衡报告中按附件引用。
 > - **与砺衡视觉能力分工**：有 Figma 设计稿 → 走本 skill（像素级还原）；**无设计稿** → 走砺衡 `visual-usability.md` 五视角走查，报告不得写“还原度”（见 §R0 输入路由）。
 > - **宿主依赖（冷启动四态）**：先跑 `python scripts/check_environment.py` 查看四态（`ready/partial/needs_setup/unavailable`）——设计数据依赖 Figma MCP/REST token、页面提取依赖 Playwright MCP、像素 diff 依赖 visual-parity MCP（可选）；未就绪时按官方降级链（页面走查 / 静态 DOM / 截图+样式）执行，不得声称像素级通过。安装指引见 `references/tooling.md`（playwright MCP 与 figma token 的 `~/.workbuddy/mcp.json` 配置）。
 > - **运行时要求**：Python ≥ 3.10（与包内其它 skill 的 3.9 并存，按各自 SKILL 声明）；**Windows 中文环境跑 `scripts/tests` 需 `PYTHONUTF8=1`**（测试依赖 UTF-8 默认编码）；Node 探针按候选链加载 `playwright-core/playwright`（全局、cwd node_modules 或 `PLAYWRIGHT_CORE_PATH`），跑 `scripts/tests` 亦需该变量就位。
@@ -129,7 +129,7 @@ python scripts/start_test.py \
 
 ### R1 意图直达（发生在 `start_test.py` 门禁与安全策略确认**之后**）
 
-| 用户意图 | 直达（owner 文档 + 脚本） | 本轮执行维度集 | 其余 45 维度 |
+| 用户意图 | 直达（owner 文档 + 脚本） | 本轮执行维度集 | 其余 50 维度 |
 |---|---|---|---|
 | 响应式 / 断点 / 自适应 | `references/responsive.md`；`node scripts/node/run_page_probes.cjs --url "<页面URL>" --probes responsive`、`assert_constraints.py` | 7.4、7.9 | `notRun:单意图直达` |
 | 视觉差异 / 像素 / 还原 | `visual-parity.md`、`diff-scoring.md`、`stabilization.md`；`node scripts/node/run_page_probes.cjs --url "<页面URL>" --probes alignment,order,icons` | 7.1–7.8 | 同上 |
@@ -138,7 +138,7 @@ python scripts/start_test.py \
 | 无障碍 / 键盘 / 对比度 | `a11y-rules.md`、`keyboard-a11y.md`、`aria-diff.md`、`design-contrast.md`；`node scripts/node/run_page_probes.cjs --url "<页面URL>" --probes aria` | 7.19、7.41–7.43 | 同上 |
 | 性能 / 加载慢 | `performance.md`；`scripts/node/run_performance.cjs` | 7.40、7.44 | 同上 |
 
-> `--probes` 只跑意图对应的探针段（可选 `responsive,extra,alignment,order,icons,runtime,aria`），其余探针不启动；页面内探针（responsive / runtime / performance_probe 等）一律由对应驱动注入执行，不得直接 `node` 运行探针 js（口径见 `references/script-orchestration.md`）。未纳入维度记 `notRun` + 原因，覆盖率照实下降（语义同 `assets/run_profiles.json` 执行档位）；`coverage_gate.py` 要求 45 维度齐全——直达省的是读文档量，不是记账量。
+> `--probes` 只跑意图对应的探针段（可选 `responsive,extra,alignment,order,icons,runtime,aria`），其余探针不启动；页面内探针（responsive / runtime / performance_probe 等）一律由对应驱动注入执行，不得直接 `node` 运行探针 js（口径见 `references/script-orchestration.md`）。未纳入维度记 `notRun` + 原因，覆盖率照实下降（语义同 `assets/run_profiles.json` 执行档位）；`coverage_gate.py` 要求 50 维度齐全——直达省的是读文档量，不是记账量。
 
 ### R2 中断触发
 
@@ -151,7 +151,7 @@ python scripts/start_test.py \
 ### 执行契约
 
 1. **结论六态**：`pass` / `fail` / `warn` / `pending` / `notRun` / `dataMissing`；`notRun` 与 `dataMissing` 必须写明原因，`pending` 与 `notRun` 不得混用。
-2. **45 维度全覆盖**：无证据只能 `notRun`，严禁推断 `pass`；契约卡「必读」未读的维度一律 `notRun` + 原因。
+2. **50 维度全覆盖**：无证据只能 `notRun`，严禁推断 `pass`；契约卡「必读」未读的维度一律 `notRun` + 原因。
 3. **命名空间**：`7.x` 一律指检查维度（权威 `references/check-dimensions.md` / `schemas/check-dimensions.json`），与流程步骤 1–9 正交，禁止写成「步骤 N」。
 4. **红线**：token/Cookie 原文不落盘；不自动填充账号密码；危险写默认拒绝，`all` 须确认隔离测试环境。
 5. **安全策略**：四档（`all` / `safe` / `mockWrites` / `staticOnly`）必须当场 `AskUserQuestion`，不沿用历史；选项权威 `references/setup-guide.md`，执行边界权威 `references/button-audit.md`。

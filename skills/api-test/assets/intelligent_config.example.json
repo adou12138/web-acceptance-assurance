@@ -1,7 +1,7 @@
 {
   "_comment": "执行配置占位模板（flow.py --config 使用）。所有键都有真实消费点——模板里出现的键必须在代码里被读取，否则等于给用户一个假开关。复制到包外填写，勿在包内写真实凭据。",
   "project": "wjx-api-test",
-  "adapter": "sojump",
+  "adapter": "rest",
   "environment": {
     "_comment": "写操作门禁的唯一依据。必须显式声明 type=test 且 write_enabled=true 才放行创建/修改/发布/删除；域名像测试环境不构成授权。",
     "name": "<环境名称，如 round1_local>",

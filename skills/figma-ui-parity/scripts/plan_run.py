@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""跑前计划门禁：45 维度先排程、后开跑。
+"""跑前计划门禁：50 维度先排程、后开跑。
 
 2026-10-29 两处遗漏（4 个产物已产出未喂汇总、交互型驱动未排程）的根因是
 "开跑前没有对 50 个维度逐个做排程决定，跑完才被 coverage_gate 报 notRun"。
@@ -118,7 +118,7 @@ def build_plan(profile: str, manifest: dict, profiles: dict,
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="跑前计划门禁：45 维度先排程、后开跑")
+    ap = argparse.ArgumentParser(description="跑前计划门禁：50 维度先排程、后开跑")
     ap.add_argument("--profile", required=True, choices=["smoke", "standard", "full"])
     ap.add_argument("--run-dir", type=Path, required=True, help="本轮 run 目录（run-plan.json 落这里）")
     ap.add_argument("--design", type=Path, default=None, help="设计基准文件路径；未传则 needsDesign 维度转豁免")

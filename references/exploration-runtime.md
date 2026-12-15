@@ -140,7 +140,7 @@ CSV派生“界面样式”“交互易用性”“基础无障碍”“功能�
 - `collected` 状态必须有非空 `evidence_paths`（`no_evidence` 违规）；DOM/截图路径与 `observed.dom/screenshot` 重复是允许的，但 `evidence_paths` 仍须显式列出（校验器读这一项）。`observation_to_lead.py` 新增可选 `--action-type`、`--target-ref`、`--before`、`--after`；CLI 的后两者为 JSON **对象字符串**（`convert` 也接受字典），可含 `page_url`/`role`/`client_state`，转换器不额外校验其内部键。四者缺失任一仍保留已采集事实与候选，但 `collection_state=partial`（`scan-collection` 不接受 `incomplete`），并在 `missing_fields` 与 `blind_spot` 披露；补齐后才可为 `collected`。旧调用不传这些参数不会被拒绝，但产物不再冒充完整动作链。`collection_notice` 固定说明空结果仅代表本动作窗口已返回事实，不等于无异常或全页面覆盖。
 - 「网络失败→是否缺陷」不在采集层判定，交裁决阶段；预期校验失败（4xx 表单校验、取消请求、轮询）保留为观察，不自动升级为缺陷；5xx/未捕获异常可作高优先级候选，仍需裁决核 `observed_*`。
 - 动作前安装观察钩子（复用 `skills/figma-ui-parity/scripts/node/run_journeys.cjs` 的 `page.addInitScript` 前置注入），避免把交互前的异常计入动作后观察；无法前置安装时记 `blind_spot`。
-- 观察钩子采集带**增量游标**（`__vpObs.lastRead`，`collect` 返回 `sinceLastRead`/`cursor`）：台账与 OBS-ACT- 记录只对 `sinceLastRead` 入账，重复采集同一事件不重复计数——游标随页面生命周期归零，跨页应逐动作采集而非跨页累积（spike 001 实证，见 `docs/spikes/001-action-observation-window/README.md`）。
+- 观察钩子采集带**增量游标**（`__vpObs.lastRead`，`collect` 返回 `sinceLastRead`/`cursor`）：台账与 OBS-ACT- 记录只对 `sinceLastRead` 入账，重复采集同一事件不重复计数——游标随页面生命周期归零，跨页应逐动作采集而非跨页累积（spike 001 实证，本地方案留存，不入库）。
 - **旧产物只有累计 findings（无 `windowFindings` 字段）且有 finding 可归属时**，转换（`observation_to_lead.py`）在记录 `blind_spot` 披露「窗口归属待核对」——回退累计视图不静默当作本窗口新增（受控试点 2026-11-30 实测缺口后修复）。
 
 **动作窗口与不重计入账的验收方式**（S3 口径，可核验而非全自动化）：
