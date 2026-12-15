@@ -39,10 +39,10 @@ skills/api-test/scripts/business_flow_executor.py
 .pending-preview-session
 
 # 过程性方案/改造文档（仅本地留存，不入库；变更日志仍由 docs/SYNC-NOTES.md 承担）
+# 注：docs/evals-baseline/ 不在此列——它是 57 个守卫用例的运行时夹具，必须入库（v2.7.3 修正）
 docs/AUTO-PLAN-*.md
 docs/借鉴清单-*.md
 docs/SYNC-NOTES.md
 docs/候选消费契约-*.md
 docs/runbook-discovery-capabilities.md
 docs/spikes/
-docs/evals-baseline/
