@@ -10,6 +10,9 @@
 6. 定位可信度分级与幂等。
 """
 import json
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -194,6 +197,152 @@ class WriteOpsLedgerTests(unittest.TestCase):
         problems = self.ledger.validate({"action": "x", "target": "/y", "safetyLevel": "safe",
                                          "reversible": False})
         self.assertTrue(any("safetyLevel" in p for p in problems), problems)
+
+
+class TextLayoutDimensionTests(unittest.TestCase):
+    """7.46–7.50 的接线与判据回归。
+
+    这两类事故都不会报错、只会静默发生：
+    1. 登记成 auto 却没有任何 stage 产出产物 → pre_assemble_gate 在汇总前熔断整条管线；
+    2. 设计行数取 characters 的换行符数 → Figma 自动换行不写 \\n，设计侧恒 1 行，
+       任何折行的段落都被判成「页面多了一行」（把要抓的问题淹在误报里）。
+    """
+
+    def test_dims_registered_with_real_owner(self):
+        dims = _dims()
+        for dim_id in ("7.46", "7.47", "7.48", "7.49", "7.50"):
+            self.assertIn(dim_id, dims, "维度 {} 未登记".format(dim_id))
+            owner = dims[dim_id]["owner"]
+            self.assertTrue((ROOT / owner).exists(), "owner 指向的文档不存在：{}".format(owner))
+            self.assertIn("text_layout_audit.py", dims[dim_id]["script"])
+
+    def test_pipeline_runs_driver_and_feeds_assemble(self):
+        """dry-run 只看计划：驱动必须被排进管线，产物必须接进 assemble 入参。"""
+        with tempfile.TemporaryDirectory() as td:
+            workdir = Path(td)
+            page_json = workdir / "page.json"
+            page_json.write_text(json.dumps({"url": "https://x/y", "texts": [], "overflow": [],
+                                             "hiddenTexts": [], "spacings": [],
+                                             "styleSamples": []}), encoding="utf-8")
+            report = workdir / "report.json"
+            report.write_text(json.dumps({"page": {"url": "https://x/y"}}), encoding="utf-8")
+            r = subprocess.run([sys.executable, str(SCRIPTS / "run_parity_pipeline.py"),
+                                "--dry-run", "--workdir", str(workdir),
+                                "--page-json", str(page_json), "--report", str(report)],
+                               capture_output=True, text=True, timeout=120)
+            self.assertEqual(r.returncode, 0, r.stderr[-400:])
+            self.assertIn("text_layout_audit.py", r.stdout, "管线没有执行文本布局审计")
+            self.assertIn(str(workdir / "text_layout.json"), r.stdout,
+                          "产物没接进 assemble 入参 → pre_assemble_gate 会判漏传")
+
+    def test_missing_page_json_exempts_dims_instead_of_breaking_gate(self):
+        """没有 page.json 时不得仍按 auto 排程：产物永远产不出，门禁必熔断。"""
+        with tempfile.TemporaryDirectory() as td:
+            r = subprocess.run([sys.executable, str(SCRIPTS / "run_parity_pipeline.py"),
+                                "--dry-run", "--workdir", td],
+                               capture_output=True, text=True, timeout=120)
+            self.assertEqual(r.returncode, 0, r.stderr[-400:])
+            for dim in ("7.46", "7.49", "7.50"):
+                self.assertIn("--exempt {}=".format(dim), r.stdout,
+                              "{} 无输入时必须转豁免".format(dim))
+
+    def _audit_lines(self, design_nodes, page_texts):
+        sys.path.insert(0, str(SCRIPTS))
+        import text_layout_audit
+        design = {"flat": design_nodes}
+        texts = [text_layout_audit.normalize_text(t) for t in page_texts]
+        return text_layout_audit.audit_lines("https://x/y", 390, texts, design)
+
+    def test_auto_wrapped_paragraph_is_not_a_defect(self):
+        """设计稿自动折成 3 行（characters 里没有 \\n）不得被当成「设计只有 1 行」。"""
+        design = [{"type": "TEXT", "visible": True, "rect": {"x": 0, "y": 0, "w": 300, "h": 60},
+                   "text": {"characters": "数据洞察会实时汇总访谈结果并给出可执行建议",
+                            "lineHeight": {"px": 20}}}]
+        page = [{"selector": "p", "nth": 0, "text": "数据洞察会实时汇总访谈结果并给出可执行建议",
+                 "len": 22, "rect": {"x": 0, "y": 0, "w": 300, "h": 60}, "lines": 3, "clientW": 300}]
+        self.assertEqual(self._audit_lines(design, page), [])
+
+    def test_real_line_break_mismatch_still_reported(self):
+        design = [{"type": "TEXT", "visible": True, "rect": {"x": 0, "y": 0, "w": 300, "h": 40},
+                   "text": {"characters": "标题甲", "lineHeight": {"px": 20}}}]
+        page = [{"selector": "p", "nth": 0, "text": "标题甲", "len": 3,
+                 "rect": {"x": 0, "y": 0, "w": 300, "h": 60}, "lines": 3, "clientW": 300}]
+        findings = self._audit_lines(design, page)
+        self.assertEqual(len(findings), 1, "页面 3 行 vs 设计 2 行必须报出")
+        self.assertEqual(findings[0]["dimension"], "7.47")
+        self.assertEqual(findings[0]["status"], "confirmed")
+
+    def test_no_height_basis_gives_no_conclusion(self):
+        """设计侧既无高度也无硬换行时，单段落不出结论（1 行 vs 折行无法区分）。"""
+        design = [{"type": "TEXT", "visible": True, "rect": {"x": 0, "y": 0, "w": 300, "h": None},
+                   "text": {"characters": "无高度依据", "lineHeight": {"px": 20}}}]
+        page = [{"selector": "p", "nth": 0, "text": "无高度依据", "len": 6,
+                 "rect": {"x": 0, "y": 0, "w": 300, "h": 20}, "lines": 1, "clientW": 300}]
+        self.assertEqual(self._audit_lines(design, page), [])
+
+    def _audit_punct(self, design_nodes, page_texts, hidden=None):
+        sys.path.insert(0, str(SCRIPTS))
+        import text_layout_audit
+        texts = [text_layout_audit.normalize_text(t) for t in page_texts]
+        design = {"flat": design_nodes} if design_nodes else None
+        return text_layout_audit.audit_punctuation("https://x/y", 390, texts, hidden or [], design)
+
+    def test_punctuation_uses_hidden_sibling_as_evidence(self):
+        """同句已有被隐藏的同类标点 → 属漏隐藏，不是设计要求显示，置信度必须更高并留证。"""
+        design = [{"type": "TEXT", "visible": True, "rect": {"x": 0, "y": 0, "w": 300, "h": 20},
+                   "text": {"characters": "数据洞察", "lineHeight": {"px": 20}}}]
+        page = [{"selector": "span.comma", "nth": 0, "text": "，", "len": 1,
+                 "rect": {"x": 10, "y": 10, "w": 8, "h": 20}, "parentText": "数据洞察，"}]
+        hidden = [{"selector": "span.comma", "nth": 1, "text": "，", "parentText": "数据洞察，",
+                   "display": "none"}]
+
+        with_hidden = self._audit_punct(design, page, hidden)
+        self.assertEqual(len(with_hidden), 1)
+        self.assertEqual(with_hidden[0]["status"], "confirmed")
+        self.assertGreater(with_hidden[0]["confidence"], 0.85)
+        self.assertEqual(with_hidden[0]["evidence"][0]["result"], "hidden-sibling")
+
+        without = self._audit_punct(design, page)
+        self.assertEqual(without[0]["confidence"], 0.85, "没有旁证时不得虚报置信度")
+        self.assertNotIn("evidence", without[0])
+
+    def test_background_layering_has_its_own_dimension(self):
+        """背景层叠曾借 7.1 的编号产出，会让「7.1 已执行」遮住这条根本没跑。"""
+        sys.path.insert(0, str(SCRIPTS))
+        import text_layout_audit
+        samples = [{"selector": "button.cta", "nth": 0, "text": "创建访谈",
+                    "rect": {"x": 0, "y": 0, "w": 120, "h": 40},
+                    "backgroundImage": "linear-gradient(a,b), linear-gradient(c,d)",
+                    "backgroundColor": "rgba(0, 0, 0, 0)", "backgroundClip": "border-box"}]
+        findings = text_layout_audit.audit_background("https://x/y", 390, samples)
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0]["dimension"], "7.50")
+        self.assertEqual(findings[0]["category"], "7.50|background-layers")
+
+    def test_gradient_text_is_not_background_layering(self):
+        """background-clip:text 是把渐变当文字色（渐变标题），不得算成背景层叠。"""
+        sys.path.insert(0, str(SCRIPTS))
+        import text_layout_audit
+        samples = [{"selector": "h1.grad", "nth": 0, "text": "AI 访谈",
+                    "rect": {"x": 0, "y": 0, "w": 300, "h": 40},
+                    "backgroundImage": "linear-gradient(a,b), linear-gradient(c,d)",
+                    "backgroundColor": "rgba(0, 0, 0, 0)", "backgroundClip": "text"}]
+        self.assertEqual(text_layout_audit.audit_background("https://x/y", 390, samples), [])
+
+    def test_long_text_pairs_via_textfull(self):
+        """页面 text 被截断到 80 字符：长段落必须靠 textFull 才配得上设计文本。"""
+        long_text = ("数据洞察会实时汇总访谈结果并给出可执行建议帮助团队快速定位问题"
+                     "发现风险点并及时调整访谈策略提升整体效率")
+        design = [{"type": "TEXT", "visible": True, "rect": {"x": 0, "y": 0, "w": 300, "h": 100},
+                   "text": {"characters": long_text, "lineHeight": {"px": 20}}}]
+        page = [{"selector": "p.insight", "nth": 0, "text": long_text[:80], "textFull": long_text,
+                 "len": len(long_text), "rect": {"x": 0, "y": 0, "w": 300, "h": 100},
+                 "lines": 5, "clientW": 300}]
+        self.assertEqual(self._audit_lines(design, page), [], "5 行对 5 行不得报")
+        page[0]["lines"] = 6
+        findings = self._audit_lines(design, page)
+        self.assertEqual(len(findings), 1, "长段落 6 行对设计 5 行必须报出")
+        self.assertEqual(findings[0]["dimension"], "7.47")
 
 
 if __name__ == "__main__":

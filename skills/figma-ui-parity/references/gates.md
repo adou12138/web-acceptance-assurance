@@ -2,7 +2,7 @@
 
 本文件是**防呆机制**。起因：某次对比只跑了 11 个自编检查项、对 7.1–7.21 清单里的 10 项只字未提，却照样生成了名为"UI 一致性对比报告"的产物——**"做少了"不会报错，只会静默产出一份看起来完整的报告**，这比测不出问题更危险。
 
-维度清单的权威定义在 `references/check-dimensions.md`（7.1–7.45），机器可读版在 `schemas/check-dimensions.json`。覆盖率由 `scripts/coverage_gate.py` 计算，**禁止手填**。
+维度清单的权威定义在 `references/check-dimensions.md`（7.1–7.50），机器可读版在 `schemas/check-dimensions.json`。覆盖率由 `scripts/coverage_gate.py` 计算，**禁止手填**。
 
 > 覆盖率分母随维度表走：新增维度后，**没接上产物的维度会立刻把覆盖率拉低**——这是
 > 正确行为（"多了一项该做没做"），不要靠删维度或手填 checks 把它"修好"。
@@ -81,6 +81,11 @@ ID 用 `references/check-dimensions.md` 的维度号；维度名以该表为准�
 | 7.43 | 键盘可达性与焦点顺序 | | |
 | 7.44 | 交互首响应时延 | | |
 | 7.45 | 请求载荷完整性 | | |
+| 7.46 | 文本溢出与容器裁切 | | |
+| 7.47 | 文本行数与断行位置 | | |
+| 7.48 | 隐藏与多余标点节点 | | |
+| 7.49 | 区块间距与留白一致性 | | |
+| 7.50 | 背景层叠与底色重叠 | | |
 
 ### 覆盖率计算与门禁
 
@@ -90,7 +95,7 @@ python scripts/coverage_gate.py --report ./parity-test/report.json --enforce --w
 ```
 
 - **checks 段由 `assemble_report.py` 生产**：它把各驱动产物按维度汇总成 `meta.checks`，
-  45 个维度一个都不能少。手工拼表既是重复劳动，也容易与驱动产物脱节。
+  50 个维度一个都不能少。手工拼表既是重复劳动，也容易与驱动产物脱节。
 - 覆盖率 = (`pass` + `fail` + `warn` + `pending`) / 维度总数；`notRun` 与 `dataMissing` 都不算完成。
 - `notRun` / `dataMissing` 未写明原因 → 脚本返回非零码并列出问题项，**报告不得产出**。
 - 出现非法状态值（如把 `notRun` 写进 `pending`）→ 直接拒绝。

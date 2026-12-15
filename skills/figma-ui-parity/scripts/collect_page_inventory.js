@@ -193,6 +193,137 @@
   const overlays = Array.prototype.slice.call(document.querySelectorAll('*')).filter(isOverlay).slice(0, 60)
     .map((el) => ({ selector: selectorOf(el), rect: rectOf(el), visible: visible(el), display: getComputedStyle(el).display }));
 
+  // 【补充采集】文本节点。旧版只盘点按钮/输入/图片，不盘点文本，
+  // 导致「移动端标题多了个逗号」「描述文案与设计不一致」这类问题在报告里
+  // 只能靠像素差异率间接暗示，无法定位到具体元素与字符。
+  // lines 用高度/行高估算，whiteSpace 与 scrollW/clientW 一起判定是否被裁切。
+  const texts = Array.prototype.slice.call(document.querySelectorAll('body *'))
+    .filter((el) => el.children.length === 0)
+    .filter(visible)
+    .map((el) => {
+      const raw = (el.textContent || '').trim();
+      if (!raw) return null;
+      const r = el.getBoundingClientRect();
+      const s = getComputedStyle(el);
+      const lh = parseFloat(s.lineHeight);
+      return {
+        selector: selectorOf(el), nth: nthOf(el), text: raw.slice(0, 80),
+        // text 截到 80 字符是给报告展示用的；比对设计文本要另留一份更长的，
+        // 否则长段落在 7.47 里永远配不上设计节点、静默跳过（要判断行的恰恰是长文案）。
+        textFull: raw.slice(0, 400), len: raw.length,
+        rect: rectOf(el),
+        fontSize: parseFloat(s.fontSize), fontWeight: s.fontWeight, color: s.color,
+        lineHeight: s.lineHeight, letterSpacing: s.letterSpacing,
+        lines: lh > 0 ? Math.round(r.height / lh) : null,
+        whiteSpace: s.whiteSpace,
+        scrollW: el.scrollWidth, clientW: el.clientWidth,
+        scrollH: el.scrollHeight, clientH: el.clientHeight,
+        // 纯标点文本极易是「应随端别隐藏却漏隐藏」的分隔符（如逗号 span）
+        punctuationOnly: raw.length <= 2 && !/[0-9A-Za-z\u4e00-\u9fff]/.test(raw),
+        // 标点所在整句：判断该端设计稿是否本就不含此标点，
+        // 只比「设计稿里有没有出现过逗号」会把标题多逗号漏掉——正文必然有逗号。
+        parentText: raw.length <= 2 && el.parentElement
+          ? (el.parentElement.textContent || '').replace(/\s+/g, '').slice(0, 120) : '',
+      };
+    })
+    .filter(Boolean).slice(0, 600);
+
+  // 【补充采集】水平溢出。旧版 scrollables 只比较 scrollHeight，
+  // 文案横向撑破容器（PC 320px、报告长结论）完全看不见。
+  const overflow = Array.prototype.slice.call(document.querySelectorAll('*'))
+    .filter((el) => el.clientWidth > 0 && el.scrollWidth - el.clientWidth > 2)
+    .slice(0, 80)
+    .map((el) => ({
+      selector: selectorOf(el), nth: nthOf(el), text: labelText(el),
+      scrollW: el.scrollWidth, clientW: el.clientWidth,
+      overflowX: getComputedStyle(el).overflowX, rect: rectOf(el),
+      whiteSpace: getComputedStyle(el).whiteSpace,
+      // 有绝对/固定定位子元素的容器，横向超出通常来自光晕或浮动装饰卡，
+      // 属于设计内裁切；不加这个信号会把首屏装饰层判成「文字被裁掉」。
+      hasAbsChild: Array.prototype.some.call(el.children, (c) => {
+        const pos = getComputedStyle(c).position;
+        return pos === 'absolute' || pos === 'fixed';
+      }),
+    }));
+
+  // 【补充采集】隐藏文本明细。旧版只给 zeroSizeExcluded 计数，
+  // 无法回答「这个逗号 span 到底是隐藏了还是漏隐藏」。
+  const hiddenTexts = Array.prototype.slice.call(document.querySelectorAll('body *'))
+    .filter((el) => el.children.length === 0)
+    .filter((el) => {
+      const raw = (el.textContent || '').trim();
+      if (!raw) return false;
+      const r = el.getBoundingClientRect();
+      const s = getComputedStyle(el);
+      return s.display === 'none' || s.visibility === 'hidden'
+        || parseFloat(s.opacity) === 0 || (r.width === 0 && r.height === 0);
+    })
+    .slice(0, 80)
+    .map((el) => {
+      const s = getComputedStyle(el);
+      const hiddenText = (el.textContent || '').trim();
+      return {
+        selector: selectorOf(el), nth: nthOf(el),
+        text: hiddenText.slice(0, 40),
+        display: s.display, visibility: s.visibility, opacity: s.opacity, rect: rectOf(el),
+        // 隐藏标点所在整句：同一句里「已隐藏的标点」是判断可见标点是否漏隐藏的
+        // 现场证据——同句的逗号被隐藏了、这个没有，就是漏隐藏而不是设计要求显示。
+        parentText: hiddenText.length <= 2 && el.parentElement
+          ? (el.parentElement.textContent || '').replace(/\s+/g, '').slice(0, 120) : '',
+      };
+    });
+
+  // 【补充采集】可交互元素完整样式。旧版 buttons 只记 text/rect/disabled，
+  // 「按钮底色重叠」「圆角与设计不符」缺少原始样式基线。
+  const styleSamples = Array.prototype.slice.call(
+    document.querySelectorAll('button, a[href], [role=button], input[type=submit], input[type=button]')
+  ).filter(visible).slice(0, 120).map((el) => {
+    const s = getComputedStyle(el);
+    return {
+      selector: selectorOf(el), nth: nthOf(el), text: labelText(el), rect: rectOf(el),
+      background: s.background, backgroundColor: s.backgroundColor, backgroundImage: s.backgroundImage,
+      borderRadius: s.borderRadius,
+      border: s.borderTopWidth + ' ' + s.borderTopStyle + ' ' + s.borderTopColor,
+      color: s.color, fontSize: parseFloat(s.fontSize), fontWeight: s.fontWeight,
+      padding: s.paddingTop + ' ' + s.paddingRight + ' ' + s.paddingBottom + ' ' + s.paddingLeft,
+      boxShadow: s.boxShadow, opacity: s.opacity, position: s.position, zIndex: s.zIndex,
+      // background-clip:text 是把渐变当文字颜色用（渐变标题），不是背景层叠；
+      // 不区分会把每个渐变标题都误报成「按钮底色重叠」。
+      backgroundClip: s.backgroundClip || s.webkitBackgroundClip || '',
+      textFillColor: s.webkitTextFillColor || '',
+    };
+  });
+
+  // 【补充采集】相邻区块纵向间距。「空白区域可以再小一点」这类问题
+  // 需要有真实 gap 值才能量化，否则只能靠像素差异率猜测。
+  // 只在同一父容器的直接子块之间计算：跨层级比较会把父子容器算成负间距，
+  // 产出大量「区块重叠 -1310px」的假阳性。
+  const spacings = [];
+  const blockEls = Array.prototype.slice.call(
+    document.querySelectorAll('section, header, footer, main > div, body > div, [class*=section], [class*=module]')
+  ).filter(visible)
+    .map((el) => ({ el: el, r: el.getBoundingClientRect() }))
+    .filter((x) => x.r.height > 80);
+  const byParent = new Map();
+  blockEls.forEach((b) => {
+    const par = b.el.parentElement;
+    if (!par) return;
+    if (!byParent.has(par)) byParent.set(par, []);
+    byParent.get(par).push(b);
+  });
+  byParent.forEach((list) => {
+    list.sort((a, b) => a.r.top - b.r.top);
+    for (let i = 1; i < list.length && spacings.length < 40; i++) {
+      spacings.push({
+        prev: selectorOf(list[i - 1].el), next: selectorOf(list[i].el),
+        prevBottom: Math.round(list[i - 1].r.bottom + window.scrollY),
+        nextTop: Math.round(list[i].r.top + window.scrollY),
+        gap: Math.round(list[i].r.top - list[i - 1].r.bottom),
+      });
+    }
+  });
+
+
   return {
     url: location.href,
     title: document.title,
@@ -210,9 +341,16 @@
     scrollables,
     emptyStateCandidates: Array.prototype.slice.call(document.querySelectorAll('[class*=empty], [class*=no-data], [class*=placeholder]')).slice(0, 20)
       .map((el) => ({ selector: selectorOf(el), text: labelText(el), visible: visible(el) })),
+    texts,
+    overflow,
+    hiddenTexts,
+    styleSamples,
+    spacings,
     counts: {
       buttons: buttons.length, inputs: inputs.length, images: images.length,
       overlays: overlays.length, scrollables: scrollables.length,
+      texts: texts.length, overflow: overflow.length, hiddenTexts: hiddenTexts.length,
+      styleSamples: styleSamples.length, spacings: spacings.length,
       zeroSizeExcluded: document.querySelectorAll('*').length - Array.prototype.slice.call(document.querySelectorAll('*')).filter(visible).length,
       // 退化成纯结构选择器的元素数：它不是缺陷，但意味着这些定位在页面改版后更容易失配，
       // 必须能在产物里看到，否则「选择器都稳定」与「一半是兜底」长得一模一样。

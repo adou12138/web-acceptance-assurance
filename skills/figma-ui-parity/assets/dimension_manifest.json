@@ -5,7 +5,7 @@
     "page.json", "run-manifest.json", "run-plan.json", "pixel_diff.json",
     "unit-normalization.json", "scenarios.json", "design_contrast.json",
     "alignment.json", "order.json", "aria.json", "aria_diff.json",
-    "constraints.json", "measurements.json", "extract"
+    "constraints.json", "measurements.json", "extract", "text_layout.json"
   ],
   "dimensions": {
     "7.1":  { "name": "静态样式检查清单", "driver": "scripts/compare_fields.py", "artifact": "styleDiffs.json", "artifactKey": "styleDiffs.json", "assembleArg": "--style-diffs", "requiredKeys": ["styleDiffs"], "scheduling": "auto", "needsDesign": true },
@@ -52,6 +52,11 @@
     "7.42": { "name": "设计稿侧文本对比度", "driver": "scripts/design_contrast.py", "artifact": "design_contrast.json", "artifactKey": "design_contrast.json", "assembleArg": "--findings", "requiredKeys": ["findings"], "scheduling": "auto", "needsDesign": true },
     "7.43": { "name": "键盘可达性与焦点顺序", "driver": "scripts/node/run_keyboard_order.cjs", "artifact": "keyboard_order.json", "artifactKey": "keyboard_order.json", "assembleArg": "--findings", "requiredKeys": ["findings"], "scheduling": "auto" },
     "7.44": { "name": "交互首响应时延", "driver": "scripts/node/run_button_audit.cjs", "artifact": "button-audit/response_findings.json", "artifactKey": "button-audit/response_findings.json", "assembleArg": "--findings", "requiredKeys": ["findings"], "scheduling": "auto" },
-    "7.45": { "name": "请求载荷完整性", "driver": "scripts/node/run_page_probes.cjs", "artifact": "runtime.json", "artifactKey": "runtime.json", "assembleArg": "--findings", "requiredKeys": ["findings"], "scheduling": "auto", "note": "runtime.json 由 runtime_observability.js 产出（7.35-7.38/7.45 共用）；probe_coverage.json 只是「已探测且干净」的留痕，不能作为本维度结论" }
+    "7.45": { "name": "请求载荷完整性", "driver": "scripts/node/run_page_probes.cjs", "artifact": "runtime.json", "artifactKey": "runtime.json", "assembleArg": "--findings", "requiredKeys": ["findings"], "scheduling": "auto", "note": "runtime.json 由 runtime_observability.js 产出（7.35-7.38/7.45 共用）；probe_coverage.json 只是「已探测且干净」的留痕，不能作为本维度结论" },
+    "7.46": { "name": "文本溢出与容器裁切", "driver": "scripts/text_layout_audit.py", "artifact": "text_layout.json", "artifactKey": "text_layout.json", "assembleArg": "--findings", "requiredKeys": ["findings"], "scheduling": "auto", "note": "判定文案是否被容器裁切或横向撑破；无文本承载的装饰容器降为待核实，避免光晕/示意图裁切被误报" },
+    "7.47": { "name": "文本行数与断行位置", "driver": "scripts/text_layout_audit.py", "artifact": "text_layout.json", "artifactKey": "text_layout.json", "assembleArg": "--findings", "requiredKeys": ["findings"], "scheduling": "auto", "needsDesign": true, "note": "按设计稿 characters 中的换行符推导设计行数，与页面实测行数比对；无设计模型时不出结论" },
+    "7.48": { "name": "隐藏与多余标点节点", "driver": "scripts/text_layout_audit.py", "artifact": "text_layout.json", "artifactKey": "text_layout.json", "assembleArg": "--findings", "requiredKeys": ["findings"], "scheduling": "auto", "needsDesign": true, "note": "识别独立的分隔类标点 span；有设计稿时按端别判断该端是否本就不含该标点，无设计稿时降为待核实" },
+    "7.49": { "name": "区块间距与留白一致性", "driver": "scripts/text_layout_audit.py", "artifact": "text_layout.json", "artifactKey": "text_layout.json", "assembleArg": "--findings", "requiredKeys": ["findings"], "scheduling": "auto", "note": "只比较同一父容器的直接子块，跨层级比较会把父子容器算成负间距并产生假阳性" },
+    "7.50": { "name": "背景层叠与底色重叠", "driver": "scripts/text_layout_audit.py", "artifact": "text_layout.json", "artifactKey": "text_layout.json", "assembleArg": "--findings", "requiredKeys": ["findings"], "scheduling": "auto", "note": "只看页面自身渲染了几层背景（多层渐变 / 背景色与背景图并存），不需要设计稿；与 7.1 的页面-设计稿样式比对分开，否则一个编号会遮住另一半没跑" }
   }
 }

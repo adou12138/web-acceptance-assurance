@@ -55,6 +55,11 @@
 | 7.43 | 键盘可达性与焦点顺序（Tab 能否走到、顺序是否与 DOM 一致、正 tabindex、弹层焦点逃逸） | `keyboard-a11y.md` | `keyboard_order.js`（驱动 `node/run_keyboard_order.cjs`） |
 | 7.44 | 交互首响应时延（点击到首个实质变化的时间） | `performance.md` | `response_timer.cjs`（由 `run_button_audit.cjs` 调用） |
 | 7.45 | 请求载荷完整性（占位符泄漏 / 同名参数重复 / 写请求零参数） | `runtime-observability.md` | `runtime_observability.js` |
+| 7.46 | 文本溢出与容器裁切（文案横向撑破或被 overflow:hidden 裁掉） | `text-layout-audit.md` | `text_layout_audit.py` |
+| 7.47 | 文本行数与断行位置（页面实测行数 vs 设计稿换行符推导行数） | `text-layout-audit.md` | `text_layout_audit.py` |
+| 7.48 | 隐藏与多余标点节点（独立的分隔类标点 span 在该端本不该可见） | `text-layout-audit.md` | `text_layout_audit.py` |
+| 7.49 | 区块间距与留白一致性（同一父容器相邻子块的纵向 gap：重叠与异常留白） | `text-layout-audit.md` | `text_layout_audit.py` |
+| 7.50 | 背景层叠与底色重叠（多层渐变叠加、背景色与背景图并存；只查页面自身，不要设计稿） | `text-layout-audit.md` | `text_layout_audit.py` |
 
 > 7.40 / 7.41 / 7.42 / 7.43 的共同点：**首次运行就能出结论**，不依赖历史基线。7.19 那种"无基线
 > 即 `dataMissing`"的维度，在新页面上等于空转；这四个不会。
@@ -69,5 +74,5 @@
 
 1. 报告必须逐项输出本表全部维度的结论，状态只能是 `pass` / `fail` / `warn` / `pending` / `notRun` / `dataMissing`。
 2. 覆盖率 = (`pass+fail+warn+pending`) / 维度总数，由 `scripts/coverage_gate.py` 计算，禁止手填。
-3. 新增能力时给新维度分配**新编号**（当前下一个是 7.46），不得复用或改写已发布编号的含义。
+3. 新增能力时给新维度分配**新编号**（当前下一个是 7.51），不得复用或改写已发布编号的含义。
 4. 缺陷记录里的 `dimension` 字段必须填本表 ID，跨层（像素层 / 样式层 / 清单层）同维度同元素才能正确合并去重。

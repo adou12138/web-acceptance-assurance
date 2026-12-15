@@ -101,7 +101,7 @@ class PlanRunContractTests(unittest.TestCase):
             r = _run("plan_run.py", "--profile", "full", "--run-dir", td, "--write")
             self.assertEqual(r.returncode, 0, r.stderr[-300:])
             plan = json.loads((Path(td) / "run-plan.json").read_text(encoding="utf-8"))
-            self.assertEqual(plan["summary"]["total"], 45)
+            self.assertEqual(plan["summary"]["total"], 50)
             self.assertGreater(plan["summary"]["scheduled"], 0, "auto 维度必须被排程")
             for item in plan["exempt"]:
                 self.assertTrue(str(item["reason"]).strip(), "豁免理由禁止留空")

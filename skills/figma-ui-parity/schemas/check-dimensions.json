@@ -354,6 +354,46 @@
       "owner": "references/runtime-observability.md",
       "automation": "script",
       "script": "scripts/runtime_observability.js"
+    },
+    {
+      "id": "7.46",
+      "name": "文本溢出与容器裁切",
+      "scope": "文案横向撑破容器或被 overflow:hidden 裁掉；装饰容器降为待核实",
+      "owner": "references/text-layout-audit.md",
+      "automation": "script",
+      "script": "scripts/text_layout_audit.py"
+    },
+    {
+      "id": "7.47",
+      "name": "文本行数与断行位置",
+      "scope": "页面实测行数（容器高/行高）与设计稿换行符推导行数比对；无设计模型不出结论",
+      "owner": "references/text-layout-audit.md",
+      "automation": "script",
+      "script": "scripts/text_layout_audit.py"
+    },
+    {
+      "id": "7.48",
+      "name": "隐藏与多余标点节点",
+      "scope": "独立成节点的分隔类标点是否在该端可见；按设计稿端别文本判断多余还是合理",
+      "owner": "references/text-layout-audit.md",
+      "automation": "script",
+      "script": "scripts/text_layout_audit.py"
+    },
+    {
+      "id": "7.49",
+      "name": "区块间距与留白一致性",
+      "scope": "同一父容器直接子块的纵向 gap：负值为重叠，过大为异常留白",
+      "owner": "references/text-layout-audit.md",
+      "automation": "script",
+      "script": "scripts/text_layout_audit.py"
+    },
+    {
+      "id": "7.50",
+      "name": "背景层叠与底色重叠",
+      "scope": "页面自身渲染的背景层数：多层渐变叠加、背景色与背景图并存导致的底色重叠",
+      "owner": "references/text-layout-audit.md",
+      "automation": "script",
+      "script": "scripts/text_layout_audit.py"
     }
   ]
 }

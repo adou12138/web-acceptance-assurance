@@ -148,7 +148,7 @@ python scripts/ignore_regions.py --file ./parity-test/ignoredRegions.json --enfo
 python scripts/coverage_gate.py --report ./parity-test/report.json --enforce --write
 ```
 
-`assemble_report.py` 把各驱动产物（样式差异 / 探测发现 / 状态场景 / 旅程发现 / 场景执行率）按维度汇总成 `meta.checks`——**45 个维度一个都不能少**，否则 `coverage_gate.py` 会直接判「维度缺失」。它的边界纪律：**无证据的维度只能填 `notRun` + 原因，严禁推断 `pass`**（「没跑」和「跑了没发现问题」是两件事）；report 里已有的手写 checks 原样保留，人填的比机器猜的优先级高。产物路径按实际存在的传，缺的就不传（对应维度落到 `notRun`）。
+`assemble_report.py` 把各驱动产物（样式差异 / 探测发现 / 状态场景 / 旅程发现 / 场景执行率）按维度汇总成 `meta.checks`——**50 个维度一个都不能少**，否则 `coverage_gate.py` 会直接判「维度缺失」。它的边界纪律：**无证据的维度只能填 `notRun` + 原因，严禁推断 `pass`**（「没跑」和「跑了没发现问题」是两件事）；report 里已有的手写 checks 原样保留，人填的比机器猜的优先级高。产物路径按实际存在的传，缺的就不传（对应维度落到 `notRun`）。
 
 `coverage_gate.py` 按 `schemas/check-dimensions.json` 计算覆盖率 = (`pass`+`fail`+`warn`+`pending`) / 维度总数。`notRun` 与 `dataMissing` 必须写明原因，否则脚本拒绝；`pending` 与 `notRun` 语义不得混用。覆盖率低于 70% 时报告顶部显示「非全量覆盖」，并在给用户的总结里说明未覆盖维度。
 

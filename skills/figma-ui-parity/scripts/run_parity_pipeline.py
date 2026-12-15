@@ -138,6 +138,30 @@ _SKIP_FLAG_DRIVERS = {
 }
 
 
+def _page_inventory_exempt_args(args) -> list[str]:
+    """缺 --page-json 时，把文本布局审计驱动的维度转豁免。
+
+    7.46/7.49/7.50 没有 needsDesign，plan_run 无论有没有设计稿都会把它们排进 scheduled；
+    而它们的驱动只吃 page.json，缺输入就永远产不出 text_layout.json，
+    pre_assemble_gate 会按「计划产物不存在」在汇总前熔断整条管线。
+    维度按 manifest 的 driver 反查，不在此处另抄编号。
+    """
+    page_json = getattr(args, "page_json", None)
+    if page_json and page_json.exists():
+        return []
+    manifest_path = HERE.parent / "assets" / "dimension_manifest.json"
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    note = "未提供 --page-json（collect_page_inventory.js 产物），文本布局审计无输入"
+    out: list[str] = []
+    for dim, spec in (manifest.get("dimensions") or {}).items():
+        if Path(str(spec.get("driver") or "")).stem == "text_layout_audit":
+            out += ["--exempt", f"{dim}={note}"]
+    return out
+
+
 def _skip_flag_exempt_args(args) -> list[str]:
     """把用户显式 --no-* 跳过的驱动映射为 plan_run 的 --exempt 维度=理由。"""
     manifest_path = HERE.parent / "assets" / "dimension_manifest.json"
@@ -333,7 +357,7 @@ def main() -> int:
                 "--run-dir", str(workdir), "--write"]
     if args.design_json:
         plan_cmd += ["--design", str(args.design_json)]
-    plan_cmd += _skip_flag_exempt_args(args)
+    plan_cmd += _skip_flag_exempt_args(args) + _page_inventory_exempt_args(args)
     stage("plan_run", plan_cmd, args.dry_run, log)
     if not args.dry_run and log.get("plan_run", {}).get("status") in ("failed", "notRun"):
         log["plan_run"]["action"] = "pipeline-aborted: 必测维度未排程且无合规豁免"
@@ -613,6 +637,21 @@ def main() -> int:
             # 不管文件此刻是否存在都要挂上：dry-run 下 stage 不执行，靠 exists() 判断会把
             # 这一路证据静默漏掉，计划与实际不一致。
             af += ["--findings", str(struct_out)]
+        # 文本布局审计（7.46 溢出裁切 / 7.47 断行 / 7.48 多余标点 / 7.49 区块间距 / 7.50 背景层叠）：
+        # manifest 把这四条登记为 auto、产物 text_layout.json，但此前没有任何 stage
+        # 产出它，pre_assemble_gate 会按「计划产物不存在」在汇总前熔断整条管线。
+        # 输入是 collect_page_inventory.js 的 page.json；设计模型有就一并传，
+        # 缺设计时 7.47/7.48 已在 plan_run 里按 needsDesign 豁免。
+        if page_json and (args.dry_run or page_json.exists()):
+            text_layout_out = workdir / "text_layout.json"
+            text_layout_cmd = [sys.executable, str(HERE / "text_layout_audit.py"),
+                               "--page", str(page_json),
+                               "--out", str(text_layout_out)]
+            if design_json and (args.dry_run or design_json.exists()):
+                text_layout_cmd += ["--design", str(design_json)]
+            stage("text_layout_audit", text_layout_cmd, args.dry_run, log)
+            af += ["--findings", str(text_layout_out)]
+
         # 场景执行率：coverage_gate 只回答"该维度跑过没有"，逐条场景有没有跑只有这里能答。
         # 旧版管线从不生成该产物（只把它当可选输入消费），执行率门禁事实不生效，
         # 生成 300 条场景跑 3 条也照样"覆盖良好"。这里用 --from-report 回收执行痕迹；
