@@ -161,7 +161,7 @@ execution_ledger.py为按上述契约实现的本地单写者工具，具备教�
 
 ## 12. 软件测试与验收专家的证据治理与传递影响融合
 
-分析日期：2026-11-14。来源为用户本轮提供的完整software-acceptance-expert角色，以及实际读取的缓存技能test-artifacts与acceptance-review。缓存根为源包内 `skills/`；核对test-artifacts/references/data-contract.md、references/runtime.md、scripts/build_acceptance.py全文（180行）及acceptance-review/references/review.md。未完整审计该专家其他三个模块，新包不依赖来源专家或缓存路径。
+分析日期：2026-11-14。来源为用户本轮提供的完整software-acceptance-expert角色，以及实际读取的缓存技能test-artifacts与acceptance-review。缓存根为源包内 `skills/`；核对 test-artifacts/references/data-contract.md、test-artifacts/references/runtime.md、test-artifacts/scripts/build_acceptance.py 全文（180行）及 acceptance-review/references/review.md。未完整审计该专家其他三个模块，新包不依赖来源专家或缓存路径。
 
 | 增量及源码依据 | 统一落点 | 取舍 |
 |---|---|---|

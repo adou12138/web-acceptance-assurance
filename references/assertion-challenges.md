@@ -31,7 +31,7 @@
 
 ## B 节：黑盒断言挑战
 
-不触碰源码，通过外部手段制造确定故障，检验断言与候选归因。**前置：必须先探测当次浏览器通道是否支持请求拦截/路由替换**（见 `browser-connection.md` 与 `adversarial-testing.md` 能力探测）；探测不通过时，退回既有 `blind_eval` 夹具路径（`docs/evals-baseline/detection-protocol.md`），不得强行注入。
+不触碰源码，通过外部手段制造确定故障，检验断言与候选归因。**前置：必须先探测当次浏览器通道是否支持请求拦截/路由替换**（见 `browser-connection.md` 与 `adversarial-testing.md` 能力探测）；探测不通过时，退回既有 `blind_eval` 夹具路径（detection-protocol.md，本地留存、不入库），不得强行注入。
 
 1. **成对采集**：每个注入点先采集**健康对照**（无注入，断言应静默）与**已知故障**（注入，断言应报警）成对样本；没有健康对照的注入结果不判 killed。
 2. **三类黑盒替代，分账记录**：

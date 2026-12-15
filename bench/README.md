@@ -1,5 +1,7 @@
 # 本地缺陷靶场（bench）
 
+> 注：本文多处引用的 `docs/evals-baseline/`（E1/E2 评测基线）已于 2026-12-15 移出仓库，仅本地留存；bench 自身产物（`bench/scores/`、`bench/runs/`）不受影响。
+
 **用途**：给「检出能力对照」提供一个可复现的被测对象。它不替代真实项目测试，只回答一个问题：同一执行体、同一题面，改动前后的版本谁找到的缺陷多。
 
 **一句话用法**：
@@ -9,7 +11,7 @@ python bench/app/server.py            # 起服务，127.0.0.1:8765
 python bench/selfcheck.py             # 自检靶场与答案是否一致，约 3 秒
 ```
 
-检测夹具版（对应 `docs/evals-baseline/detection-fixtures/` 的 6 个场景）：
+检测夹具版（对应 `docs/evals-baseline/detection-fixtures/` 的 6 个场景；该目录已移出仓库、仅本地留存）：
 
 ```
 python bench/fixtures/app/server.py --fixture 01   # 8771；02/03/04/06/99 依次 8772/8773/8774/8776/8779

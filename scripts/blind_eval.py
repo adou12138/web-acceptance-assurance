@@ -17,7 +17,7 @@
 - 工具不执行被测网站，也不产生"质量已达标"结论；未真实运行前只能得 fail/incomplete。
 
 用法示例：
-    python scripts/blind_eval.py prepare --fixture docs/evals-baseline/detection-fixtures/01-boundary-form.json --out runs/01-A
+    python scripts/blind_eval.py prepare --fixture detection-fixtures/01-boundary-form.json --out runs/01-A
     python scripts/blind_eval.py verify --run runs/01-A
     python scripts/blind_eval.py score --run runs/01-A --fixture <同一夹具> --findings runs/01-A/findings.json
 """
@@ -403,7 +403,7 @@ def _finding_text(finding):
 
     除 title/observed/branch 外，纳入结构化三要素 expected/actual/observed_via——
     执行方把「预期 vs 实际 vs 观察方式」写清时，语义词元才有机会命中；否则
-    判据量的是用词重合而不是检出能力（见 docs/evals-baseline/ab-protocol.md）。
+    判据量的是用词重合而不是检出能力（见 ab-protocol.md，本地留存、不入库）。
     """
     return " ".join(_normalize(finding.get(key)) for key in
                     ("title", "observed", "branch", "expected", "actual", "observed_via"))
@@ -788,7 +788,7 @@ def _derived_metrics(arm):
     """派生指标（近似口径）：裁定精确率、每百探针有效发现、复现率。
 
     分母不足（探针/样本过少）时输出 NA，不编造比例；解读纪律见
-    docs/evals-baseline/ab-protocol.md。
+    ab-protocol.md（本地留存，不入库）。
     """
     precision = "NA"
     denominator = arm["detected_total"] + arm["false_positives"]
@@ -870,7 +870,7 @@ def compare_ab(arm_a_dir, arm_b_dir):
         "incompatible_reasons": incompatible_reasons,
         "comparable": not incompatible_reasons,
         "scope": ("A/B 聚合对照只产事实与派生指标；判定改造是否有效须结合 "
-                  "docs/evals-baseline/ab-protocol.md 的样本与解读纪律，"
+                  "ab-protocol.md（本地留存）的样本与解读纪律，"
                   "不得由本输出自动推断"),
     }
 
@@ -1787,7 +1787,7 @@ def summarize_matrix(matrix_path, results_root, fixtures_dir=None):
         "warnings": warnings,
         "comparable": bool(valid_fixtures) and not invalid_pairs,
         "scope": ("本输出只产事实与派生指标；是否达标由人按 "
-                  "docs/evals-baseline/ab-protocol.md 的冻结阈值解读，"
+                  "ab-protocol.md（本地留存）的冻结阈值解读，"
                   "不得由本输出自动推断"),
     }
 

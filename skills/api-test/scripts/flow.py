@@ -133,7 +133,7 @@ def build_adapter(name):
     grpc 缺依赖时实例化即报错（懒加载防呆，不静默降级）。
 
     两点容易误读的地方：
-    - 主流程未显式指定时注入的是 **sojump**（见 main 的 adapter_name 默认值），
+    - 主流程未显式指定时按 `--adapter` → 配置 `adapter` → **rest** 依次回退（见 main 的 adapter_name 解析），
       好让写操作门禁默认生效——这是有意的保守默认，不能按"rest 默认"去理解。
     - 适配器在当前主链路**只用于写操作门禁**（is_write_allowed）；公共参数由
       api_test_runner 负责、实际发请求也走它，build_request/send 等是预留扩展点。
