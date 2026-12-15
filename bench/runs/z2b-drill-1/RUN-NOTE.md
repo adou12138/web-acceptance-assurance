@@ -12,7 +12,7 @@
 
 | 步 | 动作 | 工具 | 产物 |
 |---|---|---|---|
-| 1 | 目标域方向清单（bench 域 7 方向，替代车市建模的机制代演——车市输入仍 BLOCKED） | 人工登记 | directions.json |
+| 1 | 目标域方向清单（bench 域 7 方向，替代真实目标域建模的机制代演——真实入口输入仍 BLOCKED） | 人工登记 | directions.json |
 | 2 | 探索清单校验 + ordered 派生 | exploration_state.py | exploration-r1.csv / gate-report-r1.json |
 | 3 | 候选机械展开（规则层差集 + ordered 必选基线回显） | exploration_expand.py | candidate-pool-r1.json |
 | 4 | ordered 消费→探针执行→观察回写 | execution_ledger.py begin/finish + 标准库 HTTP | ledger/events.jsonl、observations/ |

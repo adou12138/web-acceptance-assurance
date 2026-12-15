@@ -37,3 +37,7 @@ skills/api-test/scripts/business_flow_executor.py
 
 # 宿主会话标记（register 时生成，与交付无关）
 .pending-preview-session
+
+# 过程性方案/改造文档（仅本地留存，不入库；变更日志仍由 docs/SYNC-NOTES.md 承担）
+docs/AUTO-PLAN-*.md
+docs/借鉴清单-*.md

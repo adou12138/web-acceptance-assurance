@@ -26,7 +26,7 @@ state_matrix 产物（--state-matrix 传 uncovered 格点，本脚本不重造�
   逐层深度优先，并披露；N 入参数表待定值。
 
 输入契约：
-- --directions（必填）：目标域方向清单（车市目标域模型的机械形态），形如
+- --directions（必填）：目标域方向清单（业务无关的机械形态），形如
   {"directions": [{"id": "C01", "name": "…", "covered_layers": ["L1"]}, …]}
 - --gate-report（可选）：exploration_state 报告 JSON（取 gate.next_actions.ordered
   作必选基线、gate.next_actions.frontier 供指纹参照）
