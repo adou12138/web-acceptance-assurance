@@ -129,6 +129,8 @@
 
 **证据绑定口径（防文件名自证）**：用例"已测"只认台账 `FINISH`（`PASS`/`FAIL` + 证据存在且 sha256 一致）或独立探索记录（同样绑定证据）；证据文件名命中、文件存在、命令受理均不单独构成已测。未走 `execution_ledger` 的补测（如单条命令探索）写入 `--exploration-records` JSONL（`record_id`/`command`/`status`/`evidence`），不冒充 51 条回归用例的 attempt。
 
+**台账可信与未查披露（v2.7.2）**：`events.jsonl` digest 链不可验（断链/篡改/无链）记 gap，`--enforce` 失败，不得降级出"对账通过"；对账输出 `checks`/`not_checked` 列出未执行的检查面（对应输入未提供）。去向映射严格要求值 ∈ {展示,合并,排除}：展示/合并须有存在于问题表的目标，排除须写理由；`scope-corrections` 的 `to` 若为 `cases.json` 内另一用例，attempt 转入该用例重算 `corrected` 成绩（否则按移出回归处理）。
+
 **用例归属纠正**：台账是追加式证据链，发现计划外场景挂错用例时**不改写旧事件**——用 `--scope-corrections` 登记（`{"attempt_id","case_id","to","reason"}`），对账脚本重算 `corrected` 成绩并在报告披露更正前后；原 attempt 保留可追溯。
 
 ## 5.2 评审补正口径（R12，替代"一刀切强制"表述）

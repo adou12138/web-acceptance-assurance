@@ -237,6 +237,8 @@ class DeliveryReconcileTests(unittest.TestCase):
         Path(ev).write_text("changed", encoding="utf-8")
         result = self._run()
         self.assertTrue(any(g["code"] == "evidence_hash_mismatch" for g in result["gaps"]))
+        self.assertEqual(result["regression"]["reported"]["outcomes"]["TC-NAME-001"]["status"],
+                         "BLOCKED")
 
     def test_cli_enforce_returns_1_on_gaps(self):
         ev = self._ev("EV-1.stdout")
@@ -253,6 +255,142 @@ class DeliveryReconcileTests(unittest.TestCase):
         report = json.loads((self.root / "out.json").read_text(encoding="utf-8"))
         self.assertEqual(report["schema"], "delivery-reconcile/1")
         self.assertGreater(report["counts"]["gaps"], 0)
+
+    # ---- 评审修复（v2.7.2）：混合阻断误报 / 去向强校验 / 链不可验 / 口径对齐 ----
+
+    def test_blocked_first_then_pass_not_warned_as_blocked_only(self):
+        ev1 = self._ev("EV-A.stdout")
+        ev2 = self._ev("EV-B.stdout")
+        self._finish("A-1", "TC-NAME-001", "保存名称", ev1, status="BLOCKED", cause="environment")
+        self._finish("A-2", "TC-NAME-001", "保存名称", ev2, status="PASS")
+        inventory = self.root / "inventory.csv"
+        inventory.write_text(
+            "命令组,子命令,是否已测,对应用例,备注,证据\n"
+            "survey,save,是,TC-NAME-001,—,\n", encoding="utf-8-sig")
+        result = self._run(inventory=str(inventory))
+        self.assertNotIn("coverage_claim_bound_blocked_case",
+                         [w["code"] for w in result["warnings"]])
+        self.assertEqual(
+            result["regression"]["reported"]["outcomes"]["TC-NAME-001"]["status"], "PASS")
+
+    def test_disposition_values_targets_and_reasons_validated(self):
+        review = self.root / "review.csv"
+        review.write_text("编号,类别\nE-16,B\n", encoding="utf-8-sig")
+        issue = self.root / "issue.csv"
+        issue.write_text("问题编号,问题标题\nP-01,逻辑\n", encoding="utf-8-sig")
+        disp = self.root / "disp.json"
+
+        def codes(entries):
+            disp.write_text(json.dumps({"dispositions": entries}, ensure_ascii=False),
+                            encoding="utf-8")
+            result = self._run(review_log=str(review), dispositions=str(disp),
+                               issue_table=str(issue))
+            return [g["code"] for g in result["gaps"]]
+
+        self.assertIn("disposition_invalid", codes([{"source_id": "E-16"}]))
+        self.assertIn("disposition_invalid",
+                      codes([{"source_id": "E-16", "disposition": "忽略", "target": "P-01"}]))
+        self.assertIn("disposition_target_missing",
+                      codes([{"source_id": "E-16", "disposition": "合并"}]))
+        self.assertIn("disposition_target_missing",
+                      codes([{"source_id": "E-16", "disposition": "展示", "target": "P-99"}]))
+        self.assertIn("disposition_reason_missing",
+                      codes([{"source_id": "E-16", "disposition": "排除", "note": "  "}]))
+        self.assertEqual(codes([{"source_id": "E-16", "disposition": "展示", "target": "P-01"}]), [])
+        self.assertEqual(codes([{"source_id": "E-16", "disposition": "排除",
+                                 "note": "非独立问题"}]), [])
+
+    def test_tampered_ledger_chain_is_gap_and_enforce_fails(self):
+        ev = self._ev("EV-1.stdout")
+        self._finish("A-1", "TC-NAME-001", "保存名称", ev)
+        events_file = self.ws / "events.jsonl"
+        lines = events_file.read_text(encoding="utf-8").splitlines()
+        first = json.loads(lines[0])
+        first["case_id"] = "TC-TAMPERED"
+        lines[0] = json.dumps(first, ensure_ascii=False)
+        events_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        result = self._run()
+        self.assertFalse(result["chain_verified"])
+        self.assertIn("ledger_chain_unverified", [g["code"] for g in result["gaps"]])
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPT), "--ledger", str(self.ws), "--cases", str(self.cases),
+             "--enforce"], capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(proc.returncode, 1)
+
+    def test_scope_correction_can_reassign_attempt_to_another_case(self):
+        second_id = self.design["testcases"][1]["id"]
+        ev1 = self._ev("EV-A.stdout")
+        ev2 = self._ev("EV-B.json")
+        self._finish("A-1", "TC-NAME-001", "保存名称", ev1)
+        self._finish("A-2", "TC-NAME-001", "另一场景探索", ev2)
+        raw = self._run()
+        self.assertEqual(raw["regression"]["reported"]["outcomes"][second_id]["status"], "NOT_RUN")
+        corrections = self.root / "corrections.json"
+        corrections.write_text(json.dumps({"corrections": [{
+            "attempt_id": "A-2", "case_id": "TC-NAME-001", "to": second_id,
+            "reason": "该 attempt 实属第二用例"}]}, ensure_ascii=False), encoding="utf-8")
+        result = self._run(scope_corrections=str(corrections))
+        corrected = result["regression"]["corrected"]["outcomes"]
+        self.assertEqual(corrected["TC-NAME-001"]["attempt_ids"], ["A-1"])
+        self.assertEqual(corrected[second_id]["status"], "PASS")
+        self.assertEqual(corrected[second_id]["attempt_ids"], ["A-2"])
+        self.assertEqual(result["regression"]["corrected"]["counts"], {"PASS": 2})
+
+    def test_outcomes_align_with_ledger_on_product_failure_and_pending(self):
+        ev1 = self._ev("EV-A.stdout")
+        ev2 = self._ev("EV-B.stdout")
+        self._finish("A-1", "TC-NAME-001", "保存名称", ev1, status="PASS")
+        self._finish("A-2", "TC-NAME-001", "保存名称", ev2, status="FAIL", cause="product")
+        result = self._run()
+        self.assertEqual(result["regression"]["reported"]["outcomes"]["TC-NAME-001"]["status"],
+                         "FAIL")
+
+        ws2 = self.root / "pending-ledger"
+        el.initialize(ws2, self.design, CONTEXT, "ROUND-P", [])
+        el.begin(ws2, self.design, CONTEXT, "A-PENDING", "TC-NAME-001", "保存名称")
+        result = self._run(ledger=str(ws2))
+        self.assertEqual(result["regression"]["reported"]["outcomes"]["TC-NAME-001"]["status"],
+                         "BLOCKED")
+
+    def test_retraction_string_and_blank_phrases_kept_aligned(self):
+        issue = self.root / "issues.csv"
+        issue.write_text(
+            "问题编号,问题标题,问题现象,复现步骤,原因分析,归类,当前状态/建议,来源与证据\n"
+            "P-01,update 逻辑,现象,步骤,逻辑规则未持久化（仍作为缺陷依据）,服务端缺陷,待修,E-16\n",
+            encoding="utf-8-sig")
+        retractions = self.root / "retractions.json"
+        retractions.write_text(json.dumps({"retractions": [{
+            "id": "R-01", "source": "E-16", "finding_ids": "P-01",
+            "retracted_criteria": ["  ", "", "逻辑规则未持久化"]}]},
+            ensure_ascii=False), encoding="utf-8")
+        result = self._run(issue_table=str(issue), retractions=str(retractions))
+        stale = [g for g in result["gaps"] if g["code"] == "stale_retracted_criterion_cited"]
+        self.assertTrue(stale)
+        self.assertEqual(stale[0]["phrase"], "逻辑规则未持久化")
+
+    def test_not_checked_lists_skipped_checks(self):
+        ev = self._ev("EV-1.stdout")
+        self._finish("A-1", "TC-NAME-001", "保存名称", ev)
+        result = self._run()
+        self.assertTrue(result["checks"]["evidence"])
+        self.assertFalse(result["checks"]["inventory"])
+        for name in ("inventory", "catalog", "retractions", "dispositions"):
+            self.assertIn(name, result["not_checked"])
+
+    def test_evidence_stem_collision_disclosed(self):
+        dir_a = self.root / "a"
+        dir_b = self.root / "b"
+        dir_a.mkdir()
+        dir_b.mkdir()
+        ev_a = dir_a / "EV-1.stdout"
+        ev_b = dir_b / "EV-1.stdout"
+        ev_a.write_text("a", encoding="utf-8")
+        ev_b.write_text("b", encoding="utf-8")
+        self._finish("A-1", "TC-NAME-001", "保存名称", str(ev_a))
+        self._finish("A-2", "TC-NAME-001", "保存名称", str(ev_b))
+        result = self._run()
+        self.assertTrue(any(w["code"] == "evidence_stem_collision"
+                            for w in result["warnings"]))
 
 
 def argparse_ns(**kwargs):

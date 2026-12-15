@@ -18,8 +18,14 @@
   - 翻案同步：`--retractions` 登记的撤回判据不得再出现在问题表/报告/受限清单
     中（只有紧邻"已撤回/已作废/翻案"等披露标记时允许作为更正说明出现）。
   - 发现去向：给出 `--review-log` 时每条原始发现须在 `--dispositions` 有去向
-    （展示/合并/排除），展示/合并的目标须存在。
+    （展示/合并/排除），去向值须合法；展示/合并须有存在目标；排除须写理由。
   - 探索记录证据：`--exploration-records` 的每条记录同样核对证据存在与哈希。
+  - 台账链不可验（链断裂/无 digest 链）记 gap（`ledger_chain_unverified`），
+    不再只作披露——损坏或篡改的台账不得通过 `--enforce`。
+  - 成绩口径与 `execution_ledger` 汇总对齐：pending（有 BEGIN 无 FINISH）、
+    坏证据、`cause=product` 优先 FAIL、PASS/FAIL 混合（flaky）均按台账口径；
+    `--scope-corrections` 的 `to` 若为 cases 内另一用例，attempt 归属转入该用例重算。
+  - `not_checked` 列出本次未执行的检查面（对应输入未提供），区分"没查"与"查了没问题"。
 
 所有判定只输出 `gaps`（缺口）与 `warnings`（披露），不产出业务通过/不通过结论；
 `--enforce` 时存在 gaps 退出码 1。证据内容仍需人工/工具复核，本脚本只核对绑定。
@@ -46,11 +52,13 @@ from collections import Counter
 from pathlib import Path
 
 SCHEMA = "delivery-reconcile/1"
-TOOL_VERSION = "1.0.0"
+TOOL_VERSION = "1.1.0"
 
 RETEST_MARKERS = ("复测", "重测", "回归", "retest", "recheck")
 DISCLOSURE_MARKERS = ("已撤回", "已作废", "已修正", "翻案", "撤回判据", "retracted", "作废")
 TRUE_VALUES = {"是", "y", "yes", "true", "pass", "已测", "covered", "1"}
+DISPOSITION_VALUES = ("展示", "合并", "排除")
+REASON_KEYS = ("reason", "note", "理由")
 
 CASE_TOKEN_RE = re.compile(r"(?:TC|EXP|EXEC|RUN)-[A-Za-z0-9][A-Za-z0-9_-]*")
 EV_TOKEN_RE = re.compile(r"EV-[A-Za-z0-9][A-Za-z0-9_.-]*")
@@ -190,7 +198,26 @@ def _evidence_entries(item):
 
 
 def _stem(path):
-    return Path(str(path)).name.split(".")[0]
+    return Path(str(path)).stem
+
+
+def _as_list(value):
+    """字符串按单条处理，避免被逐字符迭代。"""
+    if value is None:
+        return []
+    if isinstance(value, (str, bytes)):
+        return [value.decode("utf-8", "ignore") if isinstance(value, bytes) else value]
+    if isinstance(value, (list, tuple)):
+        return list(value)
+    return [value]
+
+
+def _disposition_reason(item):
+    for key in REASON_KEYS:
+        text = str(item.get(key) or "").strip()
+        if text:
+            return text
+    return ""
 
 
 def _evidence_valid(entries, gaps, scope, attempt_id=None, record_id=None):
@@ -216,8 +243,13 @@ def _evidence_valid(entries, gaps, scope, attempt_id=None, record_id=None):
     return valid
 
 
-def check_evidence(events, exploration_records, gaps):
-    bound_stems = set()
+def check_evidence(events, exploration_records, gaps, warnings):
+    stem_paths = {}
+
+    def _bind(paths):
+        for p in paths:
+            stem_paths.setdefault(_stem(p), set()).add(str(p.resolve()))
+
     for event in events:
         if event.get("kind") != "FINISH":
             continue
@@ -227,7 +259,7 @@ def check_evidence(events, exploration_records, gaps):
                          "attempt_id": event.get("attempt_id"),
                          "detail": f"status={event.get('status')} 但没有证据"})
         valid = _evidence_valid(entries, gaps, "ledger", attempt_id=event.get("attempt_id"))
-        bound_stems.update(_stem(p) for p in valid)
+        _bind(valid)
     for record in exploration_records:
         rid = record.get("record_id") or record.get("id")
         entries = _evidence_entries(record)
@@ -235,8 +267,13 @@ def check_evidence(events, exploration_records, gaps):
             gaps.append({"code": "exploration_record_without_evidence", "scope": "exploration",
                          "record_id": rid, "detail": "探索记录 PASS/FAIL/BLOCKED 但没有证据"})
         valid = _evidence_valid(entries, gaps, "exploration", record_id=rid)
-        bound_stems.update(_stem(p) for p in valid)
-    return bound_stems
+        _bind(valid)
+    for stem, paths in sorted(stem_paths.items()):
+        if len(paths) > 1:
+            warnings.append({"code": "evidence_stem_collision", "scope": "evidence",
+                             "stem": stem,
+                             "detail": f"证据名首段对应多个不同文件（覆盖绑定可能串线）：{sorted(paths)}"})
+    return set(stem_paths)
 
 
 def _case_action_tokens(case):
@@ -250,13 +287,12 @@ def _case_action_tokens(case):
     return tokens
 
 
-def check_scope(events, cases, corrections, gaps, warnings):
+def check_scope(events, cases, gaps, warnings):
     begins = {e.get("attempt_id"): e for e in events if e.get("kind") == "BEGIN"}
     by_case = {}
     for event in events:
         if event.get("kind") == "FINISH":
             by_case.setdefault(event.get("case_id"), []).append(event)
-    applied = []
     for case_id, items in by_case.items():
         if len(items) < 2:
             continue
@@ -292,10 +328,9 @@ def check_scope(events, cases, corrections, gaps, warnings):
                 warnings.append({"code": "case_attempt_scope_differs", "case_id": case_id,
                                  "attempt_id": aid,
                                  "detail": "同一用例后续 attempt 的 intended_action 不同，请人工确认是否同一断言范围"})
-    return applied
 
 
-def _resolve_drift(events, corrections, scope_gaps):
+def _resolve_drift(corrections, scope_gaps):
     """把已登记更正从 scope 缺口里消去，并输出更正记录。"""
     corr = {c.get("attempt_id"): c for c in corrections}
     applied, seen = [], set()
@@ -318,17 +353,53 @@ def _resolve_drift(events, corrections, scope_gaps):
     return kept, applied
 
 
-def compute_outcomes(cases, events, excluded):
+def compute_outcomes(cases, events, excluded=None, reassign=None):
+    """逐用例成绩，口径对齐 execution_ledger 汇总。
+
+    - `excluded`：从回归归属剔除的 attempt（无目标可归）；
+    - `reassign`：{attempt_id: case_id|None}，scope-corrections 的归属更正；
+      `to` 在 cases 内时转入目标用例重算，否则按 excluded 处理；
+    - pending（有 BEGIN 无 FINISH）、坏证据、PASS/FAIL 混合（flaky）记 BLOCKED；
+    - `cause=product` 的 FAIL 优先记 FAIL（与执行台账汇总一致）。
+    """
+    excluded = set(excluded or ())
+    reassign = reassign or {}
     outcomes = {}
     for case_id in cases:
-        completed = [e for e in events if e.get("kind") == "FINISH"
-                     and e.get("case_id") == case_id
-                     and e.get("attempt_id") not in excluded]
-        attempts = [e for e in completed if e.get("status") in {"PASS", "FAIL"}]
+        relevant = []
+        for event in events:
+            aid = event.get("attempt_id")
+            if aid in reassign:
+                if reassign[aid] != case_id:
+                    continue
+            elif aid in excluded or event.get("case_id") != case_id:
+                continue
+            relevant.append(event)
+        completed = [e for e in relevant if e.get("kind") == "FINISH"]
+        done = {e.get("attempt_id") for e in completed}
+        pending = [e.get("attempt_id") for e in relevant
+                   if e.get("kind") == "BEGIN" and e.get("attempt_id") not in done]
+        valid, bad_evidence = [], False
+        for event in completed:
+            entries = _evidence_entries(event)
+            status = event.get("status")
+            if entries:
+                if _evidence_valid(entries, [], "ledger", attempt_id=event.get("attempt_id")):
+                    valid.append(event)
+                else:
+                    bad_evidence = True
+            elif status in {"PASS", "FAIL"}:
+                bad_evidence = True
+            else:
+                valid.append(event)
+        attempts = [e for e in valid if e.get("status") in {"PASS", "FAIL"}]
         statuses = {e.get("status") for e in attempts}
-        if not completed:
-            status = "NOT_RUN"
-        elif statuses == {"PASS", "FAIL"}:
+        flaky = statuses == {"PASS", "FAIL"}
+        product_failure = any(e.get("status") == "FAIL" and e.get("cause") == "product"
+                              for e in valid)
+        if product_failure:
+            status = "FAIL"
+        elif pending or bad_evidence or flaky:
             status = "BLOCKED"
         elif any(e.get("status") == "FAIL" for e in attempts):
             status = "FAIL"
@@ -336,8 +407,6 @@ def compute_outcomes(cases, events, excluded):
             status = completed[-1].get("status")
         elif attempts:
             status = "PASS"
-        elif any(e.get("status") == "BLOCKED" for e in completed):
-            status = "BLOCKED"
         else:
             status = "NOT_RUN"
         outcomes[case_id] = {"status": status,
@@ -345,7 +414,7 @@ def compute_outcomes(cases, events, excluded):
     return outcomes
 
 
-def check_inventory(inventory_rows, columns, cases, events, exploration_records,
+def check_inventory(inventory_rows, columns, events, exploration_records,
                     bound_stems, catalog, gaps, warnings):
     group_col = _pick_col(columns, GROUP_COLS)
     sub_col = _pick_col(columns, SUB_COLS)
@@ -354,14 +423,14 @@ def check_inventory(inventory_rows, columns, cases, events, exploration_records,
     ref_cols = [c for c in columns if c in REF_COLS and c not in (group_col, sub_col, tested_col)]
 
     pass_fail_cases = {}
-    blocked_cases = set()
+    statuses_by_case = {}
     for event in events:
         if event.get("kind") == "FINISH" and event.get("status") in {"PASS", "FAIL", "BLOCKED"}:
             pass_fail_cases.setdefault(event.get("case_id"), []).append(event)
-            if event.get("status") == "BLOCKED":
-                if not any(e.get("status") in {"PASS", "FAIL"}
-                           for e in pass_fail_cases.get(event.get("case_id"), [])):
-                    blocked_cases.add(event.get("case_id"))
+            statuses_by_case.setdefault(event.get("case_id"), set()).add(event.get("status"))
+    # 只把"有 BLOCKED 且从未 PASS/FAIL"的用例记为仅阻断——后续 PASS 不得被早期 BLOCKED 永久污染
+    blocked_cases = {cid for cid, statuses in statuses_by_case.items()
+                     if "BLOCKED" in statuses and not ({"PASS", "FAIL"} & statuses)}
     records_ok = {}
     blocked_records = set()
     for record in exploration_records:
@@ -499,10 +568,16 @@ def check_retractions(retractions, issue_rows, issue_columns, report_texts, gaps
     id_col = _pick_col(issue_columns, ISSUE_ID_COLS) if issue_columns else None
     issue_ids = {str(r.get(id_col) or "").strip() for r in issue_rows} if id_col else set()
     for item in retractions:
+        if not isinstance(item, dict):
+            warnings.append({"code": "retraction_entry_invalid",
+                             "detail": f"撤回条目不是对象，已跳过：{str(item)[:60]}"})
+            continue
         rid = item.get("id") or item.get("source") or "?"
-        phrases = [p for p in (item.get("retracted_criteria") or []) if str(p).strip()]
-        norm_phrases = [_norm(p) for p in phrases if _norm(p)]
-        target_ids = {str(x).strip() for x in (item.get("finding_ids") or [])}
+        phrases = [str(p) for p in _as_list(item.get("retracted_criteria")) if str(p).strip()]
+        # 先配对再过滤空归一化，避免 phrases 与 norm_phrases 长度不一致导致 zip 错位
+        phrase_pairs = [(raw, _norm(raw)) for raw in phrases]
+        phrase_pairs = [(raw, norm) for raw, norm in phrase_pairs if norm]
+        target_ids = {str(x).strip() for x in _as_list(item.get("finding_ids")) if str(x).strip()}
         for target in target_ids:
             if id_col and target not in issue_ids:
                 warnings.append({"code": "retraction_target_missing", "retraction": rid,
@@ -513,7 +588,7 @@ def check_retractions(retractions, issue_rows, issue_columns, report_texts, gaps
             if target_ids and row_id not in target_ids:
                 continue
             row_text = _norm(" ".join(str(v) for v in row.values()))
-            for raw, phrase in zip(phrases, norm_phrases):
+            for raw, phrase in phrase_pairs:
                 if _phrase_cited_without_disclosure(row_text, phrase):
                     gaps.append({"code": "stale_retracted_criterion_cited",
                                  "scope": "issue_table", "finding_id": row_id,
@@ -521,7 +596,7 @@ def check_retractions(retractions, issue_rows, issue_columns, report_texts, gaps
                                  "detail": "问题表仍引用已撤回判据"})
         for label, text in report_texts:
             text_norm = _norm(_strip_html(text))
-            for raw, phrase in zip(phrases, norm_phrases):
+            for raw, phrase in phrase_pairs:
                 if _phrase_cited_without_disclosure(text_norm, phrase):
                     gaps.append({"code": "stale_retracted_criterion_cited",
                                  "scope": label, "retraction": rid, "phrase": raw[:80],
@@ -534,45 +609,69 @@ def check_dispositions(review_rows, review_columns, dispositions, issue_rows,
         return
     id_col = review_columns[0] if review_columns else None
     source_ids = [str(r.get(id_col) or "").strip() for r in review_rows if str(r.get(id_col) or "").strip()]
-    disp_map = {}
-    for item in dispositions:
-        source = str(item.get("source_id") or item.get("source") or "").strip()
-        if source:
-            disp_map[source] = item
     issue_id_col = _pick_col(issue_columns, ISSUE_ID_COLS) if issue_columns else None
     issue_ids = {str(r.get(issue_id_col) or "").strip() for r in issue_rows} if issue_id_col else set()
+    disp_map = {}
+    seen_sources = set()
+    for entry in dispositions:
+        if not isinstance(entry, dict):
+            gaps.append({"code": "disposition_invalid", "scope": "dispositions",
+                         "detail": f"去向条目不是对象：{str(entry)[:60]}"})
+            continue
+        source = str(entry.get("source_id") or entry.get("source") or "").strip()
+        disposition = str(entry.get("disposition") or "").strip()
+        target = str(entry.get("target") or "").strip()
+        if not source:
+            gaps.append({"code": "disposition_invalid", "scope": "dispositions",
+                         "detail": "去向条目缺少 source_id/source"})
+            continue
+        if source in seen_sources:
+            warnings.append({"code": "disposition_duplicate_source",
+                             "source_id": source,
+                             "detail": "同一来源登记多条去向，按最后一条为准"})
+        seen_sources.add(source)
+        disp_map[source] = entry
+        if disposition not in DISPOSITION_VALUES:
+            gaps.append({"code": "disposition_invalid", "scope": "dispositions",
+                         "source_id": source, "disposition": disposition,
+                         "detail": "去向值须为 展示/合并/排除 之一，缺失或非法视为未登记去向"})
+            continue
+        if disposition in {"展示", "合并"}:
+            if not target:
+                gaps.append({"code": "disposition_target_missing", "scope": "dispositions",
+                             "source_id": source,
+                             "detail": f"去向={disposition} 但未给目标问题编号"})
+            elif issue_ids and target not in issue_ids:
+                gaps.append({"code": "disposition_target_missing", "scope": "dispositions",
+                             "source_id": source, "target": target,
+                             "detail": f"去向={disposition} 的目标编号不在问题表中"})
+        elif disposition == "排除" and not _disposition_reason(entry):
+            gaps.append({"code": "disposition_reason_missing", "scope": "dispositions",
+                         "source_id": source,
+                         "detail": "去向=排除 但未写理由（reason/note）"})
+        if source not in source_ids:
+            warnings.append({"code": "disposition_source_not_in_review_log",
+                             "source_id": source,
+                             "detail": "去向映射的来源编号不在复核台账中"})
     for source in source_ids:
         if source not in disp_map:
             gaps.append({"code": "finding_without_disposition", "scope": "review_log",
                          "source_id": source,
                          "detail": "原始发现未在去向映射登记展示/合并/排除"})
-    for source, item in disp_map.items():
-        disposition = str(item.get("disposition") or "").strip()
-        target = str(item.get("target") or "").strip()
-        if disposition in {"展示", "合并"} and target and issue_ids and target not in issue_ids:
-            gaps.append({"code": "disposition_target_missing", "scope": "dispositions",
-                         "source_id": source, "target": target,
-                         "detail": f"去向={disposition} 的目标编号不在问题表中"})
-        if disposition == "展示" and not target:
-            gaps.append({"code": "disposition_target_missing", "scope": "dispositions",
-                         "source_id": source,
-                         "detail": "去向=展示 但未给目标问题编号"})
-        if source not in source_ids:
-            warnings.append({"code": "disposition_source_not_in_review_log",
-                             "source_id": source,
-                             "detail": "去向映射的来源编号不在复核台账中"})
 
 
 def reconcile(args):
     cases = _load_cases(args.cases)
     events, chain_verified, strict_error = _load_events(args.ledger)
-    exploration_records = _load_jsonl(args.exploration_records, "exploration-records") if args.exploration_records else []
-    if args.exploration_records is None:
-        exploration_records = []
+    exploration_records = (_load_jsonl(args.exploration_records, "exploration-records")
+                           if args.exploration_records else [])
 
     corr_data = _load_json(args.scope_corrections, "scope-corrections") if args.scope_corrections else None
     if isinstance(corr_data, dict):
-        corrections = corr_data.get("corrections") or []
+        raw_corrections = corr_data.get("corrections") or []
+        if not isinstance(raw_corrections, list):
+            raise ValueError("scope-corrections.corrections 须为数组")
+        corrections = raw_corrections
     elif isinstance(corr_data, list):
         corrections = corr_data
     else:
@@ -580,27 +679,31 @@ def reconcile(args):
     if args.scope_corrections and not all(isinstance(c, dict) and c.get("attempt_id") for c in corrections):
         raise ValueError("scope-corrections 每条须含 attempt_id")
     corr_ids = {c.get("attempt_id") for c in corrections}
+    # `to` 若为 cases 内另一用例则归属转入该用例重算；否则视为移出回归（独立探索/新用例）
+    reassign = {c.get("attempt_id"): (c.get("to") if c.get("to") in cases else None)
+                for c in corrections}
     known_attempts = {e.get("attempt_id") for e in events}
     missing_corr = sorted(corr_ids - known_attempts)
 
     gaps, warnings = [], []
     if not chain_verified:
-        warnings.append({"code": "ledger_chain_unverified",
-                         "detail": f"台账事件链未验通过/无链：{strict_error or '无 digest 链'}"})
+        gaps.append({"code": "ledger_chain_unverified", "scope": "ledger",
+                     "detail": (f"台账事件链未验通过/无链：{strict_error or '无 digest 链'}；"
+                                "链不可信时对账结论不得作为通过依据")})
 
-    bound_stems = check_evidence(events, exploration_records, gaps)
+    bound_stems = check_evidence(events, exploration_records, gaps, warnings)
     scope_gaps = []
     scope_warnings = []
-    check_scope(events, cases, corrections, scope_gaps, scope_warnings)
-    kept_scope_gaps, applied_corr = _resolve_drift(events, corrections, scope_gaps)
+    check_scope(events, cases, scope_gaps, scope_warnings)
+    kept_scope_gaps, applied_corr = _resolve_drift(corrections, scope_gaps)
     gaps.extend(kept_scope_gaps)
     warnings.extend(scope_warnings)
     for cid in missing_corr:
         warnings.append({"code": "scope_correction_attempt_missing", "attempt_id": cid,
                          "detail": "更正登记的 attempt 不在台账中"})
 
-    raw_outcomes = compute_outcomes(cases, events, set())
-    corrected_outcomes = compute_outcomes(cases, events, corr_ids)
+    raw_outcomes = compute_outcomes(cases, events, set(), {})
+    corrected_outcomes = compute_outcomes(cases, events, set(), reassign)
     raw_counts = dict(Counter(o["status"] for o in raw_outcomes.values()))
     corrected_counts = dict(Counter(o["status"] for o in corrected_outcomes.values()))
 
@@ -608,7 +711,7 @@ def reconcile(args):
     coverage = {"rows": 0, "claimed": 0, "http": None, "local_tool_entries": []}
     if args.inventory:
         inventory_rows, inventory_columns = _read_csv(args.inventory, "inventory")
-        coverage = check_inventory(inventory_rows, inventory_columns, cases, events,
+        coverage = check_inventory(inventory_rows, inventory_columns, events,
                                    exploration_records, bound_stems, catalog, gaps, warnings)
 
     issue_rows, issue_columns = [], []
@@ -628,16 +731,39 @@ def reconcile(args):
         report_texts.append(("restricted", p.read_text(encoding="utf-8", errors="ignore")))
 
     retr_data = _load_json(args.retractions, "retractions") if args.retractions else None
-    retractions = (retr_data or {}).get("retractions", []) if isinstance(retr_data, dict) else (retr_data or [])
+    if isinstance(retr_data, dict):
+        retractions = _as_list(retr_data.get("retractions"))
+    else:
+        retractions = _as_list(retr_data)
     if retractions:
         check_retractions(retractions, issue_rows, issue_columns, report_texts, gaps, warnings)
 
     if args.review_log:
         review_rows, review_columns = _read_csv(args.review_log, "review-log")
         disp_data = _load_json(args.dispositions, "dispositions") if args.dispositions else {"dispositions": []}
-        dispositions = disp_data.get("dispositions", []) if isinstance(disp_data, dict) else disp_data
+        dispositions = (_as_list(disp_data.get("dispositions"))
+                        if isinstance(disp_data, dict) else _as_list(disp_data))
         check_dispositions(review_rows, review_columns, dispositions, issue_rows,
                            issue_columns, gaps, warnings)
+    if args.dispositions and not args.review_log:
+        warnings.append({"code": "dispositions_without_review_log",
+                         "detail": "提供了去向映射但未提供复核记录，去向校验未执行"})
+    if args.catalog and not args.inventory:
+        warnings.append({"code": "catalog_without_inventory",
+                         "detail": "提供了 catalog 但未提供覆盖盘点，HTTP action 覆盖未核对"})
+
+    checks = {
+        "evidence": True,
+        "scope": True,
+        "inventory": bool(args.inventory),
+        "catalog": bool(args.catalog and args.inventory),
+        "issue_table": bool(args.issue_table),
+        "report_html": bool(args.report_html),
+        "restricted": bool(args.restricted),
+        "retractions": bool(args.retractions),
+        "dispositions": bool(args.review_log),
+    }
+    not_checked = sorted(name for name, ok in checks.items() if not ok)
 
     return {
         "schema": SCHEMA,
@@ -653,6 +779,8 @@ def reconcile(args):
             "exploration_records": str(Path(args.exploration_records).resolve()) if args.exploration_records else None,
         },
         "chain_verified": chain_verified,
+        "checks": checks,
+        "not_checked": not_checked,
         "planned_cases": len(cases),
         "regression": {
             "reported": {"counts": raw_counts, "outcomes": raw_outcomes},
@@ -697,6 +825,8 @@ def main(argv=None):
     if args.out:
         summary = {"gaps": result["counts"]["gaps"], "warnings": result["counts"]["warnings"],
                    "gaps_by_code": dict(Counter(g["code"] for g in result["gaps"])),
+                   "warnings_by_code": dict(Counter(w["code"] for w in result["warnings"])),
+                   "not_checked": result["not_checked"],
                    "regression_reported": result["regression"]["reported"]["counts"],
                    "regression_corrected": result["regression"]["corrected"]["counts"],
                    "out": str(Path(args.out).resolve())}

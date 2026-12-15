@@ -53,7 +53,7 @@
 
 17. **用例×证据×问题表机械对账跑了吗？** 交付前跑
     `python scripts/delivery_reconcile.py --ledger <workspace> --cases <cases.json> --issue-table <问题审核筛选表.csv> [--report-html <报告.html>] [--restricted <受限项.csv>] [--inventory <命令覆盖盘点.csv>] [--catalog <schema.json>] [--review-log <复核记录.csv>] [--dispositions <dispositions.json>] [--retractions <retractions.json>] [--scope-corrections <corrections.json>] [--exploration-records <records.jsonl>] --enforce`
-    ——存在 gaps 即首屏写明并压上限（待核实），不得只凭人工挑选放行：证据文件缺失/哈希不一致、PASS 无证据、覆盖盘点声称"已测"却未绑定台账 FINISH/探索记录（文件名命中不算）、catalog HTTP action 未进盘点表（数字开头子命令不能漏）、计划外场景覆盖既有用例成绩、撤回判据仍出现在问题表/报告/受限清单、原始发现无去向。
+    ——存在 gaps 即首屏写明并压上限（待核实），不得只凭人工挑选放行：证据文件缺失/哈希不一致、PASS 无证据、覆盖盘点声称"已测"却未绑定台账 FINISH/探索记录（文件名命中不算）、catalog HTTP action 未进盘点表（数字开头子命令不能漏）、计划外场景覆盖既有用例成绩、撤回判据仍出现在问题表/报告/受限清单、原始发现无去向；台账事件链不可验（篡改/断链）即缺口；去向映射的值须为 展示/合并/排除（展示/合并须有存在于问题表的目标，排除须写理由）；输出 `not_checked` 列出未提供输入而未执行的检查面，区分"没查"与"查了无缺口"。
 18. **新增场景独立编号了吗？** 专项/探索场景不得挂在既有用例上改写原成绩：走计划变更、新用例/探索编号与独立证据，原用例结果保留；既有台账不改写，用 `--scope-corrections` 登记归属更正并重算成绩（更正记录随报告披露）。
 19. **翻案后所有交付物同步了吗？** 判据/归因被撤回时写进 `retractions.json`（撤回条目+问题编号+撤回判据原文），问题表、报告、受限清单同步改写；观察—预期—归因三列分列（见 `finding-triage.md`）；每条原始发现都要有去向（展示/合并/排除，`dispositions.json`）。
 20. **测试数据是"恢复"还是"重建"写清了吗？** 按 `execution-evidence.md`「测试数据隔离与恢复验收」：仅本轮创建且可确认归属的资源可清理；清空共享数据后重灌只能记"重建"（内容可能一致、ID/时间已变），不得写成恢复；清理失败列残留清单。
