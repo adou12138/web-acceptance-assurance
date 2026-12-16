@@ -53,6 +53,17 @@ class HermesSkillsPackTests(unittest.TestCase):
         self.assertTrue((self.out / "scripts" / "case_data.py").is_file())
         self.assertTrue((self.out / "references" / "portability.md").is_file())
         self.assertTrue((self.out / "agents" / "web-acceptance-assurance.md").is_file())
+        # 插件身份壳：仅 manifest，不暴露整包内容（防 hermes-home 内容重复）
+        ident = self.out / "identity" / "plugin.json"
+        self.assertTrue(ident.is_file())
+        import json
+        self.assertEqual(
+            hashlib.sha256(ident.read_bytes()).hexdigest(),
+            hashlib.sha256((ROOT / "plugin.json").read_bytes()).hexdigest(),
+            "identity/plugin.json 必须与仓库根 manifest 逐字节一致",
+        )
+        self.assertEqual(list((self.out / "identity").iterdir()), [ident.parent / "plugin.json"],
+                         "identity 壳内不得有 plugin.json 以外的内容")
 
     def test_generation_is_readonly_on_sources(self):
         for s in hs.SKILLS:

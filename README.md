@@ -153,6 +153,8 @@
 | 客户端 | waa-core | requirement-review | case-generator | api-test | figma-ui-parity |
 |---|---|---|---|---|---|
 | WorkBuddy（C 类） | ✅（agent 即完整入口） | ✅ | ✅ | ✅ | ✅ |
+| Hermes（B 类，实测实录见 `references/portability.md` §七） | ✅ 发现+脚本实跑 | ✅ 发现 | ✅ 发现+渲染实跑 | ✅ 发现 | ✅ 发现 |
 | 其余客户端 | 未核实 | 未核实 | 未核实 | 未核实 | 未核实 |
 
-> WorkBuddy 的 ✅ 由开发态全量测试回归背书；非 WorkBuddy 宿主须完成真实安装验收（清洁安装→发现→启动→调用→产物→更新→卸载）后才可逐格填 ✅，当前一律"未核实"，不推定兼容。
+> WorkBuddy 的 ✅ 由开发态全量测试回归背书；Hermes 的 ✅ 限于「适配包平铺→发现→脚本实跑」环节（八环节之 2/4/6 部分），启动（环节 5）与更新/卸载（7/8）未实测，不构成全流程背书；非 WorkBuddy 其余宿主仍须完成真实安装验收后才可逐格填 ✅，一律不推定兼容。
+> A 类（原生 `plugins install`）在 Hermes 实测被插件安全扫描以 dangerous verdict 拦截（`--force` 不可覆盖；命中均为攻击测试工具的正常产物）——详见 `references/portability.md` §7.2；对做内容扫描的 A 类宿主，分发前需评估同类误判风险。

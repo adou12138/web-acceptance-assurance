@@ -1,7 +1,10 @@
 """Hermes skills 适配包生成器（确定性：从仓库源产出，不改源、不手工双写）。
 
 背景：Agent Plugins v1 包在 Hermes 只完成"插件注册"，包内 skills/ 不会进入
-对话 skills 系统（官方 schema 顶层无 skills 字段，required 仅 $schema/name）。
+对话 skills 系统（官方 schema 顶层无 skills 字段，required 仅 $schema/name；
+skills 发现走固定目录根约定，plugins/<slug>/ 不在其中；原生 plugin.yaml 插件
+须 register(ctx) 显式 register_skill，v1 纯数据包无此通道——2026-12-16 以
+运行时源码 + schema + plugins doctor 实证，详见 references/portability.md §七）。
 要让 /skills 出现 waa 五 skill，需按 Hermes skill 规范
 （bundled-skills/software-development/hermes-agent-skill-authoring）把
 skill 直装到 <hermes home>/skills/。
@@ -127,9 +130,14 @@ def generate(out_dir: Path) -> dict:
         if src.is_dir():
             dst = out_dir / d
             if dst.exists():
-                shutil.rmtree(dst, ignore_errors=True)
+                shutil.rmtree(dst)
             shutil.copytree(src, dst, ignore=IGNORE)
             stats["shared"].append(d)
+    # 插件身份壳：plugins 层只注册 Agent Plugins 身份（manifest），不暴露整包内容
+    identity_dir = out_dir / "identity"
+    identity_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(ROOT / "plugin.json", identity_dir / "plugin.json")
+    stats["shared"].append("identity")
     return stats
 
 
@@ -155,6 +163,8 @@ def verify_pack(out_dir: Path) -> list[str]:
     for d in ("scripts", "references", "agents"):
         if not (out_dir / d).is_dir():
             problems.append(f"缺少共享层 {d}/")
+    if not (out_dir / "identity" / "plugin.json").is_file():
+        problems.append("缺少 identity/plugin.json（插件身份壳）")
     return problems
 
 
