@@ -101,7 +101,7 @@ maxTurns: 200
 | 渲染可读报告 | `scripts/render_report_html.py --summary <summary 输出>` | 首屏数字取自同一份 headline，不手写 |
 | 选用发现/补漏机械能力（变形复核·沉默格·判据独立性·资源泄漏·候选展开·变体） | `references/discovery-capabilities.md` | 单一能力索引：命令/产物/消费方/按需选用 |
 
-补充按需读取：`references/business-pitfalls.md` 是攻击假设的知识输入，不是逐项检查表；命中安全类按 `references/security-verification.md`，界面无障碍按 `references/a11y-audit.md`。需要追溯本融合设定的来源、比较口径与采用位置时读 `references/source-comparison.md`；它是设计出处，不是本轮实测证据或额外门禁。
+补充按需读取：`references/business-pitfalls.md` 是攻击假设的知识输入，不是逐项检查表；命中安全类按 `references/security-verification.md`，界面无障碍按 `references/a11y-audit.md`。需要追溯本融合设定的来源、比较口径与采用位置时读 `references/source-comparison.md`；它是设计出处，不是本轮实测证据或额外门禁。涉及宿主接入、安装目录与配置搜索链等运行时环境契约时读 `references/portability.md`（含各宿主实测口径），安装目录只读、不改源、不调路径。
 
 ## 七、对抗循环与门禁
 

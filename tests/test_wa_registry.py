@@ -1,4 +1,4 @@
-"""35 条 A 层参数契约、黄金样本与 AST 扫描边界。"""
+"""45 条 A 层参数契约、黄金样本与 AST 扫描边界。"""
 from __future__ import annotations
 
 import ast
@@ -20,8 +20,8 @@ class RegistryTests(unittest.TestCase):
         cls.registry = load_registry(ROOT)
         cls.by_cmd = {x["cmd"]: x for x in cls.registry["a_commands"]}
 
-    def test_exactly_35_passthrough_commands_and_four_libraries(self):
-        self.assertEqual(len(self.by_cmd), 35)
+    def test_exactly_45_passthrough_commands_and_four_libraries(self):
+        self.assertEqual(len(self.by_cmd), 45)
         self.assertEqual(set(self.registry["b_libraries"]),
                          {"amendment_class", "design_fingerprint",
                           "iteration_delta", "state_fingerprint"})
@@ -77,7 +77,7 @@ class RegistryTests(unittest.TestCase):
         from wa.tools.gen_registry import scan
         # 扫描只允许在显式 install / --check-registry 中调用；直接调用返回草稿事实。
         facts = scan(ROOT)
-        self.assertEqual(len(facts), 35)
+        self.assertEqual(len(facts), 45)
 
     def test_verdict_does_not_rescan_ast(self):
         import inspect

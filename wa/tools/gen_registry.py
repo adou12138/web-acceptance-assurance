@@ -18,7 +18,7 @@ GOLDEN_PHASE_GATE = {
 }
 GOLDEN_LEDGER = {"init", "begin", "finish", "summary", "begin-batch", "record-batch"}
 GOLDEN_WORKSPACE = {"delivery_bundle", "gap_view", "oracle_cross"}
-A_LAYER_COUNT = 35
+A_LAYER_COUNT = 45
 B_LIBRARIES = {"amendment_class", "design_fingerprint", "iteration_delta",
                "state_fingerprint"}
 
@@ -38,26 +38,36 @@ SEMANTICS: dict[str, dict[str, Any]] = {
     "coverage_matrix": dict(cwd_base="caller_cwd", output_target="--out", effect_class="writes_state", volatile_fields=["generated_at"]),
     "delivery_bundle": dict(cwd_base="workspace", output_target="--out", effect_class="writes_state", volatile_fields=["built_at", "checked_at", "at"]),
     "delivery_ledger_binding": dict(cwd_base="caller_cwd", output_target="--out", effect_class="writes_state", volatile_fields=["checked_at", "generated_at"]),
+    "delivery_reconcile": dict(cwd_base="caller_cwd", output_target="--out/--report-html", effect_class="writes_state"),
     "eval_cases": dict(cwd_base="caller_cwd", output_target="--out/--out-diff/--save-baseline", effect_class="writes_state", volatile_fields=["generated_at"]),
     "execution_ledger": dict(cwd_base="caller_cwd", output_target="--file/--out", effect_class="writes_state", volatile_fields=["created_at", "timestamp", "declared_at", "at"]),
+    "exploration_expand": dict(cwd_base="caller_cwd", output_target="--out", effect_class="writes_state"),
     "exploration_runner": dict(cwd_base="caller_cwd", output_target="--out/--leads-out/--log", effect_class="writes_state", cli_confirm_flags=["--resume-after-human"], state_confirm_fields=["side_effect_pending"], volatile_fields=["built_at", "created_at", "recorded_at", "started_at", "updated_at", "at"]),
     "exploration_state": dict(cwd_base="caller_cwd", output_target="--output/stdout", effect_class="writes_state", state_confirm_fields=["side_effect_pending"], volatile_fields=["generated_at", "checked_at"]),
     "finding_summary": dict(cwd_base="caller_cwd", output_target="--csv/stdout", effect_class="read_only", volatile_fields=["generated_at"]),
+    "gap_audit": dict(cwd_base="caller_cwd", output_target="--out", effect_class="writes_state"),
     "gap_view": dict(cwd_base="workspace", output_target="--out/--emit-req-issues", effect_class="writes_state", volatile_fields=["generated_at", "checked_at"]),
+    "golden_recall": dict(cwd_base="caller_cwd", output_target="--out", effect_class="writes_state"),
+    "independence_register": dict(cwd_base="caller_cwd", output_target="--out", effect_class="writes_state"),
     "gate_absent_check": dict(cwd_base="caller_cwd", output_target="stdout", effect_class="read_only"),
     "input_inventory": dict(cwd_base="caller_cwd", output_target="--out", effect_class="writes_state", volatile_fields=["generated_at"]),
     "legacy_scan": dict(cwd_base="caller_cwd", output_target="stdout", effect_class="read_only"),
+    "mutation_relations": dict(cwd_base="caller_cwd", output_target="--out", effect_class="writes_state"),
     "observation_bridge": dict(cwd_base="caller_cwd", output_target="--output", effect_class="writes_state", state_confirm_fields=["side_effect_pending"], volatile_fields=["collected_at", "generated_at", "at"]),
     "observation_to_lead": dict(cwd_base="caller_cwd", output_target="--out-obs/--out-candidates", effect_class="writes_state", volatile_fields=["collected_at", "generated_at"]),
     "oracle_cross": dict(cwd_base="workspace", output_target="--out", effect_class="writes_state", volatile_fields=["generated_at", "checked_at"]),
+    "pair_execution": dict(cwd_base="caller_cwd", output_target="--out", effect_class="writes_state"),
     "pairwise": dict(cwd_base="caller_cwd", output_target="--output-json/-o", effect_class="writes_state", volatile_fields=["generated_at"]),
     "perf_matrix": dict(cwd_base="caller_cwd", output_target="positional output", effect_class="writes_state", volatile_fields=["generated_at"]),
     "phase_gate": dict(cwd_base="caller_cwd", output_target="positional state", effect_class="writes_state", volatile_fields=["created_at", "updated_at", "opened_at", "completed_at", "submitted_at", "started_at", "checked_at", "requested_at", "consumed_at", "closed_at", "at", "token"]),
     "probe_kit": dict(cwd_base="caller_cwd", output_target="stdout", effect_class="read_only"),
     "render_report_html": dict(cwd_base="caller_cwd", output_target="--output", effect_class="writes_state"),
+    "resource_leak": dict(cwd_base="caller_cwd", output_target="--out", effect_class="writes_state"),
     "rework_plans": dict(cwd_base="caller_cwd", output_target="--out", effect_class="writes_state", volatile_fields=["generated_at"]),
     "runtime_probe": dict(cwd_base="caller_cwd", output_target="--out/stdout", effect_class="writes_state", volatile_fields=["probed_at"]),
     "state_matrix": dict(cwd_base="caller_cwd", output_target="--emit-json/--emit-csv", effect_class="writes_state", volatile_fields=["generated_at", "checked_at"]),
+    "threshold_calibration": dict(cwd_base="caller_cwd", output_target="--out", effect_class="writes_state"),
+    "trace_matrix": dict(cwd_base="caller_cwd", output_target="--out", effect_class="writes_state"),
     "ui_metrics": dict(cwd_base="caller_cwd", output_target="--emit-json/--emit-csv", effect_class="writes_state", volatile_fields=["generated_at", "checked_at"]),
     "variant_leads": dict(cwd_base="caller_cwd", output_target="--out", effect_class="writes_state", volatile_fields=["generated_at"]),
 }
@@ -284,10 +294,10 @@ def main(argv=None) -> int:
     target = root / "wa" / "registry.yaml"
     if args.write:
         import yaml
-        old = {}
+        old_data: dict = {}
         if target.is_file():
             old_data = yaml.safe_load(target.read_text(encoding="utf-8")) or {}
-            old = {x["cmd"]: x for x in old_data.get("a_commands", [])}
+        old = {x["cmd"]: x for x in old_data.get("a_commands", [])}
         merged = []
         for generated in entries:
             # 人工语义（cwd/output/confirm/effect）以 SEMANTICS 为准；旧文件
@@ -295,9 +305,15 @@ def main(argv=None) -> int:
             entry = dict(old.get(generated["cmd"], {}))
             entry.update(generated)
             merged.append(entry)
+        # --write 只刷新 a_commands；其余顶层节（b_libraries/c_host_executed/
+        # d_resources 等人工维护节）原样保留，不做有损重写。
+        doc: dict = {"schema": "wa-registry/1"}
+        for key, value in old_data.items():
+            if key not in ("schema", "a_commands"):
+                doc[key] = value
+        doc["a_commands"] = merged
         target.write_text(
-            yaml.safe_dump({"schema": "wa-registry/1", "a_commands": merged},
-                           allow_unicode=True, sort_keys=False, width=100),
+            yaml.safe_dump(doc, allow_unicode=True, sort_keys=False, width=100),
             encoding="utf-8", newline="\n")
         print(f"written {target} ({len(merged)} commands)")
         return 0

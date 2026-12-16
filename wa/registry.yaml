@@ -15,6 +15,7 @@ a_commands:
   - --material
   - --cases
   - --scenarios
+  subcommands: []
 - cmd: adversarial_gate
   script: scripts/adversarial_gate.py
   cwd_base: caller_cwd
@@ -39,6 +40,7 @@ a_commands:
   - --exemptions
   - --sample-size
   - --sample-seed
+  subcommands: []
 - cmd: assertion_mutation
   script: scripts/assertion_mutation.py
   cwd_base: caller_cwd
@@ -61,6 +63,7 @@ a_commands:
   - --seed
   - --emit-json
   - --enforce
+  subcommands: []
 - cmd: attack_coverage
   script: scripts/attack_coverage.py
   cwd_base: caller_cwd
@@ -89,6 +92,7 @@ a_commands:
   - --independent-rate
   - --surf-linkage
   - --enforce
+  subcommands: []
 - cmd: blind_eval
   script: scripts/blind_eval.py
   cwd_base: caller_cwd
@@ -100,6 +104,7 @@ a_commands:
   volatile_fields:
   - adjudicated_at
   - archived_at
+  - classified_at
   - created_at
   - scored_at
   wa_forwarding: passthrough
@@ -122,10 +127,15 @@ a_commands:
   - --fixtures-dir
   - --out-csv
   - --sanitized
+  - --decision
+  - --classified-by
+  - --session-mode
+  - --note
   subcommands:
   - ab
   - adjudicate
   - archive
+  - classify
   - compare
   - matrix
   - pair
@@ -166,6 +176,7 @@ a_commands:
   - --challenges
   - --reviews
   - --csv
+  subcommands: []
 - cmd: change_impact
   script: scripts/change_impact.py
   cwd_base: caller_cwd
@@ -182,6 +193,7 @@ a_commands:
   - --attack-surface
   - --prev-design
   - --output
+  subcommands: []
 - cmd: control_traversal
   script: scripts/control_traversal.py
   cwd_base: caller_cwd
@@ -199,6 +211,7 @@ a_commands:
   - --emit-json
   - --evidence-root
   - --enforce
+  subcommands: []
 - cmd: copy_consistency
   script: scripts/copy_consistency.py
   cwd_base: caller_cwd
@@ -215,6 +228,7 @@ a_commands:
   - --emit-json
   - --cross-view
   - --enforce
+  subcommands: []
 - cmd: coverage_matrix
   script: scripts/coverage_matrix.py
   cwd_base: caller_cwd
@@ -230,6 +244,7 @@ a_commands:
   - --policy
   - --out
   - --json
+  subcommands: []
 - cmd: delivery_bundle
   script: scripts/delivery_bundle.py
   cwd_base: workspace
@@ -252,6 +267,7 @@ a_commands:
   - --dataset
   - --verify
   - --explore-report
+  subcommands: []
 - cmd: delivery_ledger_binding
   script: scripts/delivery_ledger_binding.py
   cwd_base: caller_cwd
@@ -267,6 +283,33 @@ a_commands:
   - --ledger
   - --enforce
   - --out
+  subcommands: []
+- cmd: delivery_reconcile
+  script: scripts/delivery_reconcile.py
+  argv_contract:
+  - --ledger
+  - --cases
+  - --issue-table
+  - --report-html
+  - --restricted
+  - --inventory
+  - --catalog
+  - --review-log
+  - --dispositions
+  - --retractions
+  - --scope-corrections
+  - --exploration-records
+  - --out
+  - --enforce
+  subcommands: []
+  cwd_base: caller_cwd
+  output_target: --out/--report-html
+  exit_codes: passthrough
+  cli_confirm_flags: []
+  state_confirm_fields: []
+  effect_class: writes_state
+  volatile_fields: []
+  wa_forwarding: passthrough
 - cmd: eval_cases
   script: scripts/eval_cases.py
   cwd_base: caller_cwd
@@ -283,6 +326,7 @@ a_commands:
   - --out-diff
   - --baseline
   - --save-baseline
+  subcommands: []
 - cmd: execution_ledger
   script: scripts/execution_ledger.py
   cwd_base: caller_cwd
@@ -319,12 +363,32 @@ a_commands:
   - --force
   - --write-ops-ledger
   subcommands:
-  - init
   - begin
-  - finish
-  - summary
   - begin-batch
+  - finish
+  - init
   - record-batch
+  - summary
+- cmd: exploration_expand
+  script: scripts/exploration_expand.py
+  argv_contract:
+  - --directions
+  - --gate-report
+  - --state-matrix
+  - --seen-hashes
+  - --max-per-source
+  - --max-total
+  - --max-per-direction
+  - --out
+  subcommands: []
+  cwd_base: caller_cwd
+  output_target: --out
+  exit_codes: passthrough
+  cli_confirm_flags: []
+  state_confirm_fields: []
+  effect_class: writes_state
+  volatile_fields: []
+  wa_forwarding: passthrough
 - cmd: exploration_runner
   script: scripts/exploration_runner.py
   cwd_base: caller_cwd
@@ -363,6 +427,7 @@ a_commands:
   - --candidates
   - --leads-out
   - --resume-after-human
+  subcommands: []
 - cmd: exploration_state
   script: scripts/exploration_state.py
   cwd_base: caller_cwd
@@ -378,6 +443,8 @@ a_commands:
   - input
   - --output
   - --history-report
+  - --exploration-feedback
+  subcommands: []
 - cmd: finding_summary
   script: scripts/finding_summary.py
   cwd_base: caller_cwd
@@ -392,6 +459,22 @@ a_commands:
   - --events
   - --reviews
   - --csv
+  subcommands: []
+- cmd: gap_audit
+  script: scripts/gap_audit.py
+  argv_contract:
+  - --cases
+  - --gap-view
+  - --out
+  subcommands: []
+  cwd_base: caller_cwd
+  output_target: --out
+  exit_codes: passthrough
+  cli_confirm_flags: []
+  state_confirm_fields: []
+  effect_class: writes_state
+  volatile_fields: []
+  wa_forwarding: passthrough
 - cmd: gap_view
   script: scripts/gap_view.py
   cwd_base: workspace
@@ -413,11 +496,14 @@ a_commands:
   - --phase-state
   - --dirty-dispositions
   - --attribution
+  - --unregistered
   - --oracle-cross
+  - --blind-spots
   - --cases
   - --out
   - --emit-req-issues
   - --req-issue-keyword
+  subcommands: []
 - cmd: gate_absent_check
   script: scripts/gate_absent_check.py
   cwd_base: caller_cwd
@@ -432,6 +518,38 @@ a_commands:
   - --dir
   - --json
   - --enforce
+  subcommands: []
+- cmd: golden_recall
+  script: scripts/golden_recall.py
+  argv_contract:
+  - --seeds
+  - --artifacts
+  - --recall
+  - --out
+  subcommands: []
+  cwd_base: caller_cwd
+  output_target: --out
+  exit_codes: passthrough
+  cli_confirm_flags: []
+  state_confirm_fields: []
+  effect_class: writes_state
+  volatile_fields: []
+  wa_forwarding: passthrough
+- cmd: independence_register
+  script: scripts/independence_register.py
+  argv_contract:
+  - --register
+  - --critical-finding
+  - --out
+  subcommands: []
+  cwd_base: caller_cwd
+  output_target: --out
+  exit_codes: passthrough
+  cli_confirm_flags: []
+  state_confirm_fields: []
+  effect_class: writes_state
+  volatile_fields: []
+  wa_forwarding: passthrough
 - cmd: input_inventory
   script: scripts/input_inventory.py
   cwd_base: caller_cwd
@@ -447,6 +565,7 @@ a_commands:
   - --inputs
   - --out
   - --capabilities
+  subcommands: []
 - cmd: legacy_scan
   script: scripts/legacy_scan.py
   cwd_base: caller_cwd
@@ -460,6 +579,23 @@ a_commands:
   argv_contract:
   - paths
   - --json
+  subcommands: []
+- cmd: mutation_relations
+  script: scripts/mutation_relations.py
+  argv_contract:
+  - --cases
+  - --state
+  - --plan
+  - --out
+  subcommands: []
+  cwd_base: caller_cwd
+  output_target: --out
+  exit_codes: passthrough
+  cli_confirm_flags: []
+  state_confirm_fields: []
+  effect_class: writes_state
+  volatile_fields: []
+  wa_forwarding: passthrough
 - cmd: observation_bridge
   script: scripts/observation_bridge.py
   cwd_base: caller_cwd
@@ -483,6 +619,7 @@ a_commands:
   - --output
   - --history-report
   - --no-auto-history
+  subcommands: []
 - cmd: observation_to_lead
   script: scripts/observation_to_lead.py
   cwd_base: caller_cwd
@@ -507,6 +644,10 @@ a_commands:
   - --after
   - --out-obs
   - --out-candidates
+  - --invalid-input
+  - --expected-statuses
+  - --whitelist-reason
+  subcommands: []
 - cmd: oracle_cross
   script: scripts/oracle_cross.py
   cwd_base: workspace
@@ -522,6 +663,22 @@ a_commands:
   - --ledger
   - --plan
   - --out
+  subcommands: []
+- cmd: pair_execution
+  script: scripts/pair_execution.py
+  argv_contract:
+  - --relations
+  - --pairs
+  - --out
+  subcommands: []
+  cwd_base: caller_cwd
+  output_target: --out
+  exit_codes: passthrough
+  cli_confirm_flags: []
+  state_confirm_fields: []
+  effect_class: writes_state
+  volatile_fields: []
+  wa_forwarding: passthrough
 - cmd: pairwise
   script: scripts/pairwise.py
   cwd_base: caller_cwd
@@ -538,6 +695,7 @@ a_commands:
   - -o
   - --output-json
   - --max-rows
+  subcommands: []
 - cmd: perf_matrix
   script: scripts/perf_matrix.py
   cwd_base: caller_cwd
@@ -551,6 +709,7 @@ a_commands:
   argv_contract:
   - matrix
   - --output
+  subcommands: []
 - cmd: phase_gate
   script: scripts/phase_gate.py
   cwd_base: caller_cwd
@@ -606,22 +765,22 @@ a_commands:
   - --json
   - findings
   subcommands:
-  - init
-  - submit
-  - checkpoint
-  - resume
-  - approve
-  - reject
-  - start
-  - complete
-  - revise
-  - amend
-  - approve-amendment
   - ack-routing
-  - status
-  - check-verdict
-  - scan-collection
+  - amend
+  - approve
+  - approve-amendment
   - check-adjudication
+  - check-verdict
+  - checkpoint
+  - complete
+  - init
+  - reject
+  - resume
+  - revise
+  - scan-collection
+  - start
+  - status
+  - submit
 - cmd: probe_kit
   script: scripts/probe_kit.py
   cwd_base: caller_cwd
@@ -647,8 +806,6 @@ a_commands:
   cli_confirm_flags: []
   state_confirm_fields: []
   effect_class: writes_state
-  # HTML 内联“生成时间”不是稳定业务字段；对拍时按文本时间归一，
-  # 其余首屏数字、表格、证据链接与脚本必须一致。
   volatile_fields:
   - generated_at
   wa_forwarding: passthrough
@@ -664,6 +821,22 @@ a_commands:
   - --summary
   - --adjudication
   - --note
+  subcommands: []
+- cmd: resource_leak
+  script: scripts/resource_leak.py
+  argv_contract:
+  - --samples
+  - --thresholds
+  - --out
+  subcommands: []
+  cwd_base: caller_cwd
+  output_target: --out
+  exit_codes: passthrough
+  cli_confirm_flags: []
+  state_confirm_fields: []
+  effect_class: writes_state
+  volatile_fields: []
+  wa_forwarding: passthrough
 - cmd: rework_plans
   script: scripts/rework_plans.py
   cwd_base: caller_cwd
@@ -686,6 +859,7 @@ a_commands:
   - --repro-ref
   - --conditions
   - --max-removals
+  - --seed
   subcommands:
   - replay
   - shrink
@@ -703,6 +877,7 @@ a_commands:
   argv_contract:
   - --runtime-manifest
   - --out
+  subcommands: []
 - cmd: state_matrix
   script: scripts/state_matrix.py
   cwd_base: caller_cwd
@@ -720,6 +895,35 @@ a_commands:
   - --emit-json
   - --emit-csv
   - --enforce
+  subcommands: []
+- cmd: threshold_calibration
+  script: scripts/threshold_calibration.py
+  argv_contract:
+  - --result
+  - --out
+  subcommands: []
+  cwd_base: caller_cwd
+  output_target: --out
+  exit_codes: passthrough
+  cli_confirm_flags: []
+  state_confirm_fields: []
+  effect_class: writes_state
+  volatile_fields: []
+  wa_forwarding: passthrough
+- cmd: trace_matrix
+  script: scripts/trace_matrix.py
+  argv_contract:
+  - --cases
+  - --out
+  subcommands: []
+  cwd_base: caller_cwd
+  output_target: --out
+  exit_codes: passthrough
+  cli_confirm_flags: []
+  state_confirm_fields: []
+  effect_class: writes_state
+  volatile_fields: []
+  wa_forwarding: passthrough
 - cmd: ui_metrics
   script: scripts/ui_metrics.py
   cwd_base: caller_cwd
@@ -737,6 +941,7 @@ a_commands:
   - --emit-csv
   - --max-fp-rate
   - --enforce
+  subcommands: []
 - cmd: variant_leads
   script: scripts/variant_leads.py
   cwd_base: caller_cwd
@@ -756,6 +961,7 @@ a_commands:
   - --max-leads
   - --max-per-signature
   - --variants-per-lead
+  subcommands: []
 b_libraries:
 - amendment_class
 - design_fingerprint

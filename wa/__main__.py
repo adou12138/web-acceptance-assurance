@@ -21,6 +21,7 @@ from . import capabilities, doctor, guide, locks, verdict as verdict_mod
 from .hosts import get_host
 from .paths import repo_root, state_file
 from .registry import command_map
+from .tools.gen_registry import A_LAYER_COUNT
 from .workspace import current_workspace
 
 
@@ -302,7 +303,7 @@ def main(argv=None) -> int:
         return done.returncode
 
     sys.stderr.write(f"wa: 未知命令 {command}（可用 guide/doctor/verdict/install/activate，"
-                     f"或 35 个 A 层脚本名）\n")
+                     f"或 {A_LAYER_COUNT} 个 A 层脚本名）\n")
     return 2
 
 
