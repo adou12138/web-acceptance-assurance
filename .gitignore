@@ -1,6 +1,7 @@
 # Python
 __pycache__/
 *.py[cod]
+.pytest_cache/
 
 # 运行产物（专家执行 / api-test 链路输出）
 api_test_out/
