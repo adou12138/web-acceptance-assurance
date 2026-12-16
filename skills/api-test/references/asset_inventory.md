@@ -87,4 +87,4 @@
 - **问卷星参考实例**：`smoke_config_wjx.json（站点专属配置，未随本包分发；通用配置用 smoke_config.example.json）` · `smoke_cases_wjx.json（站点专属资产，未随本包分发）` · `smoke_hooks_wjx.py（站点专属钩子，未随本包分发）`。
 - **说明与模板**：`配置参数说明.md` · `issue_template.csv`。
 
-> **真实凭据存放纪律**：个人真实配置统一放**包外** `~/.workbuddy/wjx-api-test/personal_config.json（真实配置不随包分发，用 personal_config.example.json）`（或 `WJX_CONFIG` 指定路径）；包内只保留 `*.example.json` 占位模板。真实环境实例（含页面基线）同样放包外并用参数显式指定。
+> **真实凭据存放纪律**：个人真实配置统一放**包外** `~/.liheng/waa/wjx-api-test/personal_config.json（真实配置不随包分发，用 personal_config.example.json）`（兼容旧 `~/.workbuddy/wjx-api-test/`，或 `WJX_CONFIG` 指定路径）；包内只保留 `*.example.json` 占位模板。真实环境实例（含页面基线）同样放包外并用参数显式指定。

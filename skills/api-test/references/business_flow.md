@@ -113,7 +113,7 @@ TLS 默认开启证书校验；仅显式设置 `WJX_INSECURE_TLS=1` 时才允许
 
 清理失败或回读状态不是已删除时，最终状态降级为 `PARTIAL`，不会报告 `PASS`。
 
-真实个人配置应放在 skill 包外（`~/.workbuddy/wjx-api-test/personal_config.json（真实配置不随包分发，用 personal_config.example.json）`），不要放在 skill 的 `assets/` 目录。
+真实个人配置应放在 skill 包外（`~/.liheng/waa/wjx-api-test/personal_config.json（真实配置不随包分发，用 personal_config.example.json）`，兼容旧 `~/.workbuddy/wjx-api-test/`），不要放在 skill 的 `assets/` 目录。
 
 ## 与 wjx-api-test 的边界
 

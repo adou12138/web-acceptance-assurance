@@ -7,7 +7,7 @@
 
 1. **配置文件（推荐，便于团队分发）**
    - 复制 `assets/personal_config.example.json` 为 `personal_config.json（真实配置不随包分发，用 personal_config.example.json）`，填入你的真实值；
-   - 放到 **skill 包外** 的 `~/.workbuddy/wjx-api-test/personal_config.json（真实配置不随包分发，用 personal_config.example.json）`，
+   - 放到 **skill 包外** 的 `~/.liheng/waa/wjx-api-test/personal_config.json（真实配置不随包分发，用 personal_config.example.json）`（兼容旧 `~/.workbuddy/wjx-api-test/`），
      或用环境变量 `WJX_CONFIG=/path/to/your/personal_config.json（真实配置不随包分发，用 personal_config.example.json）` 指定路径；
    - 该真实文件**不要入库 / 不要随 skill 分享**。
 2. **环境变量（轻量，适合 CI / 临时切换）**

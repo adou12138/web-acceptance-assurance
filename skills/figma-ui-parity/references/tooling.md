@@ -10,7 +10,9 @@
 |------|------------|----------|----------------------|
 | **A（优先）** | `mcp__figma` MCP（**两族工具名并存**） | 用 `ToolSearch` 搜 `figma`，按**能力**而非固定工具名判定：取节点数据 = `get_figma_data`（figma-developer-mcp）或 `get_file_nodes` / `get_file`（官方远程 MCP）；取图片 = `download_figma_images` 或 `get_images` | 命中任一族 → 走通道 A，按下表用实际工具名调用。一个都搜不到 → **自动切通道 B，不要要求用户去点 Trust** |
 | **B（回退，已实测可用）** | `curl` + `X-Figma-Token` 直连 Figma REST API | 按 1.2 的令牌读取口径取 token 后执行 `/v1/me`，返回 **HTTP 200** 即通道可用 | 可用 → 走通道 B 完成流程阶段 2。返回 401 → token 失效，引导更新 `mcp.json` |
-| — | `mcp__playwright` | 用 `ToolSearch` 搜 `mcp__playwright`，确认 `browser_navigate` / `browser_evaluate` / `browser_take_screenshot` / `browser_snapshot` 已加载 | 不可用 → 按下方"安装配置"在 `~/.workbuddy/mcp.json` 追加 `playwright` 服务器，并在连接器管理点 Trust |
+| — | `mcp__playwright` | 用 `ToolSearch` 搜 `mcp__playwright`，确认 `browser_navigate` / `browser_evaluate` / `browser_take_screenshot` / `browser_snapshot` 已加载 | 不可用 → 按下方"安装配置"追加 `playwright` 服务器，并在连接器管理点 Trust |
+
+> **宿主适配注记**：本文件中出现的 `~/.workbuddy/mcp.json` 是 **WorkBuddy 宿主**的 MCP 配置文件实例路径；其他宿主按其自身的 MCP 配置机制定位等价配置文件（路径由宿主决定），本 skill 代码不读取任何宿主专有配置路径。
 | — | `mcp_visual-parity` | 查看工具列表是否包含 `compare_pages` | 不可用 → **降级模式**：跳过流程阶段 5–6，仅用 Playwright + LLM 对比 |
 
 **通道 A 的两族工具名（不要按名字猜，按能力选）**：

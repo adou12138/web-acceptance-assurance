@@ -1,0 +1,53 @@
+{
+  "_comment": "waa-core 入口路由回归样本（阶段 2 新增，与 route-prompts.json 四单项历史基线并存）。expected_routing 枚举有意不并入 route-prompts.json 的 expected_skill（waa-core 走 SKILL.md 入口、不入四 skill 枚举；增减条目须同步本文件的 _comment 与 tests/test_waa_core_contract.py 的条数守卫）。expected_routing 只允许两个值：waa-core（进入完整三阶段流程）或单项 skill 名（单项执行、不启动全流程）。本样本集为人工/会话回归留痕依据，不宣称机械证明。",
+  "prompts": [
+    {
+      "prompt": "帮我测试这个需求",
+      "category": "ambiguous",
+      "expected_routing": "waa-core",
+      "note": "未明确限定范围的歧义输入：必须进入完整三阶段流程，不得降级为任何单项"
+    },
+    {
+      "prompt": "做一次完整的验收测试",
+      "category": "comprehensive",
+      "expected_routing": "waa-core",
+      "note": "明确要求综合测试：完整三阶段流程"
+    },
+    {
+      "prompt": "这个新功能帮我全面验收一下，需求说明和测试地址都在附件里",
+      "category": "comprehensive",
+      "expected_routing": "waa-core",
+      "note": "需求+测试地址同时给出：完整流程启动条件"
+    },
+    {
+      "prompt": "先审一下这份需求，再用生成的用例把页面和接口都测一遍",
+      "category": "collaboration",
+      "expected_routing": "waa-core",
+      "note": "多 skill 协同：由 waa-core 统一协调三阶段，不由任何单项 skill 吞并"
+    },
+    {
+      "prompt": "只审查这个需求文档，先不要做其他事",
+      "category": "single",
+      "expected_routing": "requirement-review",
+      "note": "明确限定单项：仅评审，不启动全流程"
+    },
+    {
+      "prompt": "生成这个需求的测试用例",
+      "category": "single",
+      "expected_routing": "case-generator",
+      "note": "明确限定单项：仅用例生成"
+    },
+    {
+      "prompt": "测这组接口",
+      "category": "single",
+      "expected_routing": "api-test",
+      "note": "明确限定单项：仅接口测试"
+    },
+    {
+      "prompt": "对比设计稿检查页面还原度",
+      "category": "single",
+      "expected_routing": "figma-ui-parity",
+      "note": "明确限定单项：仅 UI 一致性"
+    }
+  ]
+}

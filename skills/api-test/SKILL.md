@@ -1,6 +1,6 @@
 ---
 name: api-test
-description: 接口测试工作流（砺衡包内版，剥离自 wjx-api-test 5.0.2）。判路→契约审查→契约驱动生成→七步深度→冒烟→问题单 16 列；执行适配 REST/GraphQL/gRPC（站点适配器未随包，自装可用）。当任务涉及契约审查、契约驱动生成、批量冒烟、接口回归、依赖梳理、按维度设计接口用例时使用。**不含需求级 UI 验收用例生成**（需求级 → 砺衡 case-generator）；cases 中 `layer=api` 的 TC 由本链路执行，结果回填主体台账。检出维度全景见专家包 `references/bug-detection-map.md`。
+description: 接口测试工作流（砺衡包内版，剥离自 wjx-api-test 5.0.2）。判路→契约审查→契约驱动生成→七步深度→冒烟→问题单 16 列；执行适配 REST/GraphQL/gRPC（站点适配器未随包，自装可用）。当任务涉及契约审查、契约驱动生成、批量冒烟、接口回归、依赖梳理、按维度设计接口用例时使用。**不含需求级 UI 验收用例生成**（需求级 → 砺衡 case-generator）；cases 中 `layer=api` 的 TC 由本链路执行，结果回填主体台账。检出维度全景见专家包 `references/bug-detection-map.md`。仅接口测试单项：综合测试/完整验收任务请用 waa-core 入口，不得由本 skill 吞并全流程。
 ---
 
 # api-test — 接口测试工作流（砺衡包内版）
@@ -18,7 +18,7 @@ description: 接口测试工作流（砺衡包内版，剥离自 wjx-api-test 5.
 ## 1. 冷启动（首次使用必读）
 
 - **R7**：测试地址只经 `WJX_BASE_URL` 传入，未设置启动即报错。
-- **首次配置**：复制 `assets/personal_config.example.json` 为包外本地配置（默认路径 `~/.workbuddy/wjx-api-test/personal_config.json`，或用 `WJX_CONFIG` 指定），填入 `base_url`（只写域名/根）等；真实配置永不入包。
+- **首次配置**：复制 `assets/personal_config.example.json` 为包外本地配置（默认路径 `~/.liheng/waa/wjx-api-test/personal_config.json`，兼容旧 `~/.workbuddy/wjx-api-test/` 路径；或用 `WJX_CONFIG` 指定），填入 `base_url`（只写域名/根）等；真实配置永不入包。
 - **零配置可跑**：文档审查（不发请求）与契约驱动生成（`--plan-only` / `--dry-run`）；冒烟与七步执行需配置 + 真实环境 + R2 授权。
 - **依赖**：Python ≥ 3.9 标准库；`pyyaml`（YAML/OpenAPI 契约）与 `grpcio`（gRPC）按需安装（requirements.txt）。
 - **站点适配器**：sojump 未随包；`--adapter rest` 为默认；自装方式见 `references/adapter_contract.md`。

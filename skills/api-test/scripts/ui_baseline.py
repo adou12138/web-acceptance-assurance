@@ -22,7 +22,9 @@
 
 存放位置（按优先级）：
   用例 `check_args.baseline_path`  →  环境变量 `WJX_UI_BASELINE`  →
-  `~/.workbuddy/wjx-api-test/ui_baseline.json`  →  skill 内 `assets/ui_baseline.json`
+  `~/.liheng/waa/wjx-api-test/ui_baseline.json`（宿主无关默认，见 portability.md）→
+  `~/.workbuddy/wjx-api-test/ui_baseline.json`（兼容回退，仅当已存在）→
+  skill 内 `assets/ui_baseline.json`
 
 注意：`--ui-baseline` 命令行开关目前不存在——本模块是库，`flow.py` 与 `case_runner.py`
 也都不解析该 flag，写进文档等于承诺一个读不到的入口。想指定基线请用上面第 1/2 条。
@@ -38,6 +40,7 @@ from dataclasses import dataclass
 from typing import Any, List, Tuple
 
 DEFAULT_PATHS = (
+    os.path.expanduser("~/.liheng/waa/wjx-api-test/ui_baseline.json"),
     os.path.expanduser("~/.workbuddy/wjx-api-test/ui_baseline.json"),
 )
 

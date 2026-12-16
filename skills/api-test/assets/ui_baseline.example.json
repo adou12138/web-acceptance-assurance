@@ -1,5 +1,5 @@
 {
-  "_comment": "页面基线**占位模板**（随 skill 分享，零真实数据）。真实基线放包外：~/.workbuddy/wjx-api-test/ui_baseline.json，或用 --ui-baseline / WJX_UI_BASELINE 指定。字段含义见 references/ui_baseline.md 第 5 节。",
+  "_comment": "页面基线**占位模板**（随 skill 分享，零真实数据）。真实基线放包外：~/.liheng/waa/wjx-api-test/ui_baseline.json（兼容旧 ~/.workbuddy/wjx-api-test/），或用 WJX_UI_BASELINE 指定。字段含义见 references/ui_baseline.md 第 5 节。",
   "_readme": [
     "template=true 表示这是格式样例：加载器会主动跳过它，绝不会拿示范值去和接口返回值比对（防止'假预期制造假缺陷'）。",
     "复制本文件到包外后，请删除 template 字段，并把每行 page_value 换成你在页面上**实际观测**到的值。",

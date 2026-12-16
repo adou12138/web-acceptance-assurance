@@ -1,6 +1,6 @@
 ---
 name: "figma-ui-parity"
-description: "以 Figma 设计稿为基准执行 UI 还原、视觉回归、响应式、可访问性、性能与交互可用性检查，双向盘点设计与页面元素并输出 HTML、JSON、CSV 报告。有 Figma 设计稿或导出物时走本 skill；无设计稿的常规页面走查由砺衡主体五视角承担，仅当砺衡专家按信号主动升级或用户显式要求页面侧 50 维深查时才使用本 skill 的页面侧链路。"
+description: "以 Figma 设计稿为基准执行 UI 还原、视觉回归、响应式、可访问性、性能与交互可用性检查，双向盘点设计与页面元素并输出 HTML、JSON、CSV 报告。有 Figma 设计稿或导出物时走本 skill；无设计稿的常规页面走查由砺衡主体五视角承担，仅当砺衡专家按信号主动升级或用户显式要求页面侧 50 维深查时才使用本 skill 的页面侧链路。仅 UI 一致性单项：综合测试/完整验收任务请用 waa-core 入口，不得由本 skill 吞并全流程。"
 version: 4.48.0
 author: TestCase
 agent_created: true

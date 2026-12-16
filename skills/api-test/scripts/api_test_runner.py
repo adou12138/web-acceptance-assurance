@@ -9,7 +9,7 @@
 用法：
   1. 配置个人参数（appid / 账号 / 域名 / corpid，禁止写死在脚本里）：
      方式A：复制 assets/personal_config.example.json 为 personal_config.json 填入真实值，
-            放到 ~/.workbuddy/wjx-api-test/ 或通过环境变量 WJX_CONFIG 指定路径；
+            放到 ~/.liheng/waa/wjx-api-test/（兼容旧 ~/.workbuddy/wjx-api-test/）或通过环境变量 WJX_CONFIG 指定路径；
      方式B：直接导出环境变量 WJX_BASE_URL / WJX_APPID / WJX_MAIN / WJX_SUB / WJX_CORPID / WJX_CROSS_APPID。
   2. 在 main() 把 EXAMPLE 用例替换为你自己的接口用例。
   3. 运行：python api_test_runner.py
@@ -61,7 +61,7 @@ import urllib.error
 # ===================== 基础配置（个人参数，从配置文件/环境变量加载，禁止写死） =====================
 # 个人参数（appid / 账号 / 域名 / corpid / sign / sysid）全部外置，便于 skill 分享给团队其他成员：
 #   1) 优先读环境变量：WJX_BASE_URL / WJX_APPID / WJX_MAIN / WJX_SUB / WJX_CORPID / WJX_CROSS_APPID / WJX_SIGN / WJX_SYSID
-#   2) 其次读本地配置文件：WJX_CONFIG 指向的路径，或默认 ~/.workbuddy/wjx-api-test/personal_config.json
+#   2) 其次读本地配置文件：WJX_CONFIG 指向的路径，或默认 ~/.liheng/waa/wjx-api-test/personal_config.json（兼容旧 ~/.workbuddy/wjx-api-test/）
 #   3) 都没配则启动时明确报错（见 main 顶部校验），不写死任何个人默认值。
 # 配置模板见 assets/personal_config.example.json（占位符，随 skill 分享）；真实配置放 skill 包外，不入库。
 # 测试地址：必须从接口文档（知识库契约）的『接口地址』字段读取实际值，禁止写死默认域名。
@@ -2502,7 +2502,7 @@ def main():
             "错误：以下个人参数未配置：\n  - " + "\n  - ".join(missing) + "\n"
             "配置方式（二选一，skill 包内不含任何个人数据）：\n"
             "  1) 复制 assets/personal_config.example.json 为 personal_config.json 填入真实值，"
-            "放到 ~/.workbuddy/wjx-api-test/ 或通过 WJX_CONFIG 指定路径；\n"
+            "放到 ~/.liheng/waa/wjx-api-test/（兼容旧 ~/.workbuddy/wjx-api-test/）或通过 WJX_CONFIG 指定路径；\n"
             "  2) 直接导出环境变量：WJX_BASE_URL / WJX_APPID / WJX_MAIN / WJX_SUB / WJX_CORPID。\n"
         )
         sys.exit(2)

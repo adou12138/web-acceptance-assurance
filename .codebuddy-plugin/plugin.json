@@ -1,7 +1,7 @@
 {
   "name": "web-acceptance-assurance",
-  "version": "2.7.2",
-  "description": "Tests Web requirements with risk-driven exploration, functional and interface validation, visual and usability reviews, condition-based performance matrices, evidence-based regression, and single-file HTML evidence reports.",
+  "version": "2.8.0",
+  "description": "砺衡测试：Web 验收保障专家（自主测试、证据裁决、三阶段流程）",
   "expertType": "agent",
   "agentName": "web-acceptance-assurance",
   "agents": [

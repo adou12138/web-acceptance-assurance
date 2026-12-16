@@ -7,7 +7,8 @@ personal_config.py — 个人参数配置加载（wjx-api-test skill 共享模�
 
 优先级：环境变量 > 本地 personal_config.json > 空（由调用方校验报错）。
 配置模板：assets/personal_config.example.json（占位符，随 skill 分享，不含真实数据）。
-真实配置放 skill 包外：~/.workbuddy/wjx-api-test/personal_config.json，或用 WJX_CONFIG 指定路径。
+真实配置放 skill 包外：~/.liheng/waa/wjx-api-test/personal_config.json（宿主无关默认），
+兼容旧 ~/.workbuddy/wjx-api-test/ 路径（仅当已存在），或用 WJX_CONFIG 指定路径。
 
 冒烟配置（smoke_config_*.json）与生成用例（case_generator 越权矩阵）里用占位符承载个人参数，
 运行时由 resolve_placeholders() 统一替换为 personal_config 的真实值，避免各模块重复写死个人数据。
@@ -38,9 +39,23 @@ ENV_MAP = {
 
 
 def _default_config_path():
-    return os.path.join(
-        os.path.expanduser("~"), ".workbuddy", "wjx-api-test", "personal_config.json"
-    )
+    """默认配置路径（按存在与否搜索，返回第一个命中的文件）：
+
+    1. ~/.liheng/waa/wjx-api-test/personal_config.json —— 宿主无关用户配置目录（新默认，
+       不依赖 WorkBuddy 安装环境，见专家包 references/portability.md 四类目录契约）；
+    2. ~/.workbuddy/wjx-api-test/personal_config.json —— WorkBuddy 兼容回退（仅当已存在）。
+
+    都不存在时返回新默认路径（报错信息指向新位置）。WJX_CONFIG 显式指定
+    优先于本函数（见 load_config 的取值顺序）。
+    """
+    home = os.path.expanduser("~")
+    new_default = os.path.join(home, ".liheng", "waa", "wjx-api-test", "personal_config.json")
+    legacy = os.path.join(home, ".workbuddy", "wjx-api-test", "personal_config.json")
+    if os.path.isfile(new_default):
+        return new_default
+    if os.path.isfile(legacy):
+        return legacy
+    return new_default
 
 
 def _filter_region(envs, region):

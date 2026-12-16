@@ -616,7 +616,7 @@ def main() -> int:
     ap.add_argument("--config", required=True, help="环境配置 JSON")
     ap.add_argument("--cases", required=True, help="案例清单 JSON")
     ap.add_argument("--hooks", help="业务适配层 PY（可选）")
-    ap.add_argument("--personal", help="个人参数配置 JSON（默认 WJX_CONFIG 或 ~/.workbuddy/wjx-api-test/personal_config.json）；用于解析冒烟配置里的占位符（<appid 应用ID：...> 等自带中文含义形式，或 <APPID> 等简短形式）")
+    ap.add_argument("--personal", help="个人参数配置 JSON（默认 WJX_CONFIG 或 ~/.liheng/waa/wjx-api-test/personal_config.json，兼容旧 ~/.workbuddy/wjx-api-test/）；用于解析冒烟配置里的占位符（<appid 应用ID：...> 等自带中文含义形式，或 <APPID> 等简短形式）")
     ap.add_argument("--env", help="多环境配置里要使用的环境 name（如 round1_local / round2_devtest）；也可改用环境变量 WJX_ENV。不指定时取 default_env 或候选中第一个")
     ap.add_argument("--region", help="按 region 过滤环境（如 cn=国内版 / intl=国际版），先筛 region 再选环境；也可改用环境变量 WJX_REGION")
     ap.add_argument("--cross-env", help="【异常场景专用】额外加载另一环境（按 name）的参数挂到 ctx.cross_env，仅供跨企业/跨租户等异常用例使用；正常用例仍只用所选环境参数，不设置则完全不加载其他环境")

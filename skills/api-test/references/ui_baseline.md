@@ -65,7 +65,7 @@ ok, msg = check_ui_parity(api_created_at, "2026-09-08 14:30", aspect="展示口�
 1. 用例 `check_args.baseline_path`（只想给某几条用例指定基线时用）；
 2. 环境变量 `WJX_UI_BASELINE`（跑整轮比某个基线时用，比逐条用例写 path 方便；
    `flow.py` 执行阶段也会把它透传进来）；
-3. `~/.workbuddy/wjx-api-test/ui_baseline.json`（**真实基线放包外**）；
+3. `~/.liheng/waa/wjx-api-test/ui_baseline.json`（**真实基线放包外**；兼容旧 `~/.workbuddy/wjx-api-test/`）；
 4. skill 内 `assets/ui_baseline.json`（默认不存在，包内只放 example 模板）。
 
 > 口径提醒：`--ui-baseline` 命令行开关目前**没有任何入口实现**（`ui_baseline.py` 是库、

@@ -151,7 +151,7 @@ assets/business_flow.contacts.candidate.json（站点业务候选，未随本包
 |---|---|---|
 | `scripts/flow.py` 文档串 | 示例命令含 `--action 1000107` | 仅帮助文本，不影响逻辑 |
 | `scripts/case_generator.py` 文档串 | 示例命令含 `--action 1000107` | 仅帮助文本，不影响逻辑 |
-| `assets/personal_config.json（真实配置不随包分发，用 personal_config.example.json）` | 仍存有真实域名与 appid | **无需处理**：经 GitHub 分享时不会被带出——`.gitignore` 覆盖（`personal_config.json（真实配置不随包分发，用 personal_config.example.json）` 与 `personal_config_*.json`）、未被 git 跟踪、`git log --all` 无历史残留。运行时不读取（主路径读 `~/.workbuddy/wjx-api-test/`） |
+| `assets/personal_config.json（真实配置不随包分发，用 personal_config.example.json）` | 仍存有真实域名与 appid | **无需处理**：经 GitHub 分享时不会被带出——`.gitignore` 覆盖（`personal_config.json（真实配置不随包分发，用 personal_config.example.json）` 与 `personal_config_*.json`）、未被 git 跟踪、`git log --all` 无历史残留。运行时不读取（主路径读 `~/.liheng/waa/wjx-api-test/`，兼容旧 `~/.workbuddy/wjx-api-test/`） |
 | `tests/test_business_flow_executor.py（站点绑定入口，未随本包分发）` | ~~硬编码真实测试域名与 appid~~ | **已修复**：改用保留域名 `example.test` 与占位符 `<APPID>`/`<SIGN>` |
 | `tests/test_trace_acceptance.py` · `tests/test_trace_p0_fixes.py` | ~~内联真实 appid 3585~~ | **已修复**：改用 `<APPID>` 占位符（这两处是护栏测试跑全量后暴露的既有欠账） |
 | `scripts/business_flow_executor.py（站点绑定入口，未随本包分发）` docstring | ~~注释含真实主机名~~ | **已修复**：改为通用示例主机名 |

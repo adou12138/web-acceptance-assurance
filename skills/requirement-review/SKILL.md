@@ -1,6 +1,6 @@
 ---
 name: requirement-review
-description: 砺衡专家包内 skill：需求评审。收到需求文档/正文、尚未拆规格时调用；按 PRD 八维度做定性评审（不打分不评级），拆解需求/功能点/验收标准并产出 review-result.json（唯一事实源）与人读摘要 review-summary.md，供 case-generator 消费。
+description: 砺衡专家包内 skill：需求评审。收到需求文档/正文、尚未拆规格时调用；按 PRD 八维度做定性评审（不打分不评级），拆解需求/功能点/验收标准并产出 review-result.json（唯一事实源）与人读摘要 review-summary.md，供 case-generator 消费。仅需求评审单项：用户明确只要评审时单项执行，不启动完整验收流程；综合测试/完整验收任务请用 waa-core 入口。
 ---
 
 # requirement-review（需求评审）

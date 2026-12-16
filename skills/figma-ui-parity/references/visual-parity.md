@@ -16,7 +16,7 @@
 
 **处理方案**：
 
-1. 首次调用 visual-parity 时，使用 `persistentContextDir: "VP_PROFILE_DIR"`（默认 `./.workbuddy/.vp_chrome_profile`，相对当前工作目录）。
+1. 首次调用 visual-parity 时，使用 `persistentContextDir: "VP_PROFILE_DIR"`（默认 `./.workbuddy/.vp_chrome_profile`，相对当前工作目录；该默认值为 WorkBuddy 宿主实例，其他宿主按其 profile 目录约定设置 `VP_PROFILE_DIR`）。
 2. 调用 `compare_pages` 后检查 `softPageHealth` 结果：
    - 若检测到候选页被重定向到登录页 → 提示用户"visual-parity 需要单独登录，请在弹出的浏览器窗口中完成登录"。
    - 用户登录后，后续所有 visual-parity 调用复用同一个 `VP_PROFILE_DIR`，无需重复登录。

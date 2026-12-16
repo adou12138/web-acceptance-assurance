@@ -85,7 +85,7 @@ def ensure_runnable_config():
             "  - " + "\n  - ".join(missing) + "\n"
             "配置方式（二选一，skill 包内不含任何个人数据）：\n"
             "  1) 复制 assets/personal_config.example.json 为 personal_config.json 填入真实值，"
-            "放到 ~/.workbuddy/wjx-api-test/ 或通过 WJX_CONFIG 指定路径；\n"
+            "放到 ~/.liheng/waa/wjx-api-test/（兼容旧 ~/.workbuddy/wjx-api-test/）或通过 WJX_CONFIG 指定路径；\n"
             "  2) 直接导出环境变量：WJX_BASE_URL / WJX_APPID / WJX_MAIN / WJX_SUB / WJX_CORPID。\n"
             "（未配置就执行会让每条请求失败并全部归 ENV，产出一份看似完成实则什么都没测的报告。）\n")
         sys.exit(2)
@@ -1100,7 +1100,7 @@ def _check_ui_parity(case, parsed, args):
             % case.get("id"),
             case.get("params", {}), fid="COV-%s" % case.get("id"),
             expected="登记页面基线后比对（references/ui_baseline.md）",
-            actual="无基线文件（WJX_UI_BASELINE / ~/.workbuddy/wjx-api-test/ui_baseline.json）",
+            actual="无基线文件（WJX_UI_BASELINE / ~/.liheng/waa/wjx-api-test/ui_baseline.json，兼容旧 ~/.workbuddy/wjx-api-test/）",
             severity="中", dimension=dim)
         return
     checked, gaps, findings = UB.check_parity(baselines, action, parsed, args)

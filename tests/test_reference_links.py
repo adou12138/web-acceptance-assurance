@@ -69,6 +69,21 @@ CROSS_LEVEL_LINKS = {
     ("skills/case-generator/references/methodology/defect_patterns.md", "business-pitfalls.md"),
     # figma 内置无障碍规则声明未覆盖项时，指向包级人工审计清单（跨层资料链接）
     ("skills/figma-ui-parity/references/a11y-rules.md", "a11y-audit.md"),
+    # waa-core 完整专家入口按需引用包级协议（阶段 2：入口的跨层引用为设计意图，
+    # 见《包化改造方案 V2》第三部分"按需引用"；缺失任一项时入口无法加载对应协议）
+    ("skills/waa-core/SKILL.md", "phase-workflow.md"),
+    ("skills/waa-core/SKILL.md", "self-check.md"),
+    ("skills/waa-core/SKILL.md", "runbook-gates.md"),
+    ("skills/waa-core/SKILL.md", "execution-evidence.md"),
+    ("skills/waa-core/SKILL.md", "execution-management.md"),
+    ("skills/waa-core/SKILL.md", "oracle-contract.md"),
+    ("skills/waa-core/SKILL.md", "bug-detection-map.md"),
+    ("skills/waa-core/SKILL.md", "output-templates.md"),
+    ("skills/waa-core/SKILL.md", "discovery-capabilities.md"),
+    ("skills/waa-core/SKILL.md", "browser-connection.md"),
+    ("skills/waa-core/SKILL.md", "portability.md"),
+    # case-generator 命令注释指向包级运行环境契约（阶段 3）
+    ("skills/case-generator/SKILL.md", "portability.md"),
 }
 
 
