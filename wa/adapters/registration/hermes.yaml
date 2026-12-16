@@ -1,0 +1,21 @@
+schema: wa-host-registration/1
+host: hermes
+host_kind: local_agent
+deferred: true
+template_status: not_a_manifest
+contract_status: pending_user_supplied     # 方案明确：不编造契约
+source_ref: "v5.1 §8 / §8 专属：format_contract.status=pending_user_supplied"
+placement:
+  hook_config: pending_user_supplied
+  capability_entry: pending_user_supplied
+  persona: forbidden_persistent
+hook_events: [pre_llm_call]
+activation_mechanism: [hook_conditional, host_native_manual]
+limits: {}
+extension_mechanisms: [skill, plugin_agent]
+notes:
+  - "合规通道是 pre_llm_call 注入 ephemeral system prompt；skills.auto_load 禁用于人格注入。"
+  - "ctx.inject_message 属 user 消息注入，不等价于 system 上下文。"
+  - "format_contract 待用户提供，本骨架不含任何臆造字段。"
+conversion_checklist:
+  - "取得宿主真实扩展契约后，替换 placement/hook 字段并逐家实测。"

@@ -1,0 +1,18 @@
+host: trae
+registration_ref: registration/trae.yaml
+aliases: [trea]
+host_kind: local_ide
+deferred: true
+grant_scope: pending
+isolation_level: unverified
+multi_session_isolation: pending
+grant_trust: L1_equivalent
+reentry_trigger: pending
+injection_persistence: unverified
+docs_status: verified
+impl_status: deferred
+runtime_status: unverified
+channel_declaration_ref: pending
+activation_mechanism: [hook_conditional, host_native_manual]
+hook_events: pending_contract
+persona_persistence: forbidden

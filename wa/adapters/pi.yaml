@@ -1,0 +1,17 @@
+host: pi
+registration_ref: registration/pi.yaml
+host_kind: local_agent_sdk
+deferred: true
+grant_scope: pending
+isolation_level: unverified
+multi_session_isolation: pending
+grant_trust: L1_equivalent
+reentry_trigger: pending
+injection_persistence: unverified
+docs_status: verified
+impl_status: deferred
+runtime_status: unverified
+channel_declaration_ref: pending
+permission_model: none
+activation_mechanism: [hook_conditional]
+hook_events: pending_contract
