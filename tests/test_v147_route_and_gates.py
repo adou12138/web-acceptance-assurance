@@ -1,9 +1,13 @@
-"""v1.47.0 实测整改回归：Agent 专项路由、字段诊断可定位、视角深度口径、裁决前置登记。
+"""v1.56.0 回归：Agent/CLI 用户可见产品链闭环。
 
-背景：2026-11-23 问卷星星仔全能力测试后的专家包自审。实测暴露 7 处摩擦，其中
-4 处是「按文档写会失败或看不到」，1 处是知识在包里但没被路由到执行路径，1 处是
-裁决前置清单只在终检索要导致跨会话补登，1 处是报告把「清点过控件」表述成「已验收
-该视角」。本文件锁住这些整改，防止后续改动把它们退回去。
+在 v1.47.0 的 Agent 专项路由、字段诊断、视角深度和裁决前置登记基础上，
+锁定以下防漏测规则：
+- 非纯 API/CLI 任务必须拆分后端/API、CLI/工具、Agent 回复、聊天 UI、链接/文件、最终页面/业务效果六层；
+- 底层 PASS 不得代判端到端 PASS；
+- 文件、URL、图片、设置、删除等结论必须有最终消费者证据；
+- 用户可见字段、空值、枚举映射、数字格式、版本和内部信息均需逐项断言。
+
+历史背景：2026-11-23 问卷星星仔全能力测试后的专家包自审。本文件锁住这些整改，防止后续改动把它们退回去。
 """
 import csv
 import importlib.util
@@ -69,6 +73,23 @@ class TestAgentSubjectRouting(unittest.TestCase):
         text = AGENT_MD.read_text(encoding="utf-8")
         self.assertIn("skills/case-generator/references/methodology/ai_feature_testing.md", text)
         self.assertIn("第 8 节", text)
+
+    def test_waa_core_requires_user_visible_product_chain(self):
+        text = (ROOT / "skills" / "waa-core" / "SKILL.md").read_text(encoding="utf-8")
+        for marker in ("用户可见产品链闭环", "后端/API", "聊天 UI", "最终消费者", "展示契约也是验收对象"):
+            self.assertIn(marker, text)
+        self.assertIn("禁止代判完整产品链 PASS", text)
+
+    def test_product_chain_rejects_url_or_path_only_as_success(self):
+        text = (ROOT / "skills" / "waa-core" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("仅返回路径、URL、ID、成功码或工具回执不得判通过", text)
+        self.assertIn("文件落盘且可打开", text)
+        self.assertIn("图片/媒体实际加载", text)
+
+    def test_user_visible_format_and_privacy_are_explicit_assertions(self):
+        text = (ROOT / "skills" / "waa-core" / "SKILL.md").read_text(encoding="utf-8")
+        for marker in ("字段列名", "百分比合计", "思考/内部信息是否暴露", "环境地址"):
+            self.assertIn(marker, text)
 
     def test_route_table_has_agent_subject_row(self):
         text = AGENT_MD.read_text(encoding="utf-8")
