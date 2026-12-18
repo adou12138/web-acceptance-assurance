@@ -66,6 +66,8 @@ figma-ui-parity 的 Figma token、MCP 工具等宿主侧配置，一律表述为
 | 启动（自然语言命中 waa-core 三阶段） | **未实测** | 需真实会话验证，当前一律不推定 |
 | 更新 / 卸载 | **未实测** | 未执行 |
 
+> **2026-12-18 后续裁定**：`waa-core`（完整专家入口 skill）已删除——其内容与 `agents/web-acceptance-assurance.md` 主控重合，且缺会话二分等完整主控要素（会话二分 R1′/R2′ 本就在 agents 主文件 §十）。重部署时为 **4 skill**；本节保留 2026-12-16 五 skill 期实测事实作为历史记录，相关守卫（`test_waa_core_contract.py`）与判路样本（`route-prompts-core.json`）随 skill 一并移除。
+
 ### 7.2 A 类（原生 `plugins install`）实测受阻——内容扫描，非网络问题
 
 - `plugins install <本地路径>`：该命令只接受 Git URL / `owner/repo`，本地目录路径被拒。

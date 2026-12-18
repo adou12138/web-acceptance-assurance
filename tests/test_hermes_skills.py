@@ -1,7 +1,7 @@
 """Hermes skills 适配包生成器守卫（build/hermes_skills.py 的机械下限）。
 
-- 五 skill 生成且 description ≤60（Hermes 硬线）；
-- 四单项 description 含 waa-core 指引（防降级路由）；
+- 四 skill 生成且 description ≤60（Hermes 硬线）；
+- 单项 description 不含 waa-core（已移除——与 agents 主控重合的过渡产物）；
 - 包根引用残留 = 0（verify_pack）；
 - 共享层（scripts/references/agents）齐全；
 - 生成只读源：重复生成前后源 SKILL.md hash 不变。
@@ -41,8 +41,7 @@ class HermesSkillsPackTests(unittest.TestCase):
             m = re.search(r"^description:\s*(.+)$", text, re.M)
             self.assertIsNotNone(m, f"{s} 缺 description")
             self.assertLessEqual(len(m.group(1)), 60, f"{s} description 超 60 硬线")
-            if s != "waa-core":
-                self.assertIn("waa-core", m.group(1), f"{s} description 应含 waa-core 路由指引")
+            self.assertNotIn("waa-core", m.group(1), f"{s} description 不应指向已移除的 waa-core")
 
     def test_no_unrewritten_root_refs(self):
         self.assertEqual(hs.verify_pack(self.out), [])

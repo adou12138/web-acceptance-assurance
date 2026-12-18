@@ -45,7 +45,7 @@ REQUIRED_IN_PACKAGE = [
     "README.md",
     ".codebuddy-plugin/plugin.json",
     "agents/web-acceptance-assurance.md",
-    "skills/waa-core/SKILL.md",
+
     "skills/requirement-review/SKILL.md",
     "skills/case-generator/SKILL.md",
     "skills/api-test/SKILL.md",

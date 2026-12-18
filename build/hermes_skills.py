@@ -11,8 +11,8 @@ skill 直装到 <hermes home>/skills/。
 
 本生成器从仓库源产出"包根平铺"形态的适配包：
     <out>/
-      waa-core/ requirement-review/ case-generator/ api-test/ figma-ui-parity/
-      scripts/  references/  agents/   [config/]
+      requirement-review/ case-generator/ api-test/ figma-ui-parity/
+      scripts/  references/  agents/   [config/]  identity/
 部署时把 <out>/* 平铺/链接到 <hermes home> 下（skills/<name>、根下共享层目录），
 使仓库既有 `../../scripts`、`../../references` 相对引用与脚本内 parents[3]
 包根定位全部成立——**脚本零改动**。
@@ -36,16 +36,13 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SKILLS = ["waa-core", "requirement-review", "case-generator", "api-test", "figma-ui-parity"]
-DEFAULT_OUT = Path("D:/Users/personal_plugins/waa-hermes")
-
-# Hermes 侧 description（≤60 字符硬线；四单项须含 waa-core 指引；生成时 len 断言）
+SKILLS = ["requirement-review", "case-generator", "api-test", "figma-ui-parity"]
+# Hermes 侧 description（≤60 字符硬线；单项不含已移除的 waa-core；生成时 len 断言）
 DESCRIPTIONS = {
-    "waa-core": "砺衡测试·Web 新需求完整验收测试：自主探索、实际执行、证据裁决三阶段流程",
-    "requirement-review": "仅需求评审单项：PRD 八维度定性评审产出 review-result.json；完整验收用 waa-core",
-    "case-generator": "仅用例生成单项：cases JSON 唯一事实源，过门禁渲染交付视图；完整验收用 waa-core",
-    "api-test": "仅接口测试单项：契约审查、契约驱动生成、批量冒烟、16 列问题单；完整验收用 waa-core",
-    "figma-ui-parity": "仅 UI 一致性单项：设计稿 vs 页面 50 维还原深查；完整验收用 waa-core",
+    "requirement-review": "仅需求评审单项：PRD 八维度定性评审产出 review-result.json",
+    "case-generator": "仅用例生成单项：cases JSON 唯一事实源，过门禁渲染交付视图",
+    "api-test": "仅接口测试单项：契约审查、契约驱动生成、批量冒烟、16 列问题单",
+    "figma-ui-parity": "仅 UI 一致性单项：设计稿 vs 页面 50 维还原深查",
 }
 
 # 裸包根引用（前面不能是字母/数字/点/斜杠/连字符，避免误匹配 ../../ 与词中）
@@ -53,7 +50,7 @@ REF_RE = re.compile(
     r"(?<![\w./\-])((?:references|scripts|agents|config)/[A-Za-z0-9_\-./]+\.(?:md|py|json|cjs|js))"
 )
 CROSS_RE = re.compile(
-    r"(?<![\w./\-])skills/((?:waa-core|requirement-review|case-generator|api-test|figma-ui-parity)/[A-Za-z0-9_\-./]+)"
+    r"(?<![\w./\-])skills/((?:requirement-review|case-generator|api-test|figma-ui-parity)/[A-Za-z0-9_\-./]+)"
 )
 
 # 权限异常的缓存目录不入适配包（实测 .pytest_cache 拒绝访问会令 copytree 整体失败）

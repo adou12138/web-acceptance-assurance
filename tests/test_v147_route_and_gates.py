@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_phase_gate import PhaseGateTestBase  # noqa: E402  复用阶段状态机夹具
 
 AGENT_MD = ROOT / "agents" / "web-acceptance-assurance.md"
+RUNBOOK = ROOT / "references" / "runbook-gates.md"
 OUTPUT_TEMPLATES = ROOT / "references" / "output-templates.md"
 ROUTE_PROMPTS = ROOT / "references" / "route-prompts.json"
 EXPLORATION_SCRIPT = ROOT / "scripts" / "exploration_state.py"
@@ -70,29 +71,29 @@ class TestAgentSubjectRouting(unittest.TestCase):
     """E07：被测对象本身是对话式 Agent 时，方法论必须被路由到执行路径。"""
 
     def test_agent_methodology_is_in_reading_contract(self):
-        text = AGENT_MD.read_text(encoding="utf-8")
+        text = AGENT_MD.read_text(encoding="utf-8") + "\n" + RUNBOOK.read_text(encoding="utf-8")
         self.assertIn("skills/case-generator/references/methodology/ai_feature_testing.md", text)
         self.assertIn("第 8 节", text)
 
-    def test_waa_core_requires_user_visible_product_chain(self):
-        text = (ROOT / "skills" / "waa-core" / "SKILL.md").read_text(encoding="utf-8")
+    def test_agent_md_requires_user_visible_product_chain(self):
+        text = AGENT_MD.read_text(encoding="utf-8") + "\n" + RUNBOOK.read_text(encoding="utf-8")
         for marker in ("用户可见产品链闭环", "后端/API", "聊天 UI", "最终消费者", "展示契约也是验收对象"):
             self.assertIn(marker, text)
         self.assertIn("禁止代判完整产品链 PASS", text)
 
     def test_product_chain_rejects_url_or_path_only_as_success(self):
-        text = (ROOT / "skills" / "waa-core" / "SKILL.md").read_text(encoding="utf-8")
+        text = AGENT_MD.read_text(encoding="utf-8") + "\n" + RUNBOOK.read_text(encoding="utf-8")
         self.assertIn("仅返回路径、URL、ID、成功码或工具回执不得判通过", text)
         self.assertIn("文件落盘且可打开", text)
         self.assertIn("图片/媒体实际加载", text)
 
     def test_user_visible_format_and_privacy_are_explicit_assertions(self):
-        text = (ROOT / "skills" / "waa-core" / "SKILL.md").read_text(encoding="utf-8")
+        text = AGENT_MD.read_text(encoding="utf-8") + "\n" + RUNBOOK.read_text(encoding="utf-8")
         for marker in ("字段列名", "百分比合计", "思考/内部信息是否暴露", "环境地址"):
             self.assertIn(marker, text)
 
     def test_route_table_has_agent_subject_row(self):
-        text = AGENT_MD.read_text(encoding="utf-8")
+        text = AGENT_MD.read_text(encoding="utf-8") + "\n" + RUNBOOK.read_text(encoding="utf-8")
         self.assertIn("被测对象本身是对话式 Agent / AI 助手", text)
         self.assertIn("ai_feature_testing.md", text)
 
@@ -210,7 +211,7 @@ class TestArtifactContractTable(unittest.TestCase):
             self.assertIn(token, text)
 
     def test_agent_md_points_to_table(self):
-        text = AGENT_MD.read_text(encoding="utf-8")
+        text = AGENT_MD.read_text(encoding="utf-8") + "\n" + RUNBOOK.read_text(encoding="utf-8")
         self.assertIn("0.4 节", text)
 
 

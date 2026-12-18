@@ -1,6 +1,6 @@
 ---
 name: case-generator
-description: 砺衡专家包内 skill：测试用例生成。requirement-review 完成后调用；以 cases JSON 为唯一事实源，按模块分批生成合规用例（过 case_data.validate 与门禁），渲染 19 列 Excel / 交付 JSON / 五视角 CSV 视图，支持大需求分批与全量汇总。需求级用例不要改走 qa-req2testcase-generator（产物 schema 与砺衡执行台账不兼容）。仅用例生成单项：综合测试/完整验收任务请用 waa-core 入口，不得由本 skill 吞并全流程。
+description: 砺衡专家包内 skill：测试用例生成。requirement-review 完成后调用；以 cases JSON 为唯一事实源，按模块分批生成合规用例（过 case_data.validate 与门禁），渲染 19 列 Excel / 交付 JSON / 五视角 CSV 视图，支持大需求分批与全量汇总。需求级用例不要改走 qa-req2testcase-generator（产物 schema 与砺衡执行台账不兼容）。仅用例生成单项：综合测试/完整验收任务由砺衡主体工作流承接（agents 主文件），不得由本 skill 吞并全流程。
 ---
 
 # case-generator（测试用例生成）

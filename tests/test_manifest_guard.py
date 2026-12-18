@@ -4,7 +4,7 @@
 - generate_manifests 重生成结果与仓库内 .codebuddy-plugin/plugin.json 逐字节一致
   （守卫入 CI，替代人工周检）；
 - extensions["com.liheng.workbuddy"] 内 skills 必须为 './' 目录路径数组且恰为四个单项
-  skill（4-skill 双耦合断言保持：waa-core 走 SKILL.md 入口，不入 WorkBuddy 老清单）；
+  skill（4-skill 双耦合断言保持；waa-core 已移除——与 agents 主控重合的过渡产物）；
 - 两份清单 version 同步。
 """
 
@@ -62,7 +62,7 @@ class ManifestGuardTests(unittest.TestCase):
             self.assertTrue(p.startswith("./"), f"skills 项必须是 './' 目录路径：{p}")
         self.assertEqual(
             {Path(p).name for p in skills}, SINGLE_SKILLS,
-            "WorkBuddy 老清单 skills 恰为四个单项 skill（waa-core 走 SKILL.md 入口）",
+            "WorkBuddy 老清单 skills 恰为四个单项 skill（waa-core 已移除）",
         )
 
     def test_legacy_skills_exactly_four_single(self):
