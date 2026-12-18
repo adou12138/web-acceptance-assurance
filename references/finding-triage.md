@@ -26,6 +26,8 @@ raw → triaged → accepted / rejected / unresolved
 
 **req_issue 类候选单独分账**：判据来源为 `req_issue`（需求可疑点，见 `oracle-contract.md`）的候选，accepted 后归入**需求问题清单**（关联 REQ-），不建产品 BUG-、不计有效缺陷数——需求问题与产品缺陷是两本账。同一发现若同时违背其它已确认规则，另建产品候选走正常流程；两类候选分别复核记录，不合并销号。
 
+`classification` 使用上游固定机器值，不得自造近义枚举：`requirement_issue`（需求/规则问题）、`product_defect`（产品实现缺陷）、`test_step_error`（测试步骤或数据错误）、`environment_failure`（环境/依赖故障）、`not_a_defect`（已证实非缺陷）。分类只改变归因与分账，不豁免证据、复核或门禁。
+
 ## 高风险候选的独立复核
 
 高风险候选（阻断/严重级、涉及写操作或权限、来源单一通道）在 accepted 前必须过**独立复核**，检查项：

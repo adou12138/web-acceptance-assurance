@@ -92,9 +92,12 @@ NOT_RUN表示尚无attempt，不提交FINISH；BLOCKED/SKIPPED需在actual说明
 | 残余风险声明引用未登记编号 / 状态与实际不符 | ATK 跨轮持续未执行（`atk_stagnant`，需 `--atk-prev`） |
 | 未提交 ATK（含提交为空）且未说明理由（`atk_absent_unexplained`） | 已说明理由的零 ATK 登记（`atk_not_submitted` 留痕） |
 | 假设空话、不可核对（`hypothesis_vague`，不计覆盖） | 假设锐度存疑但有取值/对象/方向词时放行；**已 broken 的笼统假设只披露**（`hypothesis_vague_but_broken`，打破即产出） |
+| 无失效假设（`no_falsifiable_hypothesis`，未提供 plan 且达到上游阈值时） | 必须补可证伪预测或 plan 交叉核对，不能用覆盖率数字替代 |
 | 高风险面（`risk=high`）单一方法且结果全部 held，既未换方法复打也无点名不复打理由（`surface_unreplayed_unexplained`） | 已 broken 的面不触发本项 |
 | 通过档残余声明为自由文本（`residual_declaration_required_for_pass`） | 待核实档保留文本残余声明入口 |
 | 只读申报关联到 `caution`/`danger` 写记录（只读 × 写台账对账不符） | 写台账缺失或修订未显式关联条目：只披露未做机械对账 |
+
+`attack_density` 与 `attack_density_low` 仅作非正向路径占比的诊断/披露，不是现行阻断配额；不得为提高比例而删减正向验证或限制探索。
 
 理由：配额能被标注操纵（改个 `discovery_mode` 就过关），而"如果 X 则 Y 会坏"凑不出来——写了就得能被执行。绝对值（一条都没有）同样凑不出来，比例能。
 
