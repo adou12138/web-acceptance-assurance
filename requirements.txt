@@ -1,0 +1,11 @@
+# 砺衡（web-acceptance-assurance）运行依赖
+# 核心链路（阶段闸门 / 探索清单 / 攻击覆盖 / 台账 / 交付对账）只用 Python 标准库（>= 3.9）。
+# 下面这条是唯一的三方运行时依赖，缺了会让"用例数据 → YAML"链与部分校验直接失败
+# （实测：tests/test_case_data.py::test_real_cli_chain_and_strict_gap_failure 报
+#  "No module named 'yaml'"），因此写进默认依赖而不是可选项。
+pyyaml>=5.4
+#   scripts/case_data.py 的 to-yaml 导出、skills/api-test 的 YAML/OpenAPI 契约解析。
+
+# 表格/图片导出类脚本的依赖按技能分目录声明，不进默认依赖：
+#   skills/case-generator/requirements.txt      openpyxl（xlsx 用例表渲染）
+#   skills/figma-ui-parity/requirements.txt     Pillow + openpyxl（设计稿比对与报告导出）

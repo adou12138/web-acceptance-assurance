@@ -19,7 +19,10 @@ from pathlib import Path
 
 EXECUTION_PATTERNS = ("execution-results*.csv", "*execution*results*.csv",
                       "events.jsonl", "collection.jsonl", "*defect*.csv")
-LEDGER_PATTERNS = ("*ledger*.json",)
+# 台账实际落盘形态是 .jsonl（exec-ledger.jsonl / events.jsonl），
+# glob "*.json" 不匹配 ".jsonl"：只写 .json 会把真台账当"缺席"，
+# 直接压掉上限——漏检比不检更糟（已实测复现）。
+LEDGER_PATTERNS = ("*ledger*.json", "*ledger*.jsonl")
 ATTACK_PATTERNS = ("*attack*coverage*.json", "*attack-coverage*.json")
 EXPLORATION_PATTERNS = ("*exploration*.json", "*gate-full*.json", "*gate*.json")
 # gate.json 这类泛名既可能是探索门禁也可能是别的，归入 exploration 候选并在

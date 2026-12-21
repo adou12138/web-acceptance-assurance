@@ -1,0 +1,8 @@
+# 开发/测试依赖（跑 tests/ 与各 skill 自带测试时需要）
+# 用法：pip install -r requirements-dev.txt && python -m unittest discover -s tests
+# 基线：main 上 1867 例（2026-12，含 tests/test_v273_seams.py）应全绿；
+# 只装运行时依赖时会有 2 例失败：test_case_data 缺 yaml、test_dom_boundary_probe 缺 pytest。
+-r requirements.txt
+pytest>=7.0
+#   tests/test_dom_boundary_probe.py 以 pytest 风格编写（module 级 import pytest），
+#   unittest discover 收集它时需要 pytest 在场，否则整文件 error。

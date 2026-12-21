@@ -1,0 +1,8 @@
+# 设计稿比对依赖（skills/figma-ui-parity）
+# Pillow：design_compare.py 与 generate_reports.py 直接 import PIL。缺了不是"降级"，
+# 而是 --help 都起不来（实测报 ModuleNotFoundError: PIL），smoke_chain.py 会一路跑
+# 到比对步骤才炸，容易被误判成逻辑 bug。
+Pillow>=9.0
+# PyYAML：figma_mcp_to_json.py 解析 MCP/契约 YAML（根 requirements.txt 已含，此处显式
+# 声明以便本技能被单独安装时也能跑）。
+pyyaml>=5.4

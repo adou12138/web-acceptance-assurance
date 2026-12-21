@@ -895,7 +895,10 @@ def export_csv(data, output, seen_fingerprints=None, feedback=None):
     output = Path(output)
     if output.suffix.lower() != ".csv" or not output.parent.is_dir():
         raise ValueError("输出必须为 CSV，父目录必须已存在")
-    fields = ["view", "id", "requirement_ids", "case_id", "target_url", "application_version", "environment", "page_url", "role", "viewport", "state", "action", "risk", "status", "attributes", "observation", "evidence_paths", "evidence", "blocked_reason", "side_effect_pending", "fingerprint"]
+    # falsify_action / acknowledged_unexplored（均在 ITEM_OPTIONAL 内）必须列进来：
+    # DictWriter 遇到未登记字段直接抛 ValueError，真实批次里带这两个键的记录会让
+    # 整次导出失败——口径上这两项正是"诚实记录"的出口，最不该导不出来。
+    fields = ["view", "id", "requirement_ids", "case_id", "target_url", "application_version", "environment", "page_url", "role", "viewport", "state", "action", "risk", "status", "attributes", "observation", "evidence_paths", "evidence", "falsify_action", "acknowledged_unexplored", "blocked_reason", "side_effect_pending", "fingerprint"]
     indexed = {row["id"]: row for row in report["items"]}
     with output.open("x", encoding="utf-8-sig", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=fields)
@@ -903,8 +906,9 @@ def export_csv(data, output, seen_fingerprints=None, feedback=None):
         for view, ids in report["views"].items():
             for ident in ids:
                 row = dict(indexed[ident], view=view, **report["context"])
-                for key in ("requirement_ids", "attributes", "evidence_paths", "evidence", "side_effect_pending"):
-                    row[key] = json.dumps(row[key], ensure_ascii=False, allow_nan=False)
+                for key in ("requirement_ids", "attributes", "evidence_paths", "evidence", "acknowledged_unexplored", "side_effect_pending"):
+                    # 可选键不保证出现在每条记录里：缺键留空，别在这里抛 KeyError。
+                    row[key] = json.dumps(row.get(key), ensure_ascii=False, allow_nan=False)
                 for key, value in row.items():
                     if isinstance(value, str) and (value.lstrip().startswith(("=", "+", "-", "@")) or value.startswith(("\t", "\r", "\n"))):
                         row[key] = "'" + value

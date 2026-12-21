@@ -321,7 +321,7 @@ def load(path):
     path = Path(path)
     if not path.is_file():
         raise ValueError(f"phase state not found: {path}")
-    state = json.loads(path.read_text(encoding="utf-8"))
+    state = json.loads(path.read_text(encoding="utf-8-sig"))
     if state.get("schema") != SCHEMA:
         raise ValueError(f"unsupported phase state schema: {state.get('schema')}")
     for phase in PHASES:
@@ -811,7 +811,7 @@ def _read_json_arg(path):
     """读取 CLI 上的 JSON 文件参数；未提供时返回 None。"""
     if not path:
         return None
-    return json.loads(Path(path).read_text(encoding="utf-8"))
+    return json.loads(Path(path).read_text(encoding="utf-8-sig"))
 
 
 def _read_json_file(path, label):
@@ -1090,8 +1090,19 @@ def _attack_check(coverage):
     # 弱化调用留痕：上游没做 plan 交叉核对（未提供 plan 或风险面集合为空）时，
     # 攻击面覆盖结论无法证明"与计划对过账"，按缺口压上限。
     # 不拒绝文件本身——与"压上限而非拒绝"的口径一致。
-    reasons = [] if ceiling == "通过" else \
-              [f"攻击覆盖不达标（{ceiling}）：{[g.get('code') if isinstance(g, dict) else g for g in gaps]}"]
+    # 压上限的理由必须能自证：gaps 为空而 ceiling 已被上游压过时，
+    # 直接渲染成"攻击覆盖不达标（待核实）：[]"等于把空列表当理由，读的人
+    # 无从判断是没缺口还是没检查——改点名上游 notices/single_method_surfaces。
+    reasons = []
+    if ceiling != "通过":
+        codes = [g.get("code") if isinstance(g, dict) else g for g in gaps]
+        if not codes:
+            upstream = coverage.get("notices") or coverage.get("single_method_surfaces") or []
+            named = [n.get("code") or n.get("message") if isinstance(n, dict) else n
+                     for n in upstream]
+            codes = [c for c in named if c] or [
+                "上游未给 gaps，压上限依据在 notices/single_method_surfaces，需回看攻击覆盖报告"]
+        reasons = [f"攻击覆盖不达标（{ceiling}）：{codes}"]
     plan_state = coverage.get("plan_check_state")
     if plan_state is not None and plan_state != "checked":
         ceiling = _strictest(ceiling, "待核实")
@@ -1580,6 +1591,13 @@ def checkpoint(state, phase, handoff_dir, note=None, artifacts=None, session=Non
     if not handoff_dir.is_dir():
         raise ValueError(f"交接目录必须已存在：{handoff_dir}")
     nxt = NEXT_PHASE[phase]
+    if nxt and is_autonomous(state):
+        # 自主模式里 submit 已经把下一阶段置 approved，这里按 gated 口径要求
+        # "awaiting_approval" 只会把使用者引到死循环（实测复现过）。
+        # 自主模式本就不用 checkpoint/换会话，直接说清楚，别让人以为是没提交申请。
+        raise ValueError(
+            "autonomous 模式不使用 checkpoint：submit 即放行、无需交接包与确认码；"
+            "本阶段收尾请用 complete/verify 记录结论，阶段完成后直接推进下一阶段")
     if nxt:
         nxt_status = state["phases"][nxt]["status"]
         if nxt_status != "awaiting_approval":
@@ -2878,7 +2896,7 @@ def _load_records(path):
     path = Path(path)
     if not path.is_file():
         raise ValueError(f"file not found: {path}")
-    text = path.read_text(encoding="utf-8").strip()
+    text = path.read_text(encoding="utf-8-sig").strip()
     if not text:
         return []
     if text.startswith("["):

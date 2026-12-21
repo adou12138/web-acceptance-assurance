@@ -226,8 +226,13 @@ def main() -> int:
     dims_path = S.parent / "schemas" / "check-dimensions.json"
     dim_ids = [d["id"] for d in json.loads(dims_path.read_text(encoding="utf-8"))["dimensions"]]
     new_ids = ("7.40", "7.41", "7.42", "7.43", "7.44", "7.45")
-    ck.check("维度表含 7.40–7.45 且共 45 项",
-             all(d in dim_ids for d in new_ids) and len(dim_ids) == 45,
+    # 断言只守"新维度没被丢 + 表没被弄脏"，不再钉死总条数：维度表在 7.45 之后
+    # 又扩到 7.46–7.50（实际 50 项），钉死 45 项会把这套冒烟变成"表一扩就红"，
+    # 红了也不代表链坏了（实测：60 通过 / 1 失败，唯一失败就是这条）。
+    ck.check("维度表含 7.40–7.45，且 ID 唯一、按数值升序（实际 {} 项）".format(len(dim_ids)),
+             all(d in dim_ids for d in new_ids)
+             and len(set(dim_ids)) == len(dim_ids)
+             and dim_ids == sorted(dim_ids, key=lambda x: [int(p) for p in x.split(".")]),
              "n={} last={}".format(len(dim_ids), dim_ids[-1] if dim_ids else None))
 
     perf_payload = {"url": PAGE["url"], "findings": [{

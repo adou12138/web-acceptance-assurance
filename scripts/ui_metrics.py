@@ -341,6 +341,14 @@ def check_record(record):
         raise ValueError("测量记录必须为对象")
     kind = str(record.get("kind") or "").strip()
     if kind not in KINDS:
+        # 采集记录（case_id/page/viewport_width_px/scroll_width_px/signal）没有 kind，
+        # 也缺 id——这是"两套数据模型"而不是"枚举少一项"。报错要把这条说清楚，
+        # 否则修的人会以为加个枚举就能修好。
+        if not kind and not str(record.get("id") or "").strip():
+            raise ValueError(
+                "该输入看着是界面采集记录（缺 kind 与 id），不是本工具的 kind 化量测记录："
+                f"需先把采集记录映射为 kind ∈ {list(KINDS)} 且带 id 的量测记录"
+                "（映射涉及阈值语义，须人工确认，不要靠猜测字段自动判定）")
         raise ValueError(f"unknown kind {kind!r}: 必须为 {list(KINDS)} 之一")
     if not str(record.get("id") or "").strip():
         raise ValueError("测量记录缺 id")
@@ -444,10 +452,15 @@ def _load(path):
         return data
     if isinstance(data, dict) and isinstance(data.get("measurements"), list):
         return data["measurements"]
+    # 采集侧产物是 wrapper：{kind: ui_measurement_records, records: [...]}。
+    # 认 records 而不是把它当"单条记录"，否则报错会指向 kind 不认识这种表象，
+    # 掩盖真正的问题（采集记录本身不是 kind 化量测记录）。
+    if isinstance(data, dict) and isinstance(data.get("records"), list):
+        return data["records"]
     if isinstance(data, dict) and "kind" in data:
         # 单条测量对象（JSONL 只有一行时会被整体解析成对象）
         return [data]
-    raise ValueError("输入需为测量数组、JSONL 或 {\"measurements\": [...]}")
+    raise ValueError("输入需为测量数组、JSONL、{\"measurements\": [...]} 或 {\"records\": [...]}")
 
 
 def _emit_csv(report, path):

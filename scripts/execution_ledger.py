@@ -418,7 +418,7 @@ WORKSPACE_GITIGNORE = [
 def _ensure_gitignore(workspace):
     """工作区自动写 .gitignore（借鉴 figma init_workdir：只追加缺失行，不覆盖已有内容）。"""
     path = workspace / ".gitignore"
-    existing = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+    existing = path.read_text(encoding="utf-8-sig").splitlines() if path.exists() else []
     lines = list(existing)
     for line in WORKSPACE_GITIGNORE:
         if line not in existing:
@@ -659,8 +659,8 @@ def _lock(workspace):
 
 def _baseline(workspace):
     workspace = Path(workspace)
-    baseline = json.loads((workspace / "baseline.json").read_text(encoding="utf-8"))
-    snapshot = json.loads((workspace / "cases.snapshot.json").read_text(encoding="utf-8"))
+    baseline = json.loads((workspace / "baseline.json").read_text(encoding="utf-8-sig"))
+    snapshot = json.loads((workspace / "cases.snapshot.json").read_text(encoding="utf-8-sig"))
     if fingerprint(snapshot) != baseline["design_hash"] or fingerprint(baseline["context"]) != baseline["context_hash"]:
         raise ValueError("baseline/snapshot integrity mismatch")
     return baseline
@@ -694,7 +694,7 @@ def read_events(workspace):
     supplied = Path(workspace)
     path = supplied if supplied.is_file() else supplied / "events.jsonl"
     events, seen = [], set()
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    for number, line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
         try:
             event = json.loads(line)
             if not isinstance(event, dict):
@@ -790,7 +790,7 @@ def read_batch_events(workspace):
     if not path.is_file():
         return []
     events, seen = [], set()
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    for number, line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
         try:
             event = json.loads(line)
             if not isinstance(event, dict):

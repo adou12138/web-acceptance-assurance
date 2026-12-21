@@ -12,7 +12,9 @@
     python scripts/delivery_ledger_binding.py --delivery <执行结果.csv> \
         --ledger <workspace 或 events.jsonl> [--enforce] [--out <report.json>]
 
-交付 CSV 的用例 ID 列按序识别：用例ID / case_id / id。
+交付 CSV 的用例 ID 列按序识别：用例ID / 用例编号 / case_id / id
+（TAPD 导出的用例表列名是"用例编号"，执行状态列名是"执行结果"——
+真实批次直接喂导出表也会命中，不必先手工改列名）。
 """
 from __future__ import annotations
 
@@ -22,8 +24,8 @@ import json
 import sys
 from pathlib import Path
 
-ID_COLUMNS = ("用例ID", "case_id", "id")
-STATUS_COLUMNS = ("执行状态", "状态", "status", "verdict")
+ID_COLUMNS = ("用例ID", "用例编号", "case_id", "id")
+STATUS_COLUMNS = ("执行状态", "执行结果", "状态", "status", "verdict")
 NOT_RUN_STATUSES = {"NOT_RUN", "未执行", "未运行"}
 STATUS_ALIASES = {"通过": "PASS", "成功": "PASS", "失败": "FAIL",
                   "阻塞": "BLOCKED", "已阻塞": "BLOCKED",
@@ -84,7 +86,7 @@ def _read_finish_events(ledger_path):
     if not path.is_file():
         return None, f"ledger not found: {path}", {"chain_verified": False}
     try:
-        raw_events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()
+        raw_events = [json.loads(line) for line in path.read_text(encoding="utf-8-sig").splitlines()
                       if line.strip()]
     except (json.JSONDecodeError, OSError) as exc:
         return None, f"ledger JSON 解析失败：{exc}", {

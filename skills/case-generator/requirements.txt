@@ -1,0 +1,4 @@
+# 用例表渲染依赖：scripts/render_xlsx.py 需要 openpyxl 才能产出 .xlsx。
+# 缺失时该脚本不可用（不是"降级"，是直接报 ModuleNotFoundError），
+# 且 skills/case-generator/tests/test_render_xlsx.py 会失败。
+openpyxl>=3.1
