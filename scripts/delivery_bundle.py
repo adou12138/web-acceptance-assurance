@@ -35,9 +35,17 @@ MANIFEST_SCHEMA = "delivery-manifest/1"
 STANDALONE_HTML = "最终交付.html"
 
 # 截图内嵌上限：门面要能直接转发给人看，不能因为塞满原图变成几十 MB。
+# 单类上限仍守总量容量；张数预算改为按产品缺陷数动态计算（见 shot_budget），
+# 让「产品缺陷须附实际截图」的规则不被固定 8 张卡住。
 MAX_SHOT_BYTES = 2_500_000
 MAX_SHOTS_TOTAL = 10_000_000
-MAX_SHOTS_COUNT = 8
+MAX_SHOTS_COUNT_FLOOR = 8
+MAX_SHOTS_COUNT = MAX_SHOTS_COUNT_FLOOR
+
+
+def shot_budget(defect_count):
+    """截图张数预算：至少 MAX_SHOTS_COUNT_FLOOR，且随产品缺陷数增长（每缺陷 1 张 + 2 余量）。"""
+    return max(MAX_SHOTS_COUNT_FLOOR, int(defect_count) + 2)
 IMAGE_MAGIC = ((b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff", "image/jpeg"),
                (b"RIFF", "image/webp"), (b"GIF8", "image/gif"))
 
@@ -415,8 +423,12 @@ def _image_uri(path, root, budget):
         return None, f"{path}：不是可识别的图片"
     if len(blob) > MAX_SHOT_BYTES:
         return None, f"{path}：{len(blob) // 1024} KB 超过单张上限 {MAX_SHOT_BYTES // 1024} KB"
-    if budget["count"] >= MAX_SHOTS_COUNT or budget["bytes"] + len(blob) > MAX_SHOTS_TOTAL:
-        return None, f"{path}：内嵌截图已达总量上限"
+    limit = budget.get("limit", MAX_SHOTS_COUNT)
+    if budget["count"] >= limit:
+        return None, f"{path}：内嵌截图已达张数上限（{limit} 张）"
+    if budget["bytes"] + len(blob) > MAX_SHOTS_TOTAL:
+        return None, (f"{path}：内嵌截图总字节将超过上限 "
+                      f"{MAX_SHOTS_TOTAL // 1024} KB，未内嵌")
     budget["count"] += 1
     budget["bytes"] += len(blob)
     return f"data:{mime};base64,{base64.b64encode(blob).decode('ascii')}", None
@@ -466,7 +478,7 @@ def render_standalone_html(workspace, final_dir, manifest, title=None, notes=Non
     ceiling = summary.get("verdict_ceiling") or headline.get("verdict_ceiling") or "未提供"
     defects = [f for f in findings if f.get("classification") == "product_defect"]
     env_faults = [f for f in findings if f.get("classification") == "environment_failure"]
-    budget = {"count": 0, "bytes": 0}
+    budget = {"count": 0, "bytes": 0, "limit": shot_budget(len(defects))}
     shot_problems, no_shot = [], []
 
     parts = ["<!DOCTYPE html>", '<html lang="zh-CN"><head><meta charset="utf-8">',
@@ -635,7 +647,8 @@ def render_standalone_html(workspace, final_dir, manifest, title=None, notes=Non
     parts.append("</body></html>")
     out.write_text("\n".join(parts), encoding="utf-8")
     return {"state": "ok", "path": str(out),
-            "screenshots": {"embedded": budget["count"], "defects_without_screenshot": no_shot,
+            "screenshots": {"embedded": budget["count"], "limit": budget["limit"],
+                            "defects_without_screenshot": no_shot,
                             "unavailable": shot_problems}}
 
 

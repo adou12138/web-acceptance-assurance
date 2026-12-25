@@ -248,6 +248,23 @@
           }
         }
       }
+    },
+    "spec_conflicts": {
+      "type": "array",
+      "description": "评审期登记的规格冲突（如字符保真 vs 安全拦截边界冲突）；只作登记与排序，不替代 requirement-issues.json 与 pending[]",
+      "items": {
+        "type": "object",
+        "required": ["id", "type", "area", "conflict", "priority"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {"type": "string", "minLength": 1},
+          "type": {"const": "spec_conflict"},
+          "area": {"type": "string", "minLength": 1},
+          "conflict": {"type": "string", "minLength": 1},
+          "priority": {"enum": ["high", "medium", "low"]},
+          "probe_hint": {"type": "string", "minLength": 1}
+        }
+      }
     }
   }
 }

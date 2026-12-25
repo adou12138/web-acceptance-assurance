@@ -1919,6 +1919,19 @@ def _routing_warnings(state):
     return warnings
 
 
+def _assumption_closing_text(item):
+    """把阶段三清算条目里的结论原文附进理由，避免原始假设与 open 状态并排误读。
+
+    只搬运已有字段（resolution/note/status），不生成新判断；没有清算字段时写明
+    「未提供阶段三清算说明」，不让读者把原始假设陈述当成当前事实。
+    """
+    for key, label in (("resolution", "阶段三清算结果"), ("note", "清算说明")):
+        value = str(item.get(key) or "").strip()
+        if value:
+            return f"{label}：{value}"
+    return "阶段三清算结果：未提供清算说明"
+
+
 def _assumption_reasons(payload, structure_only=False, hits=None):
     """风险假设清算：空清单也要显式声明已审阅，result=open 只压上限不报错。
 
@@ -1956,8 +1969,11 @@ def _assumption_reasons(payload, structure_only=False, hits=None):
         if result == "open":
             if structure_only:
                 continue
+            closing = _assumption_closing_text(item)
             reasons.append(_hit(hits, "assumptions_gap",
-                                f"风险假设 {item['id']} 仍未证伪（result=open）：{item['assumption']}"))
+                                f"风险假设 {item['id']} 仍未证伪（result=open）｜"
+                                f"原始假设陈述：{item['assumption']}｜"
+                                f"依据：{item['basis']}｜{closing}"))
         elif result not in {"confirmed", "refuted"}:
             reasons.append(_hit(hits, "assumptions_gap",
                                 f"风险假设 {item['id']} 的 result 必须为 confirmed/refuted/open"))
@@ -2511,6 +2527,60 @@ def _evidence_ref_attributable(ref, index):
     return bool(name) and name in index
 
 
+DEDUP_RELATION_TYPES = ("按链路拆分", "同源不同入口", "派生分账", "合并", "独立")
+
+
+def _dedup_relation_type(note):
+    """从 dedup_note 中识别关系类型枚举；未声明或无法识别返回 None。"""
+    text = str(note or "")
+    for relation in DEDUP_RELATION_TYPES:
+        if relation in text:
+            return relation
+    return None
+
+
+def _is_observation_ref(ref):
+    """是否像一条观察/记录引用（OBS-LOG-001 等），而不是共享证据文件路径。
+
+    共享的观察汇总文件（如 evidence/login-state-observations.json）会被多条发现共同
+    引用，把它算作「同源」会把整批条目误聚成一组；同源判定只看观察记录身份引用。
+    """
+    text = str(ref or "").strip()
+    if not text or "/" in text or "\\" in text:
+        return False
+    return not bool(Path(text).suffix)
+
+
+def _same_source_groups(findings):
+    """按 lead_ref 与观察引用归组：返回 index -> [{by, key, ids}] 的同源关系表。"""
+    groups = {}
+    for index, finding in enumerate(findings):
+        if not isinstance(finding, dict):
+            continue
+        ident = str(finding.get("id") or f"#{index}")
+        leads = []
+        if str(finding.get("lead_ref") or "").strip():
+            leads.append(str(finding["lead_ref"]).strip())
+        for lead in finding.get("lead_refs") or []:
+            if str(lead or "").strip():
+                leads.append(str(lead).strip())
+        for lead in leads:
+            groups.setdefault(("lead_ref", lead), []).append((index, ident))
+        for ref in finding.get("evidence_refs") or []:
+            if _is_observation_ref(ref):
+                groups.setdefault(("evidence_refs", str(ref).strip()), []).append((index, ident))
+    related = {}
+    for (by, key), members in groups.items():
+        unique = list(dict.fromkeys(members))
+        if len(unique) < 2:
+            continue
+        ids = [ident for _, ident in unique]
+        for index, ident in unique:
+            others = [other for other in ids if other != ident]
+            related.setdefault(index, []).append({"by": by, "key": key, "ids": others})
+    return related
+
+
 def check_adjudications(findings, collection_records=None):
     """裁决阶段合规检查：诚实性规则的机械投影。
 
@@ -2518,6 +2588,7 @@ def check_adjudications(findings, collection_records=None):
     业务结论由 check_verdict 与既有门禁另行合成，此处不自动改写业务结论。
     """
     violations = []
+    related = _same_source_groups(findings)
     for index, finding in enumerate(findings):
         if not isinstance(finding, dict):
             violations.append({"index": index, "code": "not_object",
@@ -2608,6 +2679,28 @@ def check_adjudications(findings, collection_records=None):
                                        "message": f"证据引用 {ref} 无法归因到本轮采集记录"
                                                   "（既非记录 ID，也非登记的证据文件）："
                                                   "请核对引用是否指向本轮实际证据"})
+        # 同源条目关系校验：共享 lead_ref 或观察引用时，必须各自声明 dedup_note 并含
+        # 关系类型枚举。缺失按 notice 披露（不直接改业务结论、不阻断历史交付）；但
+        # 「派生分账」不得挂 product_defect 计数——口径冲突必须阻断。
+        links = related.get(index)
+        dedup_note = str(finding.get("dedup_note") or "").strip()
+        relation = _dedup_relation_type(dedup_note)
+        if links:
+            others = sorted({other for link in links for other in link["ids"]})
+            if not dedup_note or not relation:
+                violations.append({"index": index, "id": ident, "code": "missing_dedup_note",
+                                   "notice": True, "related": others,
+                                   "links": links,
+                                   "message": f"条目 {ident} 与其他条目同源（关联："
+                                              + "、".join(others)
+                                              + "），须在 dedup_note 中声明关系类型"
+                                              + f" {'/'.join(DEDUP_RELATION_TYPES)} 并说明去重结论"})
+        if relation == "派生分账" and classification == "product_defect":
+            violations.append({"index": index, "id": ident,
+                               "code": "derived_allocation_counted_as_defect",
+                               "message": "dedup_note 标注为「派生分账」的条目不得分类为 "
+                                          "product_defect 计入产品缺陷数；请改为对应分账分类"
+                                          "（如 requirement_issue）或更正关系类型"})
     return violations
 
 

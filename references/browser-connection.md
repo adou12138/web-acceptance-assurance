@@ -70,7 +70,12 @@
 - **Playwright**：`ref` 来自最近一次快照；需要坐标判重叠时启动加 `--snapshot-boxes`。
 - **`uid`/`ref` 只在当次快照有效**：页面异步刷新、路由跳转、弹层开合后必须重读快照再操作，禁止跨轮复用。
 - 快照过大时工具会落盘为文件，**必须读落盘全文**再断言，预览截断处往往正是要判的内容。
-- 截图落盘：Chrome DevTools 默认只允许系统临时目录，需 `--filesystemRoot` 才能写入 `<task>/evidence/`；写入失败按工具限制记录，不要改写到无关目录。
+- 截图落盘：Chrome DevTools MCP 有 workspace roots 限制——`take_screenshot --filePath` 只能写入工作区根目录（通常是宿主打开的 workspace），任务工作区在 workspace 之外（例如 `D:/TestCase/<任务目录>/`）时直接写可能被拒（Access denied / outside workspace roots）。实测可行的绕行：先把截图写到系统临时目录，再复制回任务工作区 `evidence/shots/`：
+  1. 调用 `take_screenshot` 时 `filePath` 用临时目录绝对路径：`C:/Users/<用户>/AppData/Local/Temp/<任务>-<序号>.png`（也可先向工具查询允许的 roots）；
+  2. 用命令行把临时文件复制到 `<task>/evidence/shots/`（如 `cp "$TEMP/<文件>.png" "<task>/evidence/shots/"`）；
+  3. 复制后确认落盘成功且非空（`ls -l` 或检查文件大小；0 字节或文件未出现即失败，重截而不是假设成功）；
+  4. 在 `findings.jsonl` 的 `screenshots` 里写相对工作区路径（如 `evidence/shots/BUG-001.png`），由 `delivery_bundle.py` 总装内嵌。
+  实测命令示例：`take_screenshot --filePath C:/Users/<用户>/AppData/Local/Temp/shot-01.png`，随后复制；不要改系统配置或把截图写到工作区外的无关目录。
 - 等待用状态信号（文本出现/消失、列表项、按钮恢复、URL 变化），不用固定 `sleep`；超时不是失败，重等一次并记录。
 - 资源泄漏（内存/句柄/监听器/连接池）增长可用 `resource_leak.py` 机械检测（阈值未定只披露、超阈出 pending 候选不直接 FAIL），见 `discovery-capabilities.md`。
 

@@ -26,6 +26,7 @@ import hashlib
 import html
 import json
 import os
+import re
 from datetime import datetime
 from pathlib import Path
 import sys
@@ -136,12 +137,18 @@ def read_ledger(path, label):
     if not path.is_file():
         raise ValueError(f"{label}不存在: {path}")
     with path.open(encoding="utf-8-sig", newline="") as handle:
-        rows = list(csv.DictReader(handle))
+        reader = csv.DictReader(handle)
+        rows = list(reader)
+        columns = list(reader.fieldnames or [])
     if not rows:
         raise ValueError(f"{label}为空: {path}")
-    for column in ("view", "id", "action", "risk", "status"):
-        if column not in rows[0]:
-            raise ValueError(f"{label}缺少列 {column}: {path}")
+    required = ("view", "id", "action", "risk", "status")
+    missing = [column for column in required if column not in columns]
+    if missing:
+        sample = "view,id,action,risk,status（可再带 desc/path_type/surf_id/method/oracle_source/evidence）"
+        raise ValueError(f"{label}缺少列 {'、'.join(missing)}：{path}；"
+                         f"现有列 {columns[:12]}{'…' if len(columns) > 12 else ''}；"
+                         f"必填列应为 {sample}")
     return rows
 
 
@@ -163,7 +170,13 @@ def tag(mapping, key, default=None):
 def parse_triple(spec, label):
     parts = spec.split("::")
     if len(parts) != 3 or not all(part.strip() for part in parts):
-        raise ValueError(f"{label}格式应为 标注::文件::文件，收到: {spec}")
+        hint = ("示例：" + ("桌面::执行结果.csv::探索门禁.json" if label == "--dataset"
+                            else "evidence/shots/shot.png::标题::说明"))
+        if label == "--dataset":
+            hint += "（第 1 段=数据集标注，第 2 段=台账 CSV，第 3 段=含 gate 字段的门禁 JSON）"
+        else:
+            hint += "（第 1 段=图片路径，第 2 段=标题，第 3 段=说明）"
+        raise ValueError(f"{label}需要 3 段且用 '::' 分隔，收到 {len(parts)} 段：{spec}；{hint}")
     return [part.strip() for part in parts]
 
 
@@ -284,10 +297,105 @@ def load_headline(path):
     return _normalize_uncovered_items(headline)
 
 
-def render_adjudication_section(findings):
-    """裁决条目详情节：确认缺陷逐条呈现四要素与证据；缺字段显式标注，不静默省略。"""
+def _collect_shots(specs, placement, findings):
+    """解析 --screenshot 参数。返回 (shots_by_id, unplaced_html)。
+
+    per_finding 模式下按截图标题里的条目 ID 归位到对应裁决条目；标题没有条目 ID
+    或 ID 不在裁决文件中的截图放回「三、视觉证据」集中展示，不静默丢弃。
+    """
+    if placement == "per_finding" and findings is None:
+        raise ValueError("--screenshot-placement per_finding 需要同时提供 --adjudication，"
+                         "否则截图无法归位到裁决条目")
+    shots_by_id, unplaced = {}, []
+    known_ids = {str(f.get("id") or "").strip() for f in (findings or [])
+                 if isinstance(f, dict)}
+    for spec in specs or []:
+        path, title, note = parse_triple(spec, "--screenshot")
+        fragment = _shot_html(path, title, note)
+        if placement != "per_finding":
+            continue
+        fid = _shot_finding_id(title)
+        if fid and fid in known_ids:
+            shots_by_id.setdefault(fid, []).append(fragment)
+        else:
+            unplaced.append(fragment)
+    return shots_by_id, unplaced
+
+
+def _first_screen_verdicts(ceiling_text, business):
+    """首屏两个独立字段：门禁技术上限 vs 实测范围业务裁决，附固定口径说明。"""
+    return (
+        "<div class='verdict-line'><b>门禁技术结论上限：</b>"
+        f"{esc(ceiling_text)}（取自台账 summary/headline 或门禁判定；未覆盖面以本上限为准）</div>"
+        "<div class='verdict-line'><b>实测范围业务裁决：</b>"
+        f"{esc(business.get('text') or '未计算')}</div>"
+        "<div class='sub'>两者口径不同：门禁上限约束未覆盖面，业务裁决只针对已实测样本；"
+        "未覆盖面结论以门禁上限为准，不得用任一字段覆盖另一字段。</div>"
+    )
+
+
+FINDING_ID_RE = re.compile(r"(?<![A-Za-z0-9])([A-Z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*-\d+)(?![A-Za-z0-9])")
+DEDUP_RELATION_TYPES = ("按链路拆分", "同源不同入口", "派生分账", "合并", "独立")
+
+
+def _business_verdict(findings):
+    """从裁决条目机械汇总「实测范围内」的业务裁决，与门禁上限分开呈现。
+
+    只统计证据等级 E1 且分类为 product_defect 的条目；没有裁决明细时如实写「未计算」，
+    不拿门禁上限冒充业务结论。必选验收失败数取 E1 缺陷所关联的去重 ac_ref。
+    """
+    if findings is None:
+        return {"state": "not_computed",
+                "text": "未提供裁决明细（--adjudication）：实测范围业务裁决未计算"}
+    e1_defects = [f for f in findings if isinstance(f, dict)
+                  and f.get("classification") == "product_defect"
+                  and str(f.get("evidence_grade") or "").upper() == "E1"]
+    ac_failed = sorted({str(f.get("ac_ref")).strip() for f in e1_defects
+                        if str(f.get("ac_ref") or "").strip()})
+    if e1_defects:
+        ac_text = f"已证伪必选验收 {len(ac_failed)} 项（{'、'.join(ac_failed)}）" if ac_failed \
+            else "有 E1 产品缺陷"
+        return {"state": "fail", "defect_count": len(e1_defects), "failed_ac": ac_failed,
+                "text": f"不通过（{ac_text} / E1 产品缺陷 {len(e1_defects)} 条）"}
+    return {"state": "no_fail", "defect_count": 0, "failed_ac": [],
+            "text": "已提供裁决条目中未见 E1 产品缺陷（以断言与证据复核为准）"}
+
+
+def _shot_html(path, title, note):
+    image = Path(path)
+    if not image.is_file():
+        raise ValueError(f"截图不存在: {path}")
+    if image.stat().st_size == 0:
+        raise ValueError(f"截图为空文件: {path}")
+    return (f"<div class='shot'><img src='{b64_image(image)}' alt='{esc(title)}'>"
+            f"<div class='cap'><b>{esc(title)}</b>　{esc(note)}　·　文件 "
+            f"<code>{esc(image.name)}</code>　·　SHA-256 "
+            f"<code>{sha256(image)[:16]}…</code></div></div>")
+
+
+def _shot_finding_id(title):
+    """从截图标题里取条目 ID：取第一个含数字后缀的编号（BUG-001 / REQ-ISSUE-001 等）。"""
+    match = FINDING_ID_RE.search(str(title or ""))
+    return match.group(1) if match else None
+
+
+def _dedup_note_text(finding):
+    note = str(finding.get("dedup_note") or "").strip()
+    if not note:
+        return ""
+    relation = next((rel for rel in DEDUP_RELATION_TYPES if rel in note), None)
+    return f"（关系：{relation}）{note}" if relation else note
+
+
+def render_adjudication_section(findings, shots_by_id=None):
+    """裁决条目详情节：确认缺陷逐条呈现四要素与证据；缺字段显式标注，不静默省略。
+
+    shots_by_id 仅由 per_finding 放置模式传入：{条目 ID: [截图 HTML 片段, …]}，
+    对应截图内嵌在条目详情表格正下方；未提供时保持原样（截图集中在视觉证据节）。
+    """
     parts = []
     add = parts.append
+    shots_by_id = shots_by_id or {}
     defects = [f for f in findings if isinstance(f, dict)
                and f.get("classification") == "product_defect"]
     others = [f for f in findings
@@ -319,7 +427,12 @@ def render_adjudication_section(findings):
         refs_text = " ".join(f"<code>{esc(r)}</code>" for r in refs) \
             or "<span class='tag t-amber'>未提供证据引用</span>"
         add(f"<tr><td style='color:#656d76'>证据引用</td><td>{refs_text}</td></tr>")
+        dedup_text = _dedup_note_text(finding)
+        if dedup_text:
+            add(f"<tr><td style='color:#656d76'>去重关系</td><td>{esc(dedup_text)}</td></tr>")
         add("</table>")
+        for shot in shots_by_id.get(str(ident), []):
+            add(shot)
     if others:
         add("<h3>非缺陷裁决条目</h3>"
             "<table><tr><th style='width:190px'>条目 ID</th><th style='width:110px'>分类</th>"
@@ -333,6 +446,11 @@ def render_adjudication_section(findings):
                 f"<td>{esc(finding.get('evidence_grade') or '—')}</td>"
                 f"<td>{esc(str(note))}</td></tr>")
         add("</table>")
+        for finding in others:
+            ident = str(finding.get("id") or "—")
+            for shot in shots_by_id.get(ident, []):
+                add(f"<h3>{esc(ident)}　证据截图</h3>")
+                add(shot)
     add("</div>")
     return "\n".join(parts)
 
@@ -346,7 +464,11 @@ def build(args):
         rows = read_ledger(ledger_path, f"台账({label})")
         gate = read_json(gate_path, f"门禁({label})")
         if not isinstance(gate.get("gate"), dict):
-            raise ValueError(f"门禁({label})缺少 gate 字段")
+            top = list(gate.keys())[:8] if isinstance(gate, dict) else type(gate).__name__
+            raise ValueError(
+                f"门禁({label})缺少顶层 gate 字段：{gate_path}；现有顶层键 {top}；"
+                "期望探索清单门禁（exploration_state.py 输出或含顶层 gate 对象的 JSON，"
+                "样例见 --help），攻击覆盖/对抗门禁产物不适用")
         loaded.append({"label": label, "rows": rows, "gate": gate})
 
     records = merge_records([row for item in loaded for row in item["rows"]])
@@ -429,6 +551,13 @@ def build(args):
 
     ceiling_text = " / ".join(ceilings) if ceilings else "未给出"
     headline, headline_note = load_headline(getattr(args, "summary", None))
+    adjudication_findings = None
+    if getattr(args, "adjudication", None):
+        adjudication_findings = read_findings(args.adjudication, "裁决条目")
+    placement = getattr(args, "screenshot_placement", "section") or "section"
+    shots_by_id, unplaced_shots = _collect_shots(args.screenshot, placement,
+                                                 adjudication_findings)
+    business = _business_verdict(adjudication_findings)
     reason_bits = []
     if pending:
         reason_bits.append(f"{pending} 项记录仍处于未执行状态")
@@ -444,7 +573,7 @@ def build(args):
         verdict_cls = ("v-red" if "不通过" in ceiling_text
                        else ("v-green" if ceiling_text == "通过" else "v-amber"))
         add(f"<div class='verdict {verdict_cls}'><div class='badge'>{esc(ceiling_text)}</div><div class='body'>")
-        add(f"<div><b>技术结论上限为「{esc(ceiling_text)}」。</b></div>")
+        add(_first_screen_verdicts(ceiling_text, business))
         add(f"<div><b>完成范围：</b>{esc(scope.get('text') or '未提供完成范围')}</div>")
         if scope.get("can_claim_readonly_complete"):
             add("<div><b>可写「只读范围内已完成」</b>（必查项实际完成且无其他缺口）。</div>")
@@ -476,7 +605,7 @@ def build(args):
     else:
         verdict_cls = "v-red" if "不通过" in ceilings else ("v-green" if ceilings and "通过" in ceiling_text and "待核实" not in ceiling_text else "v-amber")
         add(f"<div class='verdict {verdict_cls}'><div class='badge'>{esc(ceiling_text)}</div><div class='body'>")
-        add(f"<div><b>技术结论上限为「{esc(ceiling_text)}」。</b></div>")
+        add(_first_screen_verdicts(ceiling_text, business))
         add(f"<div class='sub'>{esc('；'.join(reason_bits) or '未见未执行记录或无记录视角，结论仍需人工断言复核')}。"
             "台账中的候选未经复核前不计缺陷。</div></div></div>")
     if headline_note:
@@ -547,17 +676,22 @@ def build(args):
         "两者口径不同，出现差异时<b>以首屏为准</b>。</div></div>")
 
     if args.screenshot:
-        add("<h2>三、视觉证据</h2>")
-        for spec in args.screenshot:
-            path, title, note = parse_triple(spec, "--screenshot")
-            image = Path(path)
-            if not image.is_file():
-                raise ValueError(f"截图不存在: {path}")
-            if image.stat().st_size == 0:
-                raise ValueError(f"截图为空文件: {path}")
-            add(f"<div class='shot'><img src='{b64_image(image)}' alt='{esc(title)}'>")
-            add(f"<div class='cap'><b>{esc(title)}</b>　{esc(note)}　·　文件 <code>{esc(image.name)}</code>"
-                f"　·　SHA-256 <code>{sha256(image)[:16]}…</code></div></div>")
+        if placement == "per_finding":
+            placed = sum(len(items) for items in shots_by_id.values())
+            if placed:
+                add(f"<div class='note'>本轮 {placed} 张证据图已按标题中的条目 ID 内嵌在"
+                    "第五节对应裁决条目详情表格正下方，本页不再重复展示。</div>")
+            if unplaced_shots:
+                add("<h2>三、视觉证据（未匹配条目的截图）</h2>")
+                add(f"<div class='sub'>以下 {len(unplaced_shots)} 张截图的标题未包含可归位的"
+                    "裁决条目 ID，集中展示于此。</div>")
+                for fragment in unplaced_shots:
+                    add(fragment)
+        else:
+            add("<h2>三、视觉证据</h2>")
+            for spec in args.screenshot:
+                path, title, note = parse_triple(spec, "--screenshot")
+                add(_shot_html(path, title, note))
 
     add("<h2>四、记录明细</h2><div class='card'>")
     add("<p class='sub'>以下为台账中的待复核线索，action 为下一步应执行的复核动作；未执行前不计缺陷。</p>")
@@ -569,10 +703,10 @@ def build(args):
             f"<td>{esc(row.get('action', ''))}</td></tr>")
     add("</table></div>")
 
-    adjudication_findings = None
-    if getattr(args, "adjudication", None):
-        adjudication_findings = read_findings(args.adjudication, "裁决条目")
-        add(render_adjudication_section(adjudication_findings))
+    if adjudication_findings is not None:
+        add(render_adjudication_section(
+            adjudication_findings,
+            shots_by_id=shots_by_id if placement == "per_finding" else None))
 
     if audits:
         add("<h2>六、基础无障碍（外部审计）</h2><div class='card'>")
@@ -647,7 +781,18 @@ def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
-    parser = argparse.ArgumentParser(description="把台账与采集证据渲染成单文件 HTML 报告")
+    parser = argparse.ArgumentParser(
+        description="把台账与采集证据渲染成单文件 HTML 报告",
+        epilog=("典型调用示例：\n"
+                "  python scripts/render_report_html.py --output report.html \\\n"
+                "    --title \"验收报告\" --subject \"范围说明\" \\\n"
+                "    --dataset \"执行台账::执行结果表.csv::exploration-gate.json\" \\\n"
+                "    --summary ledger-summary.json --adjudication findings.jsonl \\\n"
+                "    --screenshot \"evidence/shots/BUG-001.png::BUG-001 标题::说明\" \\\n"
+                "    --screenshot-placement per_finding\n"
+                "三段式参数必须用 '::' 分隔：--dataset 为 标注::台账CSV::门禁JSON；"
+                "--screenshot 为 图片路径::标题::说明。台账 CSV 必填列 view/id/action/risk/status；"
+                "门禁 JSON 必须含顶层 gate 对象（探索清单门禁，非攻击覆盖/对抗门禁产物）。"))
     parser.add_argument("--output", required=True)
     parser.add_argument("--title", default="网站验收测试报告")
     parser.add_argument("--subject", default="")
@@ -669,6 +814,11 @@ def main(argv=None):
                              "check-adjudication 同一输入）。提供时渲染「裁决条目与缺陷详情」节，"
                              "确认缺陷逐条呈现现象/复现步骤/预期/实际与证据引用；建议与 "
                              "check-adjudication 校验、complete --findings 收尾共用同一份文件")
+    parser.add_argument("--screenshot-placement", choices=("section", "per_finding"),
+                        default="section",
+                        help="截图放置方式：section（默认，集中放在「三、视觉证据」）或 "
+                             "per_finding（按截图标题中的条目 ID 内嵌到第五节对应裁决条目详情"
+                             "表格正下方，需提供 --adjudication；未匹配条目 ID 的截图仍集中展示）")
     parser.add_argument("--note", action="append", default=[], help="本次特有的未测项说明，可多次")
     args = parser.parse_args(argv)
     try:

@@ -34,12 +34,13 @@ TOP_KEYS = [
     "schema_version", "requirement", "requirements", "features", "acceptance",
     "modules", "confirmed_rules", "blocking", "pending", "go_ahead",
     "coverage_gaps", "visual_evidence", "not_reviewed", "scenarios",
-    "verification_suggestions",
+    "verification_suggestions", "spec_conflicts",
 ]
 VISUAL_TYPES = {"ui_mockup", "flowchart", "state_diagram", "table_rule",
                 "annotated_screenshot", "api_snapshot", "report_chart", "unknown"}
 # 顶层必填键 = 允许键 - 可选键；visual_evidence 无原型图时不应强制出现
-OPTIONAL_TOP_KEYS = {"visual_evidence", "scenarios", "verification_suggestions"}
+OPTIONAL_TOP_KEYS = {"visual_evidence", "scenarios", "verification_suggestions",
+                      "spec_conflicts"}
 P_REQ = re.compile(r"^REQ-\d{2,}$")
 P_FP = re.compile(r"^FP-\d{2,}$")
 P_AC = re.compile(r"^AC-\d{2,}$")
@@ -177,6 +178,42 @@ def check_requirement_issues(issues, migration_warn=False):
     return errors, warnings
 
 
+def check_spec_conflicts(rows):
+    """校验可选顶层 spec_conflicts[]：评审期登记的规格冲突（字符保真 vs 安全拦截等）。
+
+    每条须含 id、type（固定 spec_conflict）、area、conflict、priority（high/medium/low）；
+    probe_hint 可选但给了必须非空字符串。只做结构校验，不替代 requirement-issues.json，
+    也不替代 pending[] 的待确认流程。
+    """
+    errors, warnings = [], []
+    if rows is None:
+        return errors, warnings
+    if not isinstance(rows, list):
+        _err(errors, "spec_conflicts: 必须为数组")
+        return errors, warnings
+    seen = set()
+    for i, item in enumerate(rows):
+        name = f"spec_conflicts[{i}]"
+        if not isinstance(item, dict):
+            _err(errors, f"{name}: object required")
+            continue
+        for key in ("id", "area", "conflict", "priority"):
+            if not _is_str(item.get(key)):
+                _err(errors, f"{name}.{key}: nonempty string required")
+        if str(item.get("type") or "") != "spec_conflict":
+            _err(errors, f"{name}.type: 须为 spec_conflict")
+        if item.get("priority") not in {"high", "medium", "low"}:
+            _err(errors, f"{name}.priority: expected high/medium/low")
+        if "probe_hint" in item and not _is_str(item.get("probe_hint")):
+            _err(errors, f"{name}.probe_hint: nonempty string required when present")
+        ident = str(item.get("id") or "")
+        if ident and ident in seen:
+            _err(errors, f"duplicate id {ident}: spec_conflicts")
+        if ident:
+            seen.add(ident)
+    return errors, warnings
+
+
 def check(data):
     errors, warnings = [], []
     if not isinstance(data, dict):
@@ -190,6 +227,8 @@ def check(data):
     unknown = sorted(set(data) - set(TOP_KEYS))
     if unknown:
         _err(errors, f"unknown top-level keys {unknown}")
+    spec_errors, _ = check_spec_conflicts(data.get("spec_conflicts"))
+    errors.extend(spec_errors)
     if data.get("schema_version") != SCHEMA_VERSION:
         _err(errors, f"schema_version: expected {SCHEMA_VERSION}")
 
@@ -631,6 +670,7 @@ def check(data):
         "coverage_gaps": len(data.get("coverage_gaps") or []),
         "not_reviewed": len(data.get("not_reviewed") or []),
         "verification_suggestions": len(seen_v),
+        "spec_conflicts": len(data.get("spec_conflicts") or []),
     }
     return errors, warnings, counts
 

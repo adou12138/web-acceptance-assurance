@@ -43,6 +43,44 @@
 - 建台账时传 `--phase-state` 把阶段状态并入 `gate_precondition`；不传则**留痕并压结论上限"待核实"**（不是拒绝建账），且该缺口须在报告中写明未做阶段校验。走三阶段流程时阶段完整性由 `phase_gate` 承担，台账不重复索要。
 - **任何新任务在开始规划前必须先 `phase_gate.py init`**；未建阶段状态文件即视为未走闸门，报告须明写"未走三阶段闸门"并把结论上限压"待核实"——不得靠"没建就不检查"绕过。
 
+- **采集收尾前必须原生产出探索清单**：`scripts/exploration_state.py` 的输出（清单 JSON + gate 报告）是阶段二必须落盘的真实产物，通过 `phase_gate.py complete --phase execute --exploration <exploration.json>` 登记。手工编写或改写 `exploration-gate-summary.json` 只能作为补充披露，**不能替代 `exploration_state.py` 的 gate 输出**（`produced_by` 写明"非脚本产物"的摘要视为未产出，`check-verdict` 照旧因 `exploration_missing` 压待核实）。清单至少含：`schema_version`（1.0/1.1）、`context`、`items`（每项含 id/page_url/attributes/status/observation/evidence_paths 等）、`attribute_rulings`（六类必选属性逐类裁定）、至少一条 `EXP-TRAV-` 控件遍历条目；没有界面/易用/无障碍条目的纯接口批次用 `attribute_rulings` 的 `not_applicable`+理由显式豁免，不靠"没写就不检查"。
+
+  **从采集/攻击台账派生探索条目的模板**（机械转换、不补造观察；每条对应一条已采集的 `collection-records.jsonl` 记录或 `EXP-` 记录）：
+
+  ```json
+  {
+    "schema_version": "1.1",
+    "context": {"target_url": "https://example.test/", "application_version": "v1", "environment": "受控测试环境"},
+    "attribute_rulings": {
+      "security": {"state": "applicable", "reason": "本轮需求涉及"}, 
+      "compatibility": {"state": "not_applicable", "reason": "未声明多浏览器范围"},
+      "content": {"state": "not_applicable", "reason": "无文案变更"}
+    },
+    "items": [
+      {
+        "id": "EXP-001", "case_id": "TC-001", "requirement_ids": ["REQ-01"],
+        "page_url": "https://example.test/form", "role": "测试账号", "viewport": "1440x900",
+        "state": "初始态", "action": "提交含特殊字符的表单", "risk": "high",
+        "status": "PASS", "observation": "提交成功并进入完成页",
+        "evidence_paths": ["D:/task/evidence/obs-001.json"],
+        "blocked_reason": "", "side_effect_pending": false,
+        "attributes": ["functional", "security"]
+      },
+      {
+        "id": "EXP-TRAV-001", "requirement_ids": ["REQ-01"],
+        "page_url": "https://example.test/form", "role": "测试账号", "viewport": "1440x900",
+        "state": "初始态", "action": "清点页面全部可交互控件", "risk": "medium",
+        "status": "PASS", "observation": "已清点 12 个控件并逐一点击核对",
+        "evidence_paths": ["D:/task/evidence/traversal.json"],
+        "blocked_reason": "", "side_effect_pending": false,
+        "attributes": ["functional"]
+      }
+    ]
+  }
+  ```
+
+  转换规则：`id` 由 `EXP-` + 原记录 ID 派生并保证唯一；`status` 只从既有结论映射（`held→PASS`、`broken→FAIL`、`blocked→BLOCKED`、`not_run→NOT_RUN`），不得把未执行的写成 PASS；`evidence_paths` 必须是存在的本地绝对路径；`attribute_rulings` 逐类裁定，六类必选属性（security/compatibility/content/visual/usability/accessibility）不适用时写明理由。确实无法执行时走新会话 `phase_gate.py revise execute --exploration <json>` 或 `--waiver` 显式留痕，不伪造清单。
+
 **阶段收尾时向用户的固定交付（不得省略）**：①交接包路径 `handoff/handoff-<phase>.md`；②下一阶段建议模型；③**用户需在新会话原样发出的确认文本**（含确认码）；④本阶段产物清单与遗留缺口（`execute` 阶段另附 `attack_coverage.json` 与其中的缺口清单）。用户据此停会话、换模型、开新会话。
 
 ## 2. 三跳进门条件与交接路径

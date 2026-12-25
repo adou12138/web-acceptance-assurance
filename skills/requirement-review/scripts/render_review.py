@@ -146,6 +146,19 @@ def render(data):
         lines.append("无。")
         lines.append("")
 
+    spec_conflicts = [r for r in (data.get("spec_conflicts") or []) if isinstance(r, dict)]
+    lines.append(f"## 规格冲突（{len(spec_conflicts)}）")
+    lines.append("")
+    if spec_conflicts:
+        for row in spec_conflicts:
+            hint = str(row.get("probe_hint") or "").strip()
+            lines.append(f"- {row.get('id', '')}（{row.get('priority', '')}）｜{row.get('area', '')}："
+                         f"{row.get('conflict', '')}" + (f"｜建议探针：{hint}" if hint else ""))
+        lines.append("")
+    else:
+        lines.append("无。")
+        lines.append("")
+
     not_rev = [r for r in (data.get("not_reviewed") or []) if isinstance(r, dict)]
     lines.append(f"## 未评审维度（{len(not_rev)}）")
     lines.append("")
@@ -167,6 +180,7 @@ def render(data):
         f"待确认 {len(pending)}==pending[{len(data.get('pending') or [])}]；"
         f"验证建议 {len(v_sugg)}==verification_suggestions[{len(data.get('verification_suggestions') or [])}]；"
         f"推进 {len(go_ahead)}==go_ahead[{len(go_ahead)}]；"
+        f"规格冲突 {len(spec_conflicts)}==spec_conflicts[{len(data.get('spec_conflicts') or [])}]；"
         f"缺口 {len(gaps)}==coverage_gaps[{len(gaps)}]；"
         f"未评审 {len(not_rev)}==not_reviewed[{len(not_rev)}]"
     )

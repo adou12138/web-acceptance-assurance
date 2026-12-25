@@ -87,7 +87,7 @@ maxTurns: 200
 | 建工作区、续测、汇总 | `references/execution-management.md` | 台账契约，配 `scripts/execution_ledger.py` |
 | **建工作区前、进任一阶段前、交门禁结论前** | `references/runbook-gates.md` | 三阶段放行、台账字段、门禁对账、失败处置（操作手册） |
 | 交付前对账（出报告/收尾前必做） | `references/runbook-gates.md` §5.1 + `scripts/delivery_reconcile.py --enforce` | 用例×证据×问题表机械对账：证据绑定 FINISH/探索记录（文件名不算）、新增场景独立编号、撤回判据不残留、原始发现有去向；台账链不可验/去向非法/排除无理由均记缺口；输出 `not_checked` 披露未查面；有缺口压"待核实" |
-| 设计探针、质疑需求 | `references/probe-playbook.md`、`references/requirement-challenge.md` | 模板 + 七个质疑角度 |
+| 设计探针、质疑需求 | `references/probe-playbook.md`、`references/requirement-challenge.md` | 模板 + 八个质疑角度 |
 | 对抗计划与判据 | `references/oracle-contract.md`、`references/adversarial-testing.md`、`references/finding-triage.md` | SURF/ORC/ADV、ATK 独立轨道 |
 | 验证断言是否真能报警 | `references/assertion-challenges.md` | 隔离源码变异或黑盒故障注入；基线先绿、单变异、恢复核验，killed/survived/U 分开记分 |
 | 动态探索、未探索前沿 | `references/exploration-runtime.md` | 只读观察与候选工具契约 |
@@ -98,6 +98,7 @@ maxTurns: 200
 | 被测对象是对话式 Agent | `skills/case-generator/references/methodology/ai_feature_testing.md` 第 8 节 | 该节为此类对象必读，主流程不替代 |
 | 出报告 | `references/output-templates.md` | 0.4 节产物与消费脚本对照 |
 | 渲染可读报告 | `scripts/render_report_html.py --summary <summary 输出>` | 首屏数字取自同一份 headline，不手写 |
+| 采集转台账/报告对账 | `collection_to_ledger.py`、`report_consistency.py` |
 | 选用发现/补漏机械能力（变形复核·沉默格·判据独立性·资源泄漏·候选展开·变体） | `references/discovery-capabilities.md` | 单一能力索引：命令/产物/消费方/按需选用 |
 
 补充按需读取：`references/business-pitfalls.md` 是攻击假设的知识输入，不是逐项检查表；命中安全类按 `references/security-verification.md`，界面无障碍按 `references/a11y-audit.md`。需要追溯本融合设定的来源、比较口径与采用位置时读 `references/source-comparison.md`；它是设计出处，不是本轮实测证据或额外门禁。
