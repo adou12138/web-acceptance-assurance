@@ -1,10 +1,10 @@
 {
   "schema": "baseline-freeze/1",
   "tool_version": "1.0",
-  "frozen_at": "2026-12-26T14:48:33+08:00",
+  "frozen_at": "2026-12-26T15:23:09+08:00",
   "version": "2.12.0",
-  "commit": "5cfa3b2c8093d039c5c32555c3a2806ef2499c3e",
-  "worktree_dirty": false,
+  "commit": "6ed0aa6bbcedd155cdb5a84a40d1a06b8d284c6c",
+  "worktree_dirty": true,
   "commit_note": "commit 为冻结时 HEAD；worktree_dirty=true 表示冻结的树含未提交改动，树内容以 trees/tree_files 哈希为准",
   "python": "3.12.9",
   "prompt_sha256": "c716f11ee01ca8b39ef82a371402ea36c7f76cc79558a30e2fba6d5e71371958",
@@ -18,7 +18,7 @@
       "file_count": 34
     },
     "scripts": {
-      "hash": "5a52798642047e30fb89136058a58dac9ed090cbb2969040260c5f06ce6b5382",
+      "hash": "51cf33c96d60d8d64a601b875930fb63ea90285510aad1b08610a19dd3396c91",
       "file_count": 79
     }
   },
@@ -71,7 +71,7 @@
       "scripts/baseline_freeze.py": "2779f77af644aceb2676ed8be4417a3ad922dcc34815522eb90ea55b18855b2e",
       "scripts/blind_eval.py": "d5ea76f7518f2b791f8ac8915f78784d1b04e1a0b1c67709b72baa00fd48bdce",
       "scripts/blockage_recovery.py": "0fbaa71ffabae33c369e8ef1ccac258de7f2fac094027bf4d1dd22d7ecf45621",
-      "scripts/browser_observer.js": "2a145ed7793895f08b55d44748370c32ca84cef3bfd61cf0c2cce4f772b212e0",
+      "scripts/browser_observer.js": "a493472b332b2eca8124d534f4359e3bbf2785321b507a7a3dbeeb1132be3e0b",
       "scripts/business_knowledge.py": "b7bc1357b6877860c8f1e89cd6cd01d3dedb58cfa6b7c9fb4e20a7fc092d854a",
       "scripts/case_data.py": "cc24feee8bda79a5ab671aa99bf06c49882b390737baef4099244283fa243d32",
       "scripts/challenge_summary.py": "f94f7d7c7254c9300ce0c56533ebbe12936508dae4d0ef821cd68e37aa13afb3",
@@ -87,7 +87,7 @@
       "scripts/design_fingerprint.py": "c76f823c04516d2ff0bf3d129539b2f8115d9faa2a921b8974ec3e84fe775aec",
       "scripts/efficiency_policy.py": "6e424700edea7442d6415b343d40bc33b7fed0402b583038a89ffeecbe9d16ef",
       "scripts/eval_cases.py": "5cf411e3c189e903902dd388f850444561d4e67733c1eb488c3f5a4b3b72946b",
-      "scripts/eval_compare.py": "0ffc4f69da034786d8edfa7b5a89bcf96e429acb7033617c57c7976494ec4d72",
+      "scripts/eval_compare.py": "1a4a5f65245edc81e503442408e6e33fa387e94af8240b4d35d02806899708b3",
       "scripts/eval_pack.py": "6fe7d9a31039f4e7e22460d3f443b50c42cb39b953e1b6e748f5c8a719058cbc",
       "scripts/execution_ledger.py": "bf59b6a8e29500d3e494673cae50059803d3b1a14b70177a8f259350173b4915",
       "scripts/exploration_expand.py": "c881427cb6b521d226eda26d3e6955007503f052d2043d9c62cd9c3076a586ab",
@@ -105,7 +105,7 @@
       "scripts/legacy_scan.py": "0e618237700ea28ec61bad4e04b2e0ac4124121cf7ba076909a8604fa2fe8df5",
       "scripts/mutation_relations.py": "552ffd27107ac3cb780a94a9e33af1f589acb161fdde2963a37660613daca82a",
       "scripts/obligation_audit.py": "91db5083c4345d00ddbf73c9bb2c2a67bedbbb932eef9202bbe02b68a72176ae",
-      "scripts/observation_bridge.py": "a5c00e19903905bf8b1b8311e9eaeb1fe24a4737cb7506e21eca7f5f9083a3a7",
+      "scripts/observation_bridge.py": "db376fb02273cbebfe66c210c15c9e9d151e0a8df64d179c842c1648b674c41a",
       "scripts/observation_review.py": "3fbde07cbdf7964cb15d4a39b31948a453b41e5fa74a0e21328c398ac8f891cb",
       "scripts/observation_to_lead.py": "dc15e79630f1a37b4b8aee2a2cf7241ad51cd01e2c84e65012620efb4653a8c9",
       "scripts/oracle_cross.py": "4373d77315dd863dade143f55c2bd8f04b1886572bb3b13e2e0deff9802612f8",
@@ -132,11 +132,11 @@
       "scripts/report_consistency.py": "bab606fc5ce6974e38cb8bd2ccf1a0cd58dfc2663b674debc292f99285a29150",
       "scripts/resource_leak.py": "ceafe40da8e8549677d7aa6693082b3cace3ae2b5237b3f37ccdef880b063291",
       "scripts/rework_plans.py": "51f4458c6b24aafbbd0df8b758d0ab9b06df138ae3a0a5711af951ebd52ae8b5",
-      "scripts/run_cost.py": "afabc4bab5a900bef02e942a4df77d8fb3a8a502414f566903d7183e9bfc5d9f",
+      "scripts/run_cost.py": "a8ca9bd64859ece05cc8de74563e769806a6737d2845783a0e2b2744951180bb",
       "scripts/runtime_probe.py": "dab00468dd87c0bc3250029694301f1d459bfc40e835abba7607a53c320f70e2",
       "scripts/state_fingerprint.py": "4d9b16726726d2147d8d56602ccb2afab31a5dfdb53e51c549aa31c3ce51483b",
       "scripts/state_matrix.py": "da7e6bfb88d35e4e1a207f76bc5277208a5f4cb092637f2bd382cada6695c46c",
-      "scripts/task_pool.py": "7a7ef33d61d0eaf6e1e1a554ad2eb73f3e096c095dfc9ce4e7a2c3515f2e91a6",
+      "scripts/task_pool.py": "a66352337cfcf91159531841be003a0d3e9fd00671a7f270ea61691da281fa39",
       "scripts/threshold_calibration.py": "ce067eedfae4e30774c52a78969803da26294b9450ff2e9a5a2cded864a52d41",
       "scripts/trace_matrix.py": "3a21469cde1ca9efa7545ec7e5499b515f1c9e1825ea4cdf15540cf749bc9bd8",
       "scripts/ui_measure.js": "21208a05b22197dc2213e0cb9f006c76b025973a2deb0639aedfdade966b56c4",
@@ -154,8 +154,8 @@
   },
   "scoring_rules_sha256": "7d2856ed27550ddf5fe6e39063e72a14c22451faf16387c53fb63549997d9bad",
   "tests": {
-    "passed": 2061,
-    "note": "C：v2.12.0 整改后候选（LH-EFF-03，提交 5cfa3b2 干净树）；2061 passed + 493 subtests（含受控交互16场景与REG-101~120）；提示词 25591 字节；不代表检出能力"
+    "passed": 2062,
+    "note": "C：v2.12.0 整改后候选（LH-EFF-03 与复核修订，提交 6ed0aa6 干净树）；2062 passed + 493 subtests（含受控交互16场景与 REG-101~120）；提示词 25591 字节；不代表检出能力"
   },
   "samples": {
     "counts": {
