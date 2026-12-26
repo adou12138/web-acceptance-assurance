@@ -137,6 +137,241 @@ def combine_matrix(tokens, entry_types, observations=None):
             "limits": "组合矩阵仅表示需要验证的数据×入口；未观察项不等于缺陷，也不强制全排列。"}
 
 
+RELATION_SOURCES = {
+    "requirement": "当前需求",
+    "page_entries": "实际页面入口",
+    "data_changes": "真实业务数据变化",
+    "product_knowledge": "已确认的产品知识",
+    "historical_defects": "相关历史缺陷模式",
+    "observed_states": "当前操作发现的新状态和新对象",
+}
+_OBJECT_HINTS = ("问卷", "名称", "备注", "题目", "答卷", "协作员", "统计", "导出", "链接", "模板", "回收站")
+_ACTION_HINTS = ("复制", "修改", "保存", "删除", "导出", "发布", "填写", "切换", "展示", "清空", "重命名")
+_RELATIONS_SCHEMA = "business-relations/1"
+
+
+def _relation_text(obj, action, entry):
+    head = (obj or "业务对象") + " → " + (entry or "相关入口")
+    if action:
+        head += "（" + action + "）"
+    return head
+
+
+def discover_relations(facts):
+    """E1-02 业务关系发现：按六类来源收集关系候选并保留来源，防止遗失或冒充实证。
+
+    输出全部是待确认候选（`verified_dependency=False`）：通用词表方向单列在
+    `generic_reminders`，不当作已验证的真实依赖；没有来源的关系不生成。
+    """
+    facts = facts if isinstance(facts, dict) else {}
+    relations, index = [], {}
+    provided = []
+
+    def add(source, obj, action="", entry="", condition="", checkable="",
+            basis="", confirmed=False, relation=None):
+        obj = str(obj or "").strip()
+        if not obj:
+            return
+        action = str(action or "").strip()
+        entry = str(entry or "").strip()
+        condition = str(condition or "").strip() or "本次需求确认该关系适用时"
+        checkable = str(checkable or "").strip() or f"在「{entry or '相关入口'}」核对「{obj}」的实际结果"
+        key = (obj, action, entry, checkable)
+        row = index.get(key)
+        if row is None:
+            row = {
+                "id": f"REL-{len(relations) + 1:02d}", "object": obj,
+                "relation": relation or _relation_text(obj, action, entry),
+                "action": action, "entry": entry, "condition": condition,
+                "checkable_result": checkable, "sources": [], "source_labels": [],
+                "basis": [], "applicability": "to_confirm",
+                "verified_dependency": False,
+                "note": "待按本次产品能力确认是否适用；不是已验证依赖，也不是缺陷结论",
+            }
+            relations.append(row)
+            index[key] = row
+        if source not in row["sources"]:
+            row["sources"].append(source)
+            row["source_labels"].append(RELATION_SOURCES[source])
+        text = str(basis or "").strip()
+        if text and text not in row["basis"]:
+            row["basis"].append(text)
+        if confirmed:
+            row["applicability"] = "confirmed"
+            row["status"] = "confirmed_product_knowledge"
+        else:
+            row.setdefault("status", "candidate")
+
+    def each(source, value):
+        if value in (None, "", [], {}):
+            return []
+        provided.append(source)
+        if isinstance(value, list):
+            return value
+        return [value]
+
+    # 1) 当前需求（原文或结构化条目）
+    req = facts.get("requirement")
+    if isinstance(req, str) and req.strip():
+        provided.append("requirement")
+        objects = [obj for obj in _OBJECT_HINTS if obj in req]
+        actions = [act for act in _ACTION_HINTS if act in req]
+        action = actions[0] if actions else "按需求操作"
+        if objects:
+            for obj in objects:
+                add("requirement", obj, action=action,
+                    condition="当前需求范围内涉及「" + obj + "」",
+                    checkable="需求原文要求的「" + obj + "」可核对结果",
+                    basis="当前需求原文提及「" + obj + "」：" + req.strip()[:120])
+        else:
+            add("requirement", "本次需求对象", action=action,
+                condition="当前需求范围内", checkable="需求原文要求的可核对结果",
+                basis="当前需求原文：" + req.strip()[:120])
+    elif isinstance(req, dict):
+        provided.append("requirement")
+        add("requirement", req.get("object"), action=req.get("action"), entry=req.get("entry", ""),
+            condition=req.get("condition", ""), checkable=req.get("checkable_result", ""),
+            basis="当前需求：" + str(req.get("basis") or req.get("text") or "")[:160])
+    elif isinstance(req, list):
+        row_items = each("requirement", req)
+        for item in row_items:
+            if isinstance(item, str):
+                add("requirement", item, basis="当前需求条目：" + item[:160])
+            elif isinstance(item, dict):
+                add("requirement", item.get("object"), action=item.get("action"),
+                    entry=item.get("entry", ""), condition=item.get("condition", ""),
+                    checkable=item.get("checkable_result", ""),
+                    basis="当前需求：" + str(item.get("basis") or item.get("text") or "")[:160])
+
+    # 2) 实际页面入口
+    for item in each("page_entries", facts.get("page_entries")):
+        if isinstance(item, str):
+            parts = item.replace("->", "→").split("→", 1)
+            obj, entry = (parts + [""])[:2] if len(parts) == 2 else (item, item)
+            add("page_entries", obj, entry=entry, action="页面入口可达",
+                condition="实际页面入口可访问且当前角色可见",
+                checkable="在「" + entry + "」能看到或操作「" + obj + "」的当前状态",
+                basis="实际页面入口：" + item)
+        elif isinstance(item, dict):
+            obj, entry = item.get("object"), item.get("entry") or item.get("url") or ""
+            add("page_entries", obj, action=item.get("action", "页面入口可达"), entry=entry,
+                condition=item.get("condition") or "实际页面入口可访问且当前角色可见",
+                checkable=item.get("checkable_result") or
+                ("在「" + str(entry) + "」能看到或操作「" + str(obj) + "」的当前状态"),
+                basis="实际页面入口：" + str(entry or obj))
+
+    # 3) 真实业务数据变化
+    for item in each("data_changes", facts.get("data_changes")):
+        if isinstance(item, str):
+            add("data_changes", item, action="数据变化", entry="受影响入口",
+                condition="「" + item + "」发生真实数据变化后",
+                checkable="各适用入口读取到变化后的值或明确保持不变",
+                basis="真实业务数据变化：" + item)
+        elif isinstance(item, dict):
+            obj = item.get("object")
+            action = item.get("action") or item.get("field") or "数据变化"
+            entry = item.get("entry") or "受影响入口"
+            change = str(item.get("field") or item.get("action") or "")
+            add("data_changes", obj, action=action, entry=entry,
+                condition=item.get("condition") or "「" + str(obj) + "」的「" + change + "」变化后",
+                checkable=item.get("checkable_result") or
+                ("各适用入口读取到「" + str(obj) + "」变化后的值或明确保持不变"),
+                basis="真实业务数据变化：" + str(obj) + " / " + change
+                      + (f"（{item.get('before')} → {item.get('after')}）"
+                         if item.get("before") is not None or item.get("after") is not None else ""))
+
+    # 4) 已确认的产品知识（未确认的仍记为待确认）
+    for item in each("product_knowledge", facts.get("product_knowledge")):
+        if not isinstance(item, dict):
+            continue
+        obj = item.get("object") or item.get("title") or item.get("name")
+        entries = item.get("entries") or ([item.get("entry")] if item.get("entry") else [])
+        surface = str(item.get("surface") or item.get("key_paths") or "").strip()
+        confirmed = bool(item.get("confirmed") is True and str(item.get("evidence") or "").strip())
+        if not entries:
+            add("product_knowledge", obj, action="相关业务面", entry="",
+                condition="该产品知识已确认适用于本次需求" if confirmed else "该产品知识尚待确认是否适用",
+                checkable=item.get("checkable_result") or ("核对「" + str(obj) + "」在本次需求中的实际表现"),
+                basis="产品知识：" + str(obj) + ("（" + surface[:120] + "）" if surface else "")
+                      + ("；已确认依据：" + str(item.get("evidence")) if confirmed else "；未提供已确认依据"),
+                confirmed=confirmed)
+        for entry in entries:
+            add("product_knowledge", obj, action=item.get("action", "相关业务面"), entry=entry,
+                condition="该产品知识已确认适用于本次需求" if confirmed else "该产品知识尚待确认是否适用",
+                checkable=item.get("checkable_result") or ("核对「" + str(obj) + "」在「" + str(entry) + "」的实际表现"),
+                basis="产品知识：" + str(obj) + " → " + str(entry)
+                      + ("；已确认依据：" + str(item.get("evidence")) if confirmed else "；未提供已确认依据"),
+                confirmed=confirmed)
+
+    # 5) 相关历史缺陷模式（只作风险提示，不是本次缺陷结论）
+    for item in each("historical_defects", facts.get("historical_defects")):
+        if isinstance(item, str):
+            add("historical_defects", item, action="历史缺陷模式提示", entry="相关入口",
+                condition="该历史模式可能适用于本次变更范围时",
+                checkable="核对本次是否出现同类失效表现（需本次证据，不沿用历史结论）",
+                basis="历史缺陷模式：" + item)
+        elif isinstance(item, dict):
+            obj = item.get("object") or item.get("pattern") or item.get("defect")
+            pattern = item.get("pattern") or item.get("defect") or ""
+            add("historical_defects", obj, action=item.get("action", "历史缺陷模式提示"),
+                entry=item.get("entry", "相关入口"),
+                condition=item.get("condition") or "该历史模式可能适用于本次变更范围时",
+                checkable=item.get("checkable_result") or
+                "核对本次是否出现同类失效表现（需本次证据，不沿用历史结论）",
+                basis="历史缺陷模式：" + str(pattern or obj)
+                      + ("；入口：" + str(item.get("entry")) if item.get("entry") else ""))
+
+    # 6) 当前操作发现的新状态和新对象
+    for item in each("observed_states", facts.get("observed_states")):
+        if isinstance(item, str):
+            add("observed_states", item, action="新观察状态", entry="当前操作现场",
+                condition="本次操作观察到该状态或对象时",
+                checkable="核对新状态「" + item + "」在各适用入口是否一致可见",
+                basis="当前操作观察：" + item)
+        elif isinstance(item, dict):
+            obj = item.get("object")
+            state = item.get("state") or item.get("name") or item.get("new_state") or "新状态"
+            entry = item.get("entry") or "当前操作现场"
+            add("observed_states", obj, action=item.get("action", "新观察状态"), entry=entry,
+                condition=item.get("condition") or ("本次操作观察到「" + str(obj) + "」出现「" + str(state) + "」"),
+                checkable=item.get("checkable_result") or
+                ("核对新状态「" + str(state) + "」在各适用入口是否一致可见"),
+                basis="当前操作观察：" + str(obj) + " 出现 " + str(state)
+                      + ("（入口：" + str(entry) + "）" if entry else ""))
+
+    generic = []
+    if facts.get("change"):
+        derived = derive_impacts(facts.get("change"), facts.get("object_type", "业务对象"),
+                                 facts.get("entry", "未知入口"))
+        for row in derived["candidates"]:
+            generic.append({
+                "id": "GEN-" + str(row["id"]).split("-")[-1], "object": row["object"],
+                "relation": row["entry"], "action": row["type"], "condition": "仅作提醒，需本次确认",
+                "checkable_result": row["reason"], "sources": ["general_lifecycle"],
+                "basis": ["通用生命周期词表提醒（未验证）"], "applicability": "reminder_only",
+                "verified_dependency": False,
+            })
+
+    used = {}
+    for row in relations:
+        for source in row["sources"]:
+            used[source] = used.get(source, 0) + 1
+    missing = [{"source": source, "label": label, "reason": "未提供该来源信息"}
+               for source, label in RELATION_SOURCES.items() if source not in provided]
+    return {
+        "schema": _RELATIONS_SCHEMA, "tool_version": TOOL_VERSION,
+        "relations": relations, "count": len(relations),
+        "source_coverage": {source: {"label": label, "provided": source in provided,
+                                     "relation_count": used.get(source, 0)}
+                            for source, label in RELATION_SOURCES.items()},
+        "sources_missing": missing, "generic_reminders": generic,
+        "generic_reminder_count": len(generic),
+        "limits": ("全部关系为带来源的待确认候选，不是已验证依赖或缺陷结论；"
+                   "通用词表方向单列于 generic_reminders 且 verified_dependency=false；"
+                   "没有来源的关系不生成；缺来源按 sources_missing 披露。"),
+    }
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="按需求线索检索业务知识并推导待验证影响候选（只读派生）")
     sub = ap.add_subparsers(dest="cmd")
@@ -158,6 +393,9 @@ def main(argv=None):
     c.add_argument("--entries", required=True)
     c.add_argument("--observations")
     c.add_argument("--out")
+    d = sub.add_parser("relations", help="从六类来源发现待确认业务关系候选（保留来源）")
+    d.add_argument("--input", required=True, help="关系来源 JSON 文件")
+    d.add_argument("--out")
     args = ap.parse_args(argv)
     try:
         if args.cmd == "select":
@@ -188,6 +426,8 @@ def main(argv=None):
             obs = json.loads(Path(args.observations).read_text(encoding="utf-8-sig")) if args.observations else None
             result = combine_matrix(json.loads(args.tokens) if args.tokens.strip().startswith("[") else args.tokens.split(","),
                                     json.loads(args.entries) if args.entries.strip().startswith("[") else args.entries.split(","), obs)
+        elif args.cmd == "relations":
+            result = discover_relations(json.loads(Path(args.input).read_text(encoding="utf-8-sig")))
         else:
             ap.print_help()
             return 2

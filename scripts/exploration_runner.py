@@ -68,6 +68,7 @@ SCHEMA = "batch-plan/1"
 BUDGET_SCHEMA = "budget-consumption/1"
 PAGE_CHANNELS = ("browser_selfhost", "browser_mcp")
 DEFAULT_BATCH_SIZE = 10
+TOOL_VERSION = "exploration-runner/1.0"
 
 
 def _now():
@@ -270,7 +271,7 @@ def queue_state(report, capabilities=None):
 
 
 def evaluate_stop(queue, increments, n_zero_rounds=2, budget=None,
-                  side_effect_pending=None, flags=None):
+                  side_effect_pending=None, flags=None, strategy=None):
     """机械停机判定（只读入参，不读清单、不看 gate 结论）。
 
     优先级：安全联锁（副作用未决）> 预算耗尽 > 队列空 > 连续 N 轮增量归零。
@@ -298,6 +299,11 @@ def evaluate_stop(queue, increments, n_zero_rounds=2, budget=None,
                     "queue": queue, "zero_rounds": 0, "ready_remaining": 0,
                     "status": "further_review_required",
                     "reason": "仍有新产生但未处置去向的候选，不能按旧队列为空停机"}
+        if isinstance(strategy, dict) and strategy.get("strategy_review_required") is True:
+            return {"stop": False, "code": "strategy_review_required", "class": "convergence",
+                    "convergence": False, "queue": queue, "strategy": strategy,
+                    "status": "further_review_required",
+                    "reason": "识别到探索策略缺口信号：先重新评价测试策略（补广度/重点深挖/追查异常），不得直接结束"}
         converged = (queue.get("acknowledged", 0) == 0
                      and queue.get("acknowledged_incomplete", 0) == 0
                      and queue.get("blocked", 0) == 0)
@@ -342,6 +348,199 @@ def evaluate_stop(queue, increments, n_zero_rounds=2, budget=None,
         return result
     return {"stop": False, "code": None, "class": None, "convergence": None,
             "zero_rounds": trailing, "ready_remaining": queue.get("ready"), "status": "running"}
+
+
+STRATEGY_SIGNAL_TEXT = {
+    "only_direct_entries": "只测试了需求直接提到的入口",
+    "no_planned_exploration": "完全没有计划外探索，或计划外探索尚未实际执行",
+    "only_low_cost_done": "只完成简单低成本任务",
+    "high_risk_pending": "高风险任务长期未执行",
+    "anomaly_untraced": "存在已经观察到但未追查的异常",
+}
+_DONE_STATUSES = ("done", "PASS", "completed", "passed")
+
+
+def _is_high_task(task):
+    return (task.get("risk") == "high" or task.get("priority") in ("P0", "high", "critical")
+            or task.get("mandatory") is True)
+
+
+def review_strategy(snapshot):
+    """E4-02 策略缺口识别：发现五类信号时要求重新评价策略，不得直接结束。
+
+    只读派生：缺输入字段列入 unchecked（未核对），不推断为“没有问题”；
+    不代判缺陷或覆盖通过。
+    """
+    snapshot = snapshot if isinstance(snapshot, dict) else {}
+    signals, unchecked = [], []
+
+    def check(label, keys):
+        missing = [key for key in keys if key not in snapshot or snapshot.get(key) is None]
+        if missing:
+            unchecked.append({"signal": label, "missing_fields": missing})
+            return False
+        return True
+
+    if check("only_direct_entries", ("requirement_entries", "tested_entries")):
+        direct = {str(x).strip() for x in snapshot.get("requirement_entries") or [] if str(x).strip()}
+        tested = {str(x).strip() for x in snapshot.get("tested_entries") or [] if str(x).strip()}
+        if tested and not (tested - direct):
+            signals.append({
+                "code": "only_direct_entries", "text": STRATEGY_SIGNAL_TEXT["only_direct_entries"],
+                "evidence": {"tested_entries": sorted(tested), "direct_entries": sorted(direct),
+                             "untested_direct_entries": sorted(direct - tested)}})
+
+    tasks = snapshot.get("planned_tasks")
+    if check("planned_tasks", ("planned_tasks",)):
+        tasks = [t for t in tasks if isinstance(t, dict)]
+        exploration = [t for t in tasks if str(t.get("source") or "") in ("exploration", "lead", "gap_fill")]
+        executed_exploration = [t for t in exploration if str(t.get("status") or "") in _DONE_STATUSES]
+        if not exploration:
+            signals.append({"code": "no_planned_exploration",
+                            "text": STRATEGY_SIGNAL_TEXT["no_planned_exploration"],
+                            "evidence": {"planned_count": len(tasks), "exploration_count": 0}})
+        elif not executed_exploration:
+            signals.append({"code": "no_planned_exploration",
+                            "text": STRATEGY_SIGNAL_TEXT["no_planned_exploration"],
+                            "evidence": {"exploration_count": len(exploration),
+                                         "executed_exploration_ids": []}})
+
+        done = [t for t in tasks if str(t.get("status") or "") in _DONE_STATUSES]
+        unfinished = [t for t in tasks if str(t.get("status") or "") not in _DONE_STATUSES]
+        if done and unfinished:
+            def low_cost(task):
+                cost = task.get("cost", 1)
+                return (isinstance(cost, (int, float)) and not isinstance(cost, bool)
+                        and cost <= 1 and not _is_high_task(task))
+            if all(low_cost(t) for t in done):
+                signals.append({"code": "only_low_cost_done",
+                                "text": STRATEGY_SIGNAL_TEXT["only_low_cost_done"],
+                                "evidence": {"done_ids": [t.get("id") for t in done],
+                                             "unfinished_ids": [t.get("id") for t in unfinished]}})
+
+        high_tasks = [t for t in tasks if _is_high_task(t)]
+        pending_high = [t for t in high_tasks if str(t.get("status") or "") not in _DONE_STATUSES]
+        if pending_high:
+            threshold = snapshot.get("starvation_rounds")
+            threshold = threshold if isinstance(threshold, int) and not isinstance(threshold, bool) else 2
+            high_done = [t for t in high_tasks if str(t.get("status") or "") in _DONE_STATUSES]
+            starved = [t for t in pending_high
+                       if max(t.get("defer_count") or 0, t.get("waiting_rounds") or 0) >= threshold]
+            rounds = snapshot.get("rounds_run")
+            if starved or (high_done == [] and isinstance(rounds, int) and rounds >= threshold):
+                signals.append({"code": "high_risk_pending",
+                                "text": STRATEGY_SIGNAL_TEXT["high_risk_pending"],
+                                "evidence": {"pending_high_ids": [t.get("id") for t in pending_high],
+                                             "starved_ids": [t.get("id") for t in starved],
+                                             "threshold_rounds": threshold}})
+
+    if check("observed_anomalies", ("observed_anomalies",)):
+        untraced = []
+        for row in snapshot.get("observed_anomalies") or []:
+            if not isinstance(row, dict):
+                continue
+            traced = (row.get("investigated") is True
+                      or str(row.get("disposition") or row.get("status") or "")
+                      in ("investigating", "closed", "done", "confirmed", "resolved", "merged"))
+            if not traced:
+                untraced.append(row.get("id") or row.get("anomaly_id") or "?")
+        if untraced:
+            signals.append({"code": "anomaly_untraced",
+                            "text": STRATEGY_SIGNAL_TEXT["anomaly_untraced"],
+                            "evidence": {"untraced_ids": untraced}})
+
+    required = bool(signals)
+    if required:
+        recommendation = ("重新评价测试策略：按 signals 补齐广度发现、重点深挖或异常追查，"
+                          "再按停止与充分性判断决定是否结束")
+    elif unchecked:
+        recommendation = "输入不完整：按 unchecked 补齐后再判断，不得把未核对当作无缺口"
+    else:
+        recommendation = "未发现五类策略缺口信号；是否结束仍按停止与充分性判断"
+    return {
+        "schema": "strategy-review/1", "tool_version": TOOL_VERSION,
+        "signals": signals, "signal_count": len(signals),
+        "strategy_review_required": required, "inputs_complete": not unchecked, "unchecked": unchecked,
+        "recommendation": recommendation,
+        "limits": "只识别 E4-02 五类策略缺口信号；不代判缺陷或覆盖通过；缺输入不推断为无问题。",
+    }
+
+
+DEPRIORITIZE_BASIS = {
+    "branch_equivalence": "有充分证据证明业务分支等价",
+    "no_new_information": "新操作无法提供有效新增信息",
+    "reproduction_sufficient": "多次验证已经满足必要复现要求",
+    "relation_not_applicable": "已明确证明关联方向不适用",
+    "out_of_authorization": "当前方向已超出授权范围",
+    "more_important_risk": "存在更重要的可执行风险",
+}
+
+
+def assess_deprioritization(direction):
+    """E4-03 过度探索防护：逐项核对降低当前方向优先级的有效条件。
+
+    成本高、连续没发现缺陷都不是有效条件；重要业务责任不因成本被放弃。
+    """
+    d = direction if isinstance(direction, dict) else {}
+    accepted, rejected = [], []
+
+    def add(code, why):
+        accepted.append({"code": code, "text": DEPRIORITIZE_BASIS[code], "why": why})
+
+    proof = d.get("branch_equivalence_proof")
+    if (isinstance(proof, str) and proof.strip()) or (isinstance(proof, list) and proof)             or (isinstance(proof, dict) and proof.get("evidence")):
+        add("branch_equivalence", "已提供等价证明或证据")
+    new_info = d.get("new_info_count")
+    if new_info == 0 and isinstance(d.get("checked_rounds"), int) and not isinstance(d.get("checked_rounds"), bool)             and d.get("checked_rounds") >= 1:
+        add("no_new_information", f"已核对 {d['checked_rounds']} 轮仍无有效新增信息")
+    reproductions, required = d.get("reproductions"), d.get("required_reproductions")
+    if isinstance(reproductions, int) and isinstance(required, int)             and not isinstance(reproductions, bool) and not isinstance(required, bool)             and required > 0 and reproductions >= required:
+        add("reproduction_sufficient", f"已复现 {reproductions} 次，达到必要复现要求 {required} 次")
+    if str(d.get("applicability") or "") == "not_applicable" and str(d.get("reason") or "").strip():
+        add("relation_not_applicable", "已说明不适用理由：" + str(d.get("reason")).strip())
+    if d.get("authorized") is False or d.get("out_of_scope") is True             or str(d.get("permit_state") or "") in ("planning_only", "denied"):
+        add("out_of_authorization", "授权范围不允许继续该方向")
+    higher = d.get("higher_priority_risks") or d.get("higher_priority_risk")
+    if isinstance(higher, dict):
+        higher = [higher]
+    if isinstance(higher, list) and any(
+            (isinstance(x, str) and x.strip()) or (isinstance(x, dict) and x.get("executable") is not False)
+            for x in higher):
+        add("more_important_risk", "存在更重要的可执行风险，优先处理")
+
+    basis = d.get("basis") if isinstance(d.get("basis"), list) else []
+    if any(str(code) in ("cost", "high_cost", "expensive", "cost_high") for code in basis)             or d.get("cost_high") is True or d.get("expensive") is True:
+        rejected.append({"code": "cost", "text": "成本较高不是放弃重要业务责任的充分理由"})
+    if any(str(code) in ("no_defects_found", "zero_defects") for code in basis)             or d.get("no_defects_found") is True:
+        rejected.append({"code": "no_defects_found",
+                         "text": "连续未发现缺陷不能作为停止整个测试任务的依据"})
+    for code in basis:
+        code = str(code)
+        if code not in DEPRIORITIZE_BASIS and code not in ("cost", "high_cost", "expensive",
+                                                           "cost_high", "no_defects_found", "zero_defects"):
+            rejected.append({"code": code, "text": "不属于 E4-03 列明的有效条件"})
+
+    mandatory = d.get("mandatory") is True or str(d.get("responsibility") or "") in ("mandatory", "core", "high")
+    if accepted:
+        deprioritize = True
+        reason = "满足有效条件：" + "；".join(x["text"] for x in accepted)
+        deferred_not_dropped = bool(mandatory and any(x["code"] in ("more_important_risk", "out_of_authorization")
+                                                       for x in accepted))
+        if mandatory and deferred_not_dropped and not any(x["code"] in ("out_of_authorization",) for x in accepted):
+            reason += "；重要业务责任仅延后不丢弃，较高风险处理后回到计划"
+    else:
+        deprioritize = False
+        deferred_not_dropped = False
+        reason = ("未满足 E4-03 任一有效条件，不得降低优先级或结束整个测试任务"
+                  + ("；已拒绝：" + "；".join(x["text"] for x in rejected) if rejected else ""))
+    return {
+        "schema": "exploration-deprioritize/1", "tool_version": TOOL_VERSION,
+        "direction_id": d.get("id") or d.get("direction_id"),
+        "deprioritize": deprioritize, "accepted_basis": accepted,
+        "rejected_basis": rejected, "mandatory": mandatory,
+        "deferred_not_dropped": deferred_not_dropped, "reason": reason,
+        "note": "降低当前方向优先级不等于结束需求测试；关键业务责任不得因成本高被放弃。",
+    }
 
 
 def _stop_conditions():

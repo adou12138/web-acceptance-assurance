@@ -17,6 +17,7 @@ SCRIPTS = ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 import baseline_freeze as bf  # noqa: E402
+import business_knowledge as bk  # noqa: E402
 import blockage_recovery as br  # noqa: E402
 import closed_loop as cl  # noqa: E402
 import collection_to_ledger as c2l  # noqa: E402
@@ -375,6 +376,186 @@ class BusinessReasoningAndHistoryTests(unittest.TestCase):
         payload["observation_limits"] = {"truncated": False, "requires_expansion": False}
         items2 = ob.build_items(payload, "https://example.test/list", ["REQ-1"], "tester", src)
         self.assertFalse([item for item in items2 if item["id"] == "OBS-observation-limits"])
+
+
+class StepwiseExecutionTests(unittest.TestCase):
+    def _tasks(self):
+        return [_task(id=f"S-{i}") for i in (1, 2, 3)]
+
+    def test_stepwise_halts_on_mid_step_anomaly_and_keeps_remaining(self):  # E2-03
+        ex = tp.StepwiseExecutor(self._tasks())
+        first = ex.next_step()
+        self.assertEqual(first["status"], "ready")
+        self.assertEqual(first["step"]["task_id"], "S-1")
+        res1 = ex.record("S-1", {"status": "PASS", "evidence": {"ref": "ev-1"}})
+        self.assertFalse(res1["halted"])
+        second = ex.next_step()
+        self.assertEqual(second["step"]["task_id"], "S-2")
+        res2 = ex.record("S-2", {"status": "FAIL", "anomaly": True, "reason": "目标区域数据异常",
+                                 "evidence": {"ref": "ev-2"}})
+        self.assertTrue(res2["halted"])
+        self.assertEqual(res2["not_run"], ["S-3"])
+        halted = ex.next_step()
+        self.assertEqual(halted["status"], "halted")
+        with self.assertRaises(ValueError):
+            ex.record("S-2", {"status": "PASS", "evidence": {"ref": "overwrite"}})
+        late = ex.record("S-3", {"status": "PASS", "evidence": {"ref": "ev-3-late"}})
+        self.assertTrue(late["unexpected"])
+        summary = ex.summary()
+        self.assertEqual(summary["status"], "halted")
+        self.assertEqual(summary["halted_at"], "S-2")
+        self.assertEqual(summary["executed_ids"], ["S-1", "S-2"])
+        self.assertEqual(summary["evidence"]["S-1"], {"ref": "ev-1"})
+        self.assertEqual(summary["unexpected_executed"]["S-3"]["recorded_after_halt_at"], "S-2")
+        self.assertEqual(summary["progress"]["not_run"], ["S-3"])
+
+    def test_stepwise_stops_on_unexpected_signals_and_permit_change(self):  # E2-03
+        for key in ("new_entry", "object_changed", "result_unknown", "page_changed",
+                    "evidence_conflict"):
+            ex = tp.StepwiseExecutor(self._tasks())
+            ex.next_step()
+            ex.record("S-1", {"status": "PASS", "evidence": {"ref": "a"}})
+            ex.next_step()
+            if key == "result_unknown":
+                outcome = {"reason": "未取得结果"}
+            elif key in ("object_changed", "new_entry"):
+                outcome = {"status": "PASS", key: True, "reason": "现场信号：" + key,
+                           "evidence": {"ref": "b"}}
+            else:
+                outcome = {"status": "PASS", key: True, "evidence": {"ref": "b"}}
+            res = ex.record("S-2", outcome)
+            self.assertTrue(res["halted"], key)
+            self.assertEqual(ex.summary()["not_run"], ["S-3"], key)
+        tasks = self._tasks()
+        ex = tp.StepwiseExecutor(tasks)
+        ex.next_step()
+        tasks[0]["authorization"] = {"tier": "readonly", "decision": "denied"}
+        blocked = ex.next_step()
+        self.assertEqual(blocked["status"], "halted")
+        self.assertEqual(blocked["halt"]["code"], "permit_changed")
+        self.assertEqual(blocked["not_run"], ["S-1", "S-2", "S-3"])
+
+    def test_stepwise_same_page_multiple_fields_independent(self):  # E2-03/REG-107
+        ex = tp.StepwiseExecutor([_task(id="S-1"), _task(id="S-2")])
+        ex.next_step()
+        res = ex.record("S-1", {
+            "status": "FAIL", "anomaly": True, "reason": "备注被清空",
+            "field_checks": [{"field": "名称", "matched": True, "actual": "新名称"},
+                             {"field": "备注", "matched": False, "actual": ""}],
+            "evidence": {"ref": "ev-fields"}})
+        self.assertTrue(res["halted"])
+        self.assertEqual([c["field"] for c in ex.results["S-1"]["field_checks"]], ["名称", "备注"])
+        self.assertEqual(ex.summary()["not_run"], ["S-2"])
+
+
+class StrategyReviewTests(unittest.TestCase):
+    def _snapshot(self):
+        return {
+            "requirement_entries": ["编辑页", "列表"],
+            "tested_entries": ["编辑页"],
+            "planned_tasks": [
+                {"id": "T-1", "source": "formal", "risk": "low", "cost": 1, "status": "done"},
+                {"id": "T-2", "source": "formal", "risk": "high", "priority": "P0", "cost": 3,
+                 "status": "pending", "defer_count": 3}],
+            "rounds_run": 3,
+            "observed_anomalies": [{"id": "A-1", "investigated": False, "disposition": "open"}],
+        }
+
+    def test_five_strategy_gaps_trigger_review_instead_of_finish(self):  # E4-02
+        review = er.review_strategy(self._snapshot())
+        codes = {item["code"] for item in review["signals"]}
+        self.assertEqual(codes, set(er.STRATEGY_SIGNAL_TEXT))
+        self.assertTrue(review["strategy_review_required"])
+        self.assertTrue(review["inputs_complete"])
+        stop = er.evaluate_stop({"ready": 0, "acknowledged": 0, "blocked": 0}, [], strategy=review)
+        self.assertFalse(stop["stop"])
+        self.assertEqual(stop["code"], "strategy_review_required")
+        self.assertEqual(stop["status"], "further_review_required")
+        ok_review = er.review_strategy({
+            "requirement_entries": ["编辑页", "列表"],
+            "tested_entries": ["编辑页", "列表", "统计页"],
+            "planned_tasks": [
+                {"id": "T-1", "source": "formal", "risk": "low", "status": "done"},
+                {"id": "T-2", "source": "exploration", "risk": "medium", "status": "done"}],
+            "rounds_run": 5, "observed_anomalies": []})
+        self.assertFalse(ok_review["strategy_review_required"])
+        stop2 = er.evaluate_stop({"ready": 0, "acknowledged": 0, "blocked": 0}, [],
+                                 strategy=ok_review)
+        self.assertTrue(stop2["stop"])
+        self.assertEqual(stop2["code"], "queue_empty")
+
+    def test_missing_strategy_inputs_are_unchecked_not_clean(self):  # E4-02
+        review = er.review_strategy({})
+        self.assertFalse(review["strategy_review_required"])
+        self.assertFalse(review["inputs_complete"])
+        self.assertTrue(review["unchecked"])
+        self.assertIn("不完整", review["recommendation"])
+
+    def test_over_exploration_guard_refuses_cost_and_zero_defect_basis(self):  # E4-03/REG-120
+        cost_only = er.assess_deprioritization(
+            {"id": "D-1", "mandatory": True, "cost_high": True, "basis": ["cost"]})
+        self.assertFalse(cost_only["deprioritize"])
+        self.assertIn("cost", [r["code"] for r in cost_only["rejected_basis"]])
+        no_defect = er.assess_deprioritization({"id": "D-2", "no_defects_found": True})
+        self.assertFalse(no_defect["deprioritize"])
+        self.assertIn("no_defects_found", [r["code"] for r in no_defect["rejected_basis"]])
+        valid = er.assess_deprioritization({"id": "D-3", "new_info_count": 0, "checked_rounds": 2})
+        self.assertTrue(valid["deprioritize"])
+        self.assertEqual(valid["accepted_basis"][0]["code"], "no_new_information")
+        deferred = er.assess_deprioritization(
+            {"id": "D-4", "mandatory": True,
+             "higher_priority_risks": [{"id": "R-1", "executable": True}]})
+        self.assertTrue(deferred["deprioritize"])
+        self.assertTrue(deferred["deferred_not_dropped"])
+
+
+class BusinessRelationDiscoveryTests(unittest.TestCase):
+    def test_relations_keep_all_sources_and_never_claim_verified_dependency(self):  # E1-02
+        facts = {
+            "requirement": {"object": "问卷", "action": "复制", "entry": "列表",
+                            "condition": "复制问卷时", "checkable_result": "复制后的名称与备注符合预期",
+                            "basis": "需求原文：复制问卷"},
+            "page_entries": [{"object": "问卷", "entry": "列表", "action": "复制",
+                              "condition": "复制问卷时", "checkable_result": "复制后的名称与备注符合预期"}],
+            "data_changes": [{"object": "问卷备注", "field": "备注", "after": "新备注"}],
+            "product_knowledge": [
+                {"title": "问卷编辑器", "entries": ["编辑页"], "surface": "题目编辑"},
+                {"title": "问卷编辑器", "entries": ["复制入口"], "surface": "复制",
+                 "confirmed": True, "evidence": "已确认产品文档 v1"}],
+            "historical_defects": [{"pattern": "复制后备注丢失", "object": "问卷备注",
+                                    "entry": "复制入口"}],
+            "observed_states": [{"object": "问卷", "state": "复制进行中", "entry": "列表"}],
+            "change": "问卷名称修改",
+        }
+        result = bk.discover_relations(facts)
+        self.assertTrue(result["relations"])
+        for row in result["relations"]:
+            self.assertFalse(row["verified_dependency"])
+            self.assertTrue(row["sources"])
+            self.assertTrue(row["basis"])
+            for field in ("object", "action", "condition", "checkable_result", "basis"):
+                self.assertTrue(row.get(field) is not None)
+        merged = [r for r in result["relations"]
+                  if r["object"] == "问卷" and r["action"] == "复制" and r["entry"] == "列表"]
+        self.assertEqual(len(merged), 1)
+        self.assertEqual(set(merged[0]["sources"]), {"requirement", "page_entries"})
+        self.assertGreaterEqual(len(merged[0]["basis"]), 2)
+        self.assertTrue(result["generic_reminders"])
+        self.assertTrue(all(x["sources"] == ["general_lifecycle"]
+                            and x["applicability"] == "reminder_only"
+                            for x in result["generic_reminders"]))
+        knowledge = [r for r in result["relations"] if "product_knowledge" in r["sources"]]
+        self.assertTrue(any(r["applicability"] == "confirmed" for r in knowledge))
+        self.assertTrue(any(r["applicability"] == "to_confirm" for r in knowledge))
+        self.assertEqual(result["sources_missing"], [])
+
+    def test_missing_sources_disclosed_not_inferred(self):  # E1-02
+        partial = bk.discover_relations({"requirement": "修改问卷名称后重新进入应保留"})
+        self.assertEqual({m["source"] for m in partial["sources_missing"]},
+                         {"page_entries", "data_changes", "product_knowledge",
+                          "historical_defects", "observed_states"})
+        self.assertTrue(partial["relations"])
+        self.assertTrue(all(r["applicability"] == "to_confirm" for r in partial["relations"]))
 
 
 if __name__ == "__main__":

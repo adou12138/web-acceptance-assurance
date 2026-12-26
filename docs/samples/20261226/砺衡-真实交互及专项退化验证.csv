@@ -38,11 +38,14 @@ REG-120,E5-04 风险反例,多次未发现缺陷仍有重要新信息提前认�
 HIST-1037802,E5-03 历史回放,悬浮文案/富文本/移动端入口,tests/test_adjudication_delivery.py；test_closed_loop_stages.py；test_autonomous_upgrade.py,存在回归保护，原有断言通过,通过（原有保护保留）,历史样本 known_answer=true,不得作为独立盲测
 HIST-1037937,E5-03 历史回放,正式用例/探索清单/原始观察/执行台账,tests/test_closed_loop_stages.py；baseline 样本登记,存在回归保护，全量通过,通过（原有保护保留）,历史样本 known_answer=true,不得作为独立盲测
 HIST-1037842,E5-03 历史回放,阻塞恢复/实际补测/真机与仿真区分,tests/test_closed_loop_stages.py,存在回归保护，全量通过,通过（原有保护保留）,历史样本 known_answer=true,不得作为独立盲测
-HIST-1038027,E5-03 历史回放,名称复制/备注持久化/数据与入口组合,仅样本登记与需求复盘材料；无专用可执行回放用例,登记存在，专门回归用例未找到,未完全覆盖（如实登记遗留）,docs/samples/20261225/sample-groups.csv,本轮未补独立回放，需后续补充
+HIST-1038027,E5-03 历史回放,名称复制/备注持久化/数据与入口组合,tests/test_history_1038027_replay.py（3 项：独立义务保留、数据×入口矩阵、样本分组）,3 passed；名称与备注两项独立结果入台账；未观察 11 格不当缺陷,通过（专用回放保护已补）,tests/test_history_1038027_replay.py,基于样本登记场景构造，非原始历史资料，不得作为独立盲测
 EXP-A,E5-05 对照实验,同等质量下 A/B/C 成本,无真实平台 Token/费用/耗时数据,未获取,尚未实测,docs/samples/20261226/砺衡-质量与成本新旧版本对照.csv,不得编造节省比例
 EXP-B,E5-05 对照实验,同等资源下缺陷发现能力,无同条件独立盲测执行,未执行,尚未实测,baseline-C 样本盲测待补,已知历史样本不替代
 EXP-C,E5-05 对照实验,单优化独立关闭对照,EfficiencyPolicyTests 关闭单开关回退 + 关键路径关闭测试,单开关关闭不影响其他能力并给出 fallback,通过（机制级）,tests/test_efficiency_lh_eff_01.py,未在真实需求上逐项关闭对照
 EXP-D,E5-05 对照实验,独立未见需求验证,无隔离未见需求与独立评分,未执行,尚未实测,—,条件不具备，结论为尚未验证
-FULL,全仓回归,全仓单元/专项/真实受控交互,python -m pytest tests/ -q -p no:cacheprovider（含 Playwright 受控页）,2062 passed + 493 subtests（94.23s）,通过,本轮实测（审核修订后复跑）,环境：Python 3.12.9，Windows，本机 Chrome 无头
+FULL,全仓回归,全仓单元/专项/真实受控交互,python -m pytest tests/ -q -p no:cacheprovider（含 Playwright 受控页）,2073 passed + 493 subtests（98.00s）,通过,本轮实测（补完 E1-02/E2-03/E4-02/E4-03/E5-03 后复跑）,环境：Python 3.12.9，Windows，本机 Chrome 无头
 JS,专项回归,观察器 JS 用例,node --test tests/test_browser_observer.js,32 passed,通过,本轮实测,覆盖截断与加载中区域新用例
-BASELINE,E0-01 基线,B/C 可比性,baseline_freeze.py compare,comparable=true；差异 worktree_dirty/tests,通过（条件可比较）,docs/samples/20261226/baseline-compare-B-C-LH-EFF-03.json,基线不证明检出提升
+BASELINE,E0-01 基线,B/C 可比性,baseline_freeze.py compare,comparable=true；差异 commit/tests（worktree_dirty 均为 false）,通过（条件可比较）,docs/samples/20261226/baseline-compare-B-C-LH-EFF-03.json,基线不证明检出提升
+LH03-A1,E2-03 逐步执行,每步重核许可、异常即停、证据不覆盖、未执行保留、意外执行如实记录,tests/test_lh_eff_03.py::StepwiseExecutionTests,3 passed,通过,本轮实测,机制级；真实浏览器通道的逐步中断仍需运行时接入核对
+LH03-A2,E4-02/E4-03 策略复盘,五类策略缺口触发 further_review_required；成本/零缺陷不得降优先级,tests/test_lh_eff_03.py::StrategyReviewTests,3 passed,通过,本轮实测,缺输入记 unchecked，不推断为无问题
+LH03-A3,E1-02 业务关系发现,六来源保留与合并；通用词表不冒充实证；缺来源披露,tests/test_lh_eff_03.py::BusinessRelationDiscoveryTests,2 passed,通过,本轮实测,关系均为待确认候选，不代表已验证依赖

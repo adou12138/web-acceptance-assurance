@@ -554,6 +554,140 @@ def evaluate_batch_progress(steps, outcomes):
                      "整批不因已启动而计为完成。")}
 
 
+STEPWISE_HALT_SIGNALS = {
+    "anomaly": "出现异常",
+    "unexpected": "出现未预期结果或提示",
+    "unexpected_prompt": "出现未预期提示",
+    "new_entry": "出现重要的新业务入口",
+    "object_changed": "目标业务对象发生变化",
+    "data_changed": "数据发生未预料的变化",
+    "result_unknown": "当前操作结果不明确",
+    "uncertain": "当前操作结果不明确",
+    "page_changed": "页面结构发生重要改变",
+    "needs_rejudgement": "出现需要重新判断的业务信息",
+    "evidence_conflict": "证据之间出现矛盾",
+}
+
+
+class StepwiseExecutor:
+    """逐步执行与现场中断（E2-03）：复用既有确定性步骤计划，不新建批量执行系统。
+
+    每步执行前重新核对执行许可；任一步出现异常、新入口、对象/数据变化、页面变化、
+    结果不明确、证据矛盾或需要重新判断时立即停止后续步骤。已执行结果与证据只写一次，
+    不允许后续动作覆盖；未执行步骤保留；异常后仍意外发生的执行事实单独如实记录。
+    """
+
+    def __init__(self, tasks, flags=None, max_steps=5):
+        rows = _rows(tasks)
+        self.tasks = {str(t.get("id") or ""): t for t in rows if str(t.get("id") or "")}
+        plan_flags = dict(flags or {})
+        plan_flags["deterministic_batch"] = True
+        self.plan = plan_deterministic_batch(rows, plan_flags, max_steps)
+        self.step_ids = list(self.plan.get("step_ids") or [])
+        self.remaining_ready_ids = [
+            str(t.get("id") or "") for t in rows
+            if t.get("disposition") == "ready" and str(t.get("id") or "") not in self.step_ids
+        ]
+        self.results = {}
+        self.evidence = {}
+        self.not_run = list(self.step_ids)
+        self.halted_at = None
+        self.halt = None
+        self.unexpected = {}
+        self._current = None
+
+    def _halt(self, at, code, reason, signals=None):
+        self.halted_at = at
+        self.halt = {
+            "code": code, "task_id": at, "reason": reason,
+            "signals": list(signals or [code]),
+            "at": "before_execution" if code == "permit_changed" else "after_execution",
+            "next_action": "模型重新判断现场与授权后再决定是否继续；未执行步骤保留",
+        }
+
+    def next_step(self):
+        if self.halt is not None:
+            return {"status": "halted", "halted_at": self.halted_at,
+                    "halt": self.halt, "not_run": list(self.not_run)}
+        if not self.not_run:
+            self._current = None
+            return {"status": "completed", "not_run": [],
+                    "remaining_ready_ids": list(self.remaining_ready_ids)}
+        ident = self.not_run[0]
+        self._current = ident
+        permit = classify_permit(self.tasks.get(ident) or {})
+        if permit.get("state") not in ("authorized", "executable"):
+            self._halt(ident, "permit_changed",
+                       "执行前核对发现许可不再允许执行：" + _text(permit.get("reason")),
+                       signals=["permit_changed"])
+            self.halt["permit"] = permit
+            return {"status": "halted", "halted_at": self.halted_at,
+                    "halt": self.halt, "not_run": list(self.not_run)}
+        step = next((s for s in self.plan.get("steps") or []
+                     if str(s.get("task_id")) == ident), None)
+        return {"status": "ready", "step": step, "permit": permit}
+
+    def record(self, task_id, outcome):
+        ident = str(task_id)
+        if not isinstance(outcome, dict):
+            raise ValueError("步骤结果必须是对象")
+        if ident in self.results or ident in self.evidence or ident in self.unexpected:
+            raise ValueError("已有步骤结果与证据不得被后续动作覆盖；如需更正另行登记更正记录")
+        if self.halt is not None or (ident != self._current and ident in self.not_run):
+            if self.halt is None:
+                self._halt(ident, "unexpected_execution",
+                           "计划外或越序执行：先停止后续步骤并核对现场",
+                           signals=["unexpected_execution"])
+            if ident in self.not_run:
+                self.not_run.remove(ident)
+            self.unexpected[ident] = {
+                "outcome": outcome, "evidence": outcome.get("evidence"),
+                "recorded_after_halt_at": self.halted_at,
+                "note": "异常后仍发生执行：如实记录，不视为计划内步骤执行，也不覆盖中止结论",
+            }
+            return {"recorded": True, "unexpected": True, "halted_at": self.halted_at,
+                    "unexpected_ids": sorted(self.unexpected)}
+        if self._current != ident:
+            raise ValueError("必须按计划顺序先取得并执行当前步骤（next_step）")
+        self.results[ident] = outcome
+        self.evidence[ident] = outcome.get("evidence")
+        if ident in self.not_run:
+            self.not_run.remove(ident)
+        self._current = None
+        signals = [key for key in STEPWISE_HALT_SIGNALS if outcome.get(key) is True]
+        status = str(outcome.get("status") or "")
+        if status == "":
+            signals.append("result_unknown")
+        elif status != "PASS":
+            signals.append("anomaly")
+        if signals:
+            codes = list(dict.fromkeys(signals))
+            self._halt(ident, codes[0], _text(outcome.get("reason")) or STEPWISE_HALT_SIGNALS[codes[0]],
+                       signals=codes)
+        return {"recorded": True, "halted": self.halt is not None, "halt": self.halt,
+                "not_run": list(self.not_run)}
+
+    def summary(self):
+        progress = evaluate_batch_progress(self.plan.get("steps") or [], self.results)
+        if self.halt is not None:
+            status = "halted"
+        elif not self.not_run:
+            status = "completed"
+        else:
+            status = "running"
+        return {
+            "schema": "task-stepwise/1", "tool_version": TOOL_VERSION, "status": status,
+            "halted_at": self.halted_at, "halt": self.halt,
+            "executed_ids": list(self.results.keys()), "not_run": list(self.not_run),
+            "evidence": self.evidence, "unexpected_executed": self.unexpected,
+            "remaining_ready_ids": list(self.remaining_ready_ids),
+            "progress": progress, "stop_signals": STEPWISE_HALT_SIGNALS,
+            "note": ("每步执行前重新核对许可；出现异常/新入口/对象或数据变化/结果不明确立即停止后续步骤；"
+                     "已有结果与证据不覆盖；未执行步骤保留；异常后意外执行事实单独如实记录；"
+                     "批后检查不能冒充逐步中断。"),
+        }
+
+
 def normalize_candidate(row, index=0, source="lead"):
     if not isinstance(row, dict):
         raise ValueError("候选必须是对象")

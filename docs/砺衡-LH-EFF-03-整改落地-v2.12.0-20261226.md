@@ -4,6 +4,7 @@
 - 执行基线：A = v2.11.0（`c0cb4f5`）；B = v2.12.0 复审后候选（`7ea484e`）；C = 本轮整改后工作树
 - 版本口径：保持 v2.12.0 候选，不跳大版本、不推送、不发布
 - 文本说明：收到的任务书文本在第 14 章指令第 13 条末尾被截断（30000 字符），E0–E5 各章任务与指令 1–13 完整可见，已按可见条款逐项对照；被截断部分未执行、未宣称
+- 补完说明：在本地可完成范围内已补齐 E1-02 业务关系发现、E2-03 逐步执行与现场中断、E4-02/E4-03 策略复盘与过度探索防护、E5-03 1038027 专用回放保护（见 §14）；真实平台对照仍缺条件
 
 ## 1. 本任务书的开工审核结论（13.1-1）
 
@@ -27,6 +28,10 @@
 | P-7 | `observation_bridge.py` 不消费 `observation_limits`，截断在桥接处丢失 | 新增 `OBS-observation-limits` NOT_RUN 条目与 CLI summary 披露；加载中区域（`aria-busy`/`data-loading`）记 `pending_region` |
 | P-8 | 业务域模型只在 `docs/`，分发包不含，skill 无法按路径读取；文件头部还写“不随包分发” | `git mv` 到 `references/wenjuanxing-domain-model.md`，更新回链、README 清单（33→34）与头部声明 |
 | P-9 | 参数化展开只有脚本没有用例生成入口说明，模型可能继续逐条手写 | `skills/case-generator/SKILL.md` 新增 §2.6 同构用例参数化展开 |
+| P-10 | E2-03 只有批量计划与批后进度判定，缺少逐步执行时每步重核许可、异常即停与证据不被覆盖的入口 | `task_pool.py` 新增 `StepwiseExecutor`，复用 `plan_deterministic_batch`/`evaluate_batch_progress`，不新建批量执行系统 |
+| P-11 | E1-02 关系候选只从通用生命周期词表推导，未按六类来源保留来源，词表方向可能被误当已验证依赖 | `business_knowledge.py` 新增 `discover_relations` 与 CLI `relations`：六来源合并保留、全部待确认、通用词表单列、缺来源披露 |
+| P-12 | E4-02 五类策略缺口无识别机制；E4-03 降低成本/零缺陷判定未形式化；`evaluate_stop` 在仍有策略缺口时会直接结束 | `exploration_runner.py` 新增 `review_strategy`/`assess_deprioritization`，`evaluate_stop(..., strategy=...)` 有信号时返回 `strategy_review_required` 而非结束 |
+| P-13 | E5-03 历史需求 1038027 只有样本登记，缺少专门可执行回放用例 | 新增 `tests/test_history_1038027_replay.py`（3 项）：独立义务保留、数据×入口矩阵、样本分组保护 |
 
 ## 3. 比较过的实现方式（13.1-3）
 
@@ -39,6 +44,10 @@
 | 业务知识分发 | A 在 `docs/` 复制一份到 `references/`；B 直接迁移原文件并改引用 | 选 B。保留单一事实源，避免两份知识漂移 |
 | 截断在桥接的落点 | A 只放进 CLI summary；B 生成可核对的 NOT_RUN 清单条目 + summary 披露 | 选 B。只有清单条目能进入台账可追踪的复核去向，避免“摘要看到了却无任务承接” |
 | 参数化 | A 新建参数化生成脚本；B 复用 `case_data.expand` 只补 skill 入口 | 选 B。脚本、编号规则、验收展开均已存在，缺的是真实调用入口 |
+| 逐步中断 | A 另建浏览器逐步执行器；B 在既有任务池增加 `StepwiseExecutor` 复用批次计划与进度判定 | 选 B。方案明确不得新建第二套批量执行系统；运行通道是否支持实时中断仍由 Agent 按通道能力接入 |
+| 关系发现 | A 新建关系图/知识库；B 扩展 `business_knowledge.py` 作为来源汇总候选派生 | 选 B。规则要求“模型推导关系、脚本维护来源并防遗失”，不新增框架 |
+| 策略复盘 | A 另建策略引擎；B 扩展 `exploration_runner.py` 并只在 `evaluate_stop` 增加可选 `strategy` 入参 | 选 B。优先映射既有停止状态，不新增第二套停止系统 |
+| 1038027 回放 | A 寻找原始历史资料原文；B 依据样本登记中的场景说明构造机制回放 | 选 B。原始历史资料不在仓库，禁止编造原始材料；回放明确标注非盲测 |
 
 ## 4. 最终采用方案及理由（13.1-4）
 
@@ -49,15 +58,18 @@
 - `eval_compare.py`：范围三字段校验、影响范围保留率、`scope_reduced` 记退化；`verified_obligations_per_business_action` 附“仅辅助诊断”说明；重复 defect 归并。
 - `browser_observer.js` + `observation_bridge.py`：源头 `observation_limits`、加载中 `pending_region`、桥接 `OBS-observation-limits`。
 - 文档：`references/methodology.md` 新增风险假设章；`references/autonomous-testing.md` 同步许可、观察、评测、成本、业务推理与模型路径；`skills/case-generator/SKILL.md` 新增 §2.6。
-- 验证：新增 `tests/test_lh_eff_03.py`（REG-101～120）与 `tests/test_live_controlled_interactions.py` + `tests/fixtures/live_site/index.html`（LIVE-01～16 真实无头 Chrome 交互）。
+- 验证：新增 `tests/test_lh_eff_03.py`（REG-101～120 与补完机制共 27 项）、`tests/test_live_controlled_interactions.py` + `tests/fixtures/live_site/index.html`（LIVE-01～16 真实无头 Chrome 交互）、`tests/test_history_1038027_replay.py`（3 项）。
+- `task_pool.py`：`StepwiseExecutor` 复用既有计划/进度；每步前重算许可；`record` 单次写入拒绝覆盖；异常信号即停；`unexpected_executed` 如实记录。
+- `exploration_runner.py`：`review_strategy` 五类信号 + `assess_deprioritization` 六类有效条件与两类拒绝；`evaluate_stop` 可选 `strategy` 接入。
+- `business_knowledge.py`：`discover_relations`（六来源、来源合并、待确认、无来源不生成、词表单列）。
 
 ## 5. 实际修改的文件与能力（13.1-5）
 
-scripts：`task_pool.py`、`run_cost.py`、`eval_compare.py`、`observation_bridge.py`、`browser_observer.js`。
-references：`autonomous-testing.md`、`methodology.md`、`wenjuanxing-domain-model.md`（由 `docs/问卷星-业务域模型-v1.md` 迁移并更新头部声明）。
+scripts：`task_pool.py`（含 `StepwiseExecutor`）、`run_cost.py`、`eval_compare.py`、`observation_bridge.py`、`browser_observer.js`、`exploration_runner.py`（策略复盘/过度探索防护）、`business_knowledge.py`（业务关系发现）。
+references：`autonomous-testing.md`（补业务关系发现、逐步执行、策略复盘条目）、`methodology.md`、`wenjuanxing-domain-model.md`（由 `docs/问卷星-业务域模型-v1.md` 迁移并更新头部声明）。
 skills：`case-generator/SKILL.md`。
 README：references 清单登记新文件并更新计数。
-tests：新增 `test_lh_eff_03.py`、`test_live_controlled_interactions.py`、`fixtures/live_site/index.html`；扩展 `test_browser_observer.js`、`test_efficiency_lh_eff_01.py`、`test_autonomous_upgrade.py`。
+tests：新增 `test_lh_eff_03.py`、`test_live_controlled_interactions.py`、`test_history_1038027_replay.py`、`fixtures/live_site/index.html`；扩展 `test_browser_observer.js`、`test_efficiency_lh_eff_01.py`、`test_autonomous_upgrade.py`。
 docs/samples/20261226：新增 `baseline-B-…pre-LH-EFF-03.json`、`baseline-C-…post-LH-EFF-03.json`、`baseline-compare-B-C-LH-EFF-03.json` 与四份 CSV（见 §13.3）。
 
 ## 6. 已消除的重复实现或无效工作（13.1-6）
@@ -67,7 +79,7 @@ docs/samples/20261226：新增 `baseline-B-…pre-LH-EFF-03.json`、`baseline-C-
 - 缺陷重复表现不再覆盖影响范围；影响范围与严重级别分别计算。
 - 观察截断信息不再止于 observer 内部或只在摘要中出现，而由桥接生成待展开清单条目。
 - 业务域模型从打包不可达的 `docs/` 迁入可分发的 `references/`，去掉一条必断路径。
-- 未新增任何运行脚本、门禁或配置文件。
+- 未新增任何运行脚本、门禁或配置文件；E2-03 逐步执行、E1-02 关系发现、E4-02/E4-03 策略复盘均落在既有脚本内，避免第二套系统。
 
 ## 7. 对各修改对原有能力的影响（13.1-7）
 
@@ -86,22 +98,26 @@ docs/samples/20261226：新增 `baseline-B-…pre-LH-EFF-03.json`、`baseline-C-
 | 观察完整性 | 真实 Chrome 采集 `observation_limits`；`observation_bridge.build_items` 生成 `OBS-observation-limits`；LIVE-04/14 |
 | 业务知识分发 | `business_knowledge.load_model/select` 读取 `references/wenjuanxing-domain-model.md`；`test_reference_links` 与打包校验通过 |
 | 参数化 | `case_data.expand_parameterized` 已有测试 + skill 2.6 文档入口 |
+| 逐步执行与现场中断 | `task_pool.StepwiseExecutor` 在 `StepwiseExecutionTests` 被真实调用：异常即停、许可变化即停、证据拒绝覆盖、意外执行记录 |
+| 策略复盘与过度探索防护 | `exploration_runner.review_strategy` 输出接入 `evaluate_stop(strategy=...)`；`assess_deprioritization` 拒绝成本/零缺陷单一理由 |
+| 业务关系发现 | `business_knowledge.discover_relations` 六来源合并与缺来源披露；`generic_reminders` 与关系分离 |
+| 1038027 回放 | `collection_to_ledger.adapt` 真实写入哈希链台账并保留两项独立断言；`combine_matrix` 保留未观察格 |
 
 上述消费证据均属于单测/受控页面级；真实专家会话是否消费及节省幅度尚未证明。
 
 ## 9. 真实验证结果（13.1-9）
 
-- 全仓：`python -m pytest tests/ -q -p no:cacheprovider` → **2062 passed + 493 subtests（94.23s）**
+- 全仓：`python -m pytest tests/ -q -p no:cacheprovider` → **2073 passed + 493 subtests（98.00s）**
 - 观察器 JS：`node --test tests/test_browser_observer.js` → **32 passed**
 - 受控交互：`tests/test_live_controlled_interactions.py` → **16 passed**（LIVE-01～16，无头 Chrome 实际点击/输入/悬浮/延迟加载）
-- 专项：`tests/test_lh_eff_03.py` → **19 passed**；`test_efficiency_lh_eff_01.py` 62 passed
+- 专项：`tests/test_lh_eff_03.py` → **27 passed**；`tests/test_history_1038027_replay.py` → **3 passed**；`test_efficiency_lh_eff_01.py` 62 passed
 - 基线：`baseline_freeze.py compare` B vs C → `comparable=true`，差异仅 `worktree_dirty` 与 `tests`
 - 真实 Token/费用/耗时、独立盲测（T5/T6）、实验 A/B/D **均未执行**，结论为“尚未证明/未获取”，未编造任何节省比例。
 
 ## 10. 新增及遗留风险（13.1-10）
 
 1. REG-059～100 清单缺失，无法核对旧风险逐条覆盖；本轮只保证现有测试全绿与 REG-101～120。
-2. E5-03 历史需求 1038027 只在样本登记与复盘中出现，缺少专门的可执行回放用例；1037802/1037937/1037842 有既有测试保护。
+2. E5-03 历史需求 1038027 已补 3 项专用回放保护，但素材仅来自样本登记的已知场景说明（原始历史资料不在仓库），只能作回归保护，不能当作独立盲测；1037802/1037937/1037842 有既有测试保护。
 3. 真实会话的 Token/时间/交互次数/重复读取量无数据；无法证明 E3 的“可复现下降”，也无法证明 B0/E5-05 的成本收益。
 4. 受控页面为自建样本（T4），不能代表生产系统的权限、跨系统数据与兼容矩阵；页面观察未在真实复杂页面上三方对照。
 5. `observation_limits` 为新增输出，真实调用方（MCP 采集链路）是否全部透传需在真实运行中确认；当前 CLI 与测试已覆盖。
@@ -116,6 +132,7 @@ docs/samples/20261226：新增 `baseline-B-…pre-LH-EFF-03.json`、`baseline-C-
 | `deterministic_batch`、`adaptive_scheduling`、`adaptive_exploration` | 维持默认关闭，待真实对照证明净收益后再讨论启用 |
 | 增量上下文、摘要、参数化、增量校验、数据复用 | 保留现状；继续补齐真实会话消费证据 |
 | 业务域模型迁移 | 保留单源 `references/wenjuanxing-domain-model.md`；其他站点替换知识文件，不共用问卷星答案 |
+| E1-02 关系发现 / E2-03 逐步执行 / E4-02 策略复盘 / E4-03 过度探索防护 | 保留（均为复用既有脚本的候选派生或判定入口，不自动执行、不自动放行；逐步执行需真实通道接入后再按受控页面核验） |
 
 ## 12. 是否建议正式启用优化（13.1-12）
 
@@ -140,16 +157,18 @@ docs/samples/20261226：新增 `baseline-B-…pre-LH-EFF-03.json`、`baseline-C-
 | 新增计划外有效缺陷 | 未获取 | 未获取 | 未获取 | 无真实自主探索运行 |
 | 误报占比 | 未获取 | 未获取 | 未获取 | 无独立复核样本 |
 | 不必要人工介入 | 未获取 | 未获取 | 未获取 | 无真实执行轨迹 |
-| 全仓本地测试（机制参考，非质量结论） | 1965 passed（历史冻结记录） | 2026 passed | 2062 passed + 493 subtests | 本轮 pytest 实测 |
+| 全仓本地测试（机制参考，非质量结论） | 1965 passed（历史冻结记录） | 2026 passed | 2073 passed + 493 subtests | 本轮 pytest 实测 |
+
+| 历史回放 1038027 专用保护 | 无 | 无 | 3 passed（机制级） | `test_history_1038027_replay.py` |
 
 完整逐项说明见 `docs/samples/20261226/砺衡-质量与成本新旧版本对照.csv`。
 
 ## 13.3 数据文件（UTF-8-sig、英文逗号）
 
-- `docs/samples/20261226/砺衡-整改实施及架构精简明细.csv`（12 项改动）
+- `docs/samples/20261226/砺衡-整改实施及架构精简明细.csv`（16 项改动）
 - `docs/samples/20261226/砺衡-九项优化真实消费与收益审计.csv`（F01～F09，验收等级均止于 L2/受控串联，未宣称 L3+）
 - `docs/samples/20261226/砺衡-质量与成本新旧版本对照.csv`（A/B/C 与数据依据）
-- `docs/samples/20261226/砺衡-真实交互及专项退化验证.csv`（LIVE-01～16、REG-101～120、历史回放、实验 A–D、全量回归）
+- `docs/samples/20261226/砺衡-真实交互及专项退化验证.csv`（LIVE-01～16、REG-101～120、补完机制 3 组、历史回放含 1038027、实验 A–D、全量回归）
 - 基线：`baseline-B-v2.12.0-pre-LH-EFF-03.json`、`baseline-C-v2.12.0-post-LH-EFF-03.json`、`baseline-compare-B-C-LH-EFF-03.json`
 
 ## 13.4 最终验证清单
@@ -158,10 +177,10 @@ docs/samples/20261226：新增 `baseline-B-…pre-LH-EFF-03.json`、`baseline-C-
 |---|---|
 | 修改范围针对性回归 | 通过（受影响测试文件逐项回归） |
 | 原有专项回归 | 通过（LH-EFF-01 专项 62 项等） |
-| 本轮新增风险反例 | 通过（REG-101～120） |
-| 全仓测试 | 通过（2062 passed + 493 subtests） |
+| 本轮新增风险反例 | 通过（REG-101～120 与补完机制 8 项） |
+| 全仓测试 | 通过（2073 passed + 493 subtests） |
 | 真实上下游产物串联 | 通过（observer→bridge；collection→ledger；eval/baseline） |
-| 历史业务材料回放 | 部分（1037802/1037937/1037842 有既有测试；1038027 缺专用用例，已披露） |
+| 历史业务材料回放 | 通过（1037802/1037937/1037842 有既有测试；1038027 新增 3 项专用回放保护，基于样本登记场景构造） |
 | 本地受控页面实际交互 | 通过（LIVE-01～16） |
 | 九项优化真实消费检查 | 机制级完成；真实会话消费未证明 |
 | 优化开关关闭及回退 | 通过（单开关关闭与 fallback 测试） |
@@ -187,7 +206,19 @@ docs/samples/20261226：新增 `baseline-B-…pre-LH-EFF-03.json`、`baseline-C-
 | R-4 | `run_cost` 的 `scope_note` 对 estimated/unavailable 文案不准确；`unit_cost` 循环含未用变量 | 修正文案并清理变量 |
 | R-5 | 复核文档与 CSV 中两处用例文件名写错（LIVE-02/12/16 被写成 `test_lh_eff_03`）、C 列仍写“工作树”、13.4“CRLF 仅 JS 测试文件噪声”的表述不实 | 修正 CSV 引用与文档口径（如实写明宿主侧注册未执行） |
 
-审核确认**仍成立的限制（未完成项）**：真实 Token/费用/耗时与独立对照（T5/T6、实验 A/B/D）未执行；REG-059～100 清单缺失无法逐条核对；1038027 缺专用可执行回放用例；E1-02 业务关系发现与 E4-02 探索策略识别未新增专门机制（沿用既有 `business_knowledge`/`change_impact`/`gap_view` 候选来源）；E4-03 过度探索判定仅沿用既有停机/换向机制；任务书文本截断后的条款未执行。**结论口径不变**：相关基础机制已实施并通过本地验证，真实效果尚未通过独立对照证明。
+审核确认**仍成立的限制（未完成项）**：真实 Token/费用/耗时与独立对照（T5/T6、实验 A/B/D）未执行；REG-059～100 清单缺失无法逐条核对；宿主侧重新注册未执行；任务书文本截断后的条款未执行。原列出的 1038027 回放、E1-02 关系发现、E2-03 逐步中断、E4-02/E4-03 策略复盘已在 §14 补完。**结论口径不变**：相关基础机制已实施并通过本地验证，真实效果尚未通过独立对照证明。
+
+## 14. 本地可完成项补完（2026-12-26）
+
+| 任务 | 补完内容 | 验证 | 仍有限制 |
+|---|---|---|---|
+| E2-03 逐步执行与现场中断 | `task_pool.StepwiseExecutor` 复用 `plan_deterministic_batch`/`evaluate_batch_progress`；每步 `next_step()` 重算许可；`record()` 拒绝覆盖已写证据；异常/新入口/对象或数据变化/页面变化/结果不明即停；未执行步骤留 `not_run`；异常后意外执行记 `unexpected_executed` | `StepwiseExecutionTests` 3 项通过 | 真实浏览器通道的逐步中断仍需运行时接入核对；批后检查不冒充逐步中断 |
+| E4-02 低成本广度发现与重点深挖 | `exploration_runner.review_strategy` 识别五类策略缺口；缺输入记 `unchecked`；`evaluate_stop(..., strategy=...)` 有信号时返回 `stop=false`/`strategy_review_required`/`further_review_required` | `StrategyReviewTests` 3 项通过 | 只识别策略缺口，不代判缺陷或覆盖通过 |
+| E4-03 防止过度探索 | `exploration_runner.assess_deprioritization` 逐项核对六类有效条件；成本高、连续零缺陷单独拒绝；重要责任延后标 `deferred_not_dropped=true` | 同上（含成本/零缺陷反例） | 仅判定当前方向优先级，不自动扩范围 |
+| E1-02 业务关系发现 | `business_knowledge.discover_relations` 与 CLI `relations`：六类来源合并保留 `sources`/`basis`；全部 `verified_dependency=false`；通用词表单列 `generic_reminders`；缺来源写 `sources_missing` | `BusinessRelationDiscoveryTests` 2 项通过 | 均为待确认候选；历史缺陷模式只作提醒，不作本次缺陷结论 |
+| E5-03 历史需求 1038027 | `tests/test_history_1038027_replay.py` 3 项：复制名称与备注持久化两项独立义务经采集转台账分别保留实际值；数据×入口 12 格矩阵保留 11 格未观察且不当缺陷；样本分组确认 known_answer 回归非盲测 | `pytest tests/test_history_1038027_replay.py` 3 passed | 基于样本登记场景构造，非原始历史资料，不得作为独立盲测 |
+
+补完后本地回归：全仓 **2073 passed + 493 subtests（98.00s）**；观察器 JS 32 passed；受控交互 16 passed。真实平台对照与独立盲测仍缺条件，未编造数据。
 
 ## 结论口径
 
