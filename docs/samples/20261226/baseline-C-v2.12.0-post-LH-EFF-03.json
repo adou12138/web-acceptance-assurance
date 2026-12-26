@@ -1,9 +1,9 @@
 {
   "schema": "baseline-freeze/1",
   "tool_version": "1.0",
-  "frozen_at": "2026-12-26T16:01:52+08:00",
+  "frozen_at": "2026-12-26T16:10:17+08:00",
   "version": "2.12.0",
-  "commit": "31e6ba347f63ea7e7e46fbab21a1c12b8315dadd",
+  "commit": "62f2bc875b1e2038369e6372528bad80eda6b91f",
   "worktree_dirty": false,
   "commit_note": "commit 为冻结时 HEAD；worktree_dirty=true 表示冻结的树含未提交改动，树内容以 trees/tree_files 哈希为准",
   "python": "3.12.9",
@@ -14,11 +14,11 @@
       "file_count": 1
     },
     "references": {
-      "hash": "d6b3f8ea06626048bbeae33c29cb5b7a21221af0dcb21e93ffdfa82bc316fb2c",
+      "hash": "0728caef3feb4d00d178bc9e055b8715cf930a6257bd837a4fe3f1acff9bf9ab",
       "file_count": 34
     },
     "scripts": {
-      "hash": "51cf33c96d60d8d64a601b875930fb63ea90285510aad1b08610a19dd3396c91",
+      "hash": "dcb1eaf2e573edcdb80d483966d14c81574954551f04b8c87c5f9f3710ef210c",
       "file_count": 79
     }
   },
@@ -30,7 +30,7 @@
       "references/a11y-audit.md": "5f450e4ff3c55da595a2d2a86a106a782bae18d07f57133fc3690b1d38376325",
       "references/adversarial-testing.md": "05425b5990a47957d15c346c42afd75d8faec790b4f77b86329d3e7186eab5f3",
       "references/assertion-challenges.md": "b6e9ac2819b78356a7fd6f654814c8177eac4140a3c90135a8e9af72605d3128",
-      "references/autonomous-testing.md": "c910d9dc07e981c0019e12eb49130da1931d975608a57ec2d6c8d27ebfb36d08",
+      "references/autonomous-testing.md": "1a558b4af40a0e31d08f7dd40f99e170065eab01d5fe48a2878509b65c28c51d",
       "references/browser-connection.md": "2bd32e0cb99f5d3d988dabedeaad995e58551f2005f2b97292c36e42beaedae3",
       "references/bug-detection-map.md": "b9ce3712c42a5f4c537e15bde3b0d64bb7f50799a17670934de6c8092bc860db",
       "references/business-pitfalls.md": "043d88c4610142c5b5bd9f071ffb6f5169a1935f4d378e67a5b6696a5c1f5d65",
@@ -72,7 +72,7 @@
       "scripts/blind_eval.py": "d5ea76f7518f2b791f8ac8915f78784d1b04e1a0b1c67709b72baa00fd48bdce",
       "scripts/blockage_recovery.py": "0fbaa71ffabae33c369e8ef1ccac258de7f2fac094027bf4d1dd22d7ecf45621",
       "scripts/browser_observer.js": "a493472b332b2eca8124d534f4359e3bbf2785321b507a7a3dbeeb1132be3e0b",
-      "scripts/business_knowledge.py": "b7bc1357b6877860c8f1e89cd6cd01d3dedb58cfa6b7c9fb4e20a7fc092d854a",
+      "scripts/business_knowledge.py": "55a4fce86ab7af0ab6b1ab12cc8f6eb8ccc2cd00820057c639082c0300e32c32",
       "scripts/case_data.py": "cc24feee8bda79a5ab671aa99bf06c49882b390737baef4099244283fa243d32",
       "scripts/challenge_summary.py": "f94f7d7c7254c9300ce0c56533ebbe12936508dae4d0ef821cd68e37aa13afb3",
       "scripts/change_impact.py": "c49b8030dbb3e9dd322fe459376974cde5fb57a0ff9826918c07f95811fa0fbe",
@@ -91,7 +91,7 @@
       "scripts/eval_pack.py": "6fe7d9a31039f4e7e22460d3f443b50c42cb39b953e1b6e748f5c8a719058cbc",
       "scripts/execution_ledger.py": "bf59b6a8e29500d3e494673cae50059803d3b1a14b70177a8f259350173b4915",
       "scripts/exploration_expand.py": "c881427cb6b521d226eda26d3e6955007503f052d2043d9c62cd9c3076a586ab",
-      "scripts/exploration_runner.py": "84850ed46a65f0abc068704fd4944b42626b1933921903771cb22ac185798fea",
+      "scripts/exploration_runner.py": "4e2470ff968b17b945e7670271256300834ab14c527d8d58f145018b9453e8d1",
       "scripts/exploration_state.py": "4506cbe28f478fdfa90be6c03e595c1155ce0b6615c3c4321b5c59497c1eef0c",
       "scripts/feedback_triage.py": "bd479a402baef0f6702bb96061015337f3a2e55bb6973e63f631d13eee2ec3c8",
       "scripts/finding_summary.py": "bd10bfeda5cb283e5161cf68d5c954b931ee4092bd12b1954e3ace428455c124",
@@ -136,7 +136,7 @@
       "scripts/runtime_probe.py": "dab00468dd87c0bc3250029694301f1d459bfc40e835abba7607a53c320f70e2",
       "scripts/state_fingerprint.py": "4d9b16726726d2147d8d56602ccb2afab31a5dfdb53e51c549aa31c3ce51483b",
       "scripts/state_matrix.py": "da7e6bfb88d35e4e1a207f76bc5277208a5f4cb092637f2bd382cada6695c46c",
-      "scripts/task_pool.py": "a66352337cfcf91159531841be003a0d3e9fd00671a7f270ea61691da281fa39",
+      "scripts/task_pool.py": "39c658fec42fc805756b51626f37ce34cefd219fc7a4547f73fb1e566db7f244",
       "scripts/threshold_calibration.py": "ce067eedfae4e30774c52a78969803da26294b9450ff2e9a5a2cded864a52d41",
       "scripts/trace_matrix.py": "3a21469cde1ca9efa7545ec7e5499b515f1c9e1825ea4cdf15540cf749bc9bd8",
       "scripts/ui_measure.js": "21208a05b22197dc2213e0cb9f006c76b025973a2deb0639aedfdade966b56c4",
@@ -154,8 +154,8 @@
   },
   "scoring_rules_sha256": "7d2856ed27550ddf5fe6e39063e72a14c22451faf16387c53fb63549997d9bad",
   "tests": {
-    "passed": 2062,
-    "note": "C：v2.12.0 整改后候选（LH-EFF-03 与复核修订，提交 31e6ba3 干净树）；2062 passed + 493 subtests（含受控交互16场景与 REG-101~120）；提示词 25591 字节；不代表检出能力"
+    "passed": 2073,
+    "note": "C：v2.12.0 候选（LH-EFF-03 与本地补完 E1-02/E2-03/E4-02/E4-03/E5-03，提交 62f2bc8 干净树）；2073 passed + 493 subtests（含受控交互16场景、REG-101~120、1038027回放3项）；提示词 25591 字节；不代表检出能力"
   },
   "samples": {
     "counts": {

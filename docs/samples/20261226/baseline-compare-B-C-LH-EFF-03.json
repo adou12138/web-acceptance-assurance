@@ -17,7 +17,9 @@
     ],
     "scripts": [
       "scripts/browser_observer.js",
+      "scripts/business_knowledge.py",
       "scripts/eval_compare.py",
+      "scripts/exploration_runner.py",
       "scripts/observation_bridge.py",
       "scripts/run_cost.py",
       "scripts/task_pool.py"
