@@ -36,7 +36,7 @@ REG-118,E5-04 风险反例,新增校验要求模型重复维护事实,test_lh_ef
 REG-119,E5-04 风险反例,业务推理被固定模板替代,test_lh_eff_03 test_risk_hypothesis_prompts_are_business_judgements_not_templates,十项判断提示与五要素成文；业务知识选择仅给候选；模型真实执行未对照,通过（机制/受控级）,tests/test_lh_eff_03.py 等,不将单元或受控证据等同于真实业务效果
 REG-120,E5-04 风险反例,多次未发现缺陷仍有重要新信息提前认定充分,test_lh_eff_03 test_stop_condition_does_not_call_zero_defect_rounds_enough；LIVE-11,零增量/未处置候选均不得判收敛或完成,通过（机制/受控级）,tests/test_lh_eff_03.py 等,不将单元或受控证据等同于真实业务效果
 HIST-1037802,E5-03 历史回放,悬浮文案/富文本/移动端入口,tests/test_adjudication_delivery.py；test_closed_loop_stages.py；test_autonomous_upgrade.py,存在回归保护，原有断言通过,通过（原有保护保留）,历史样本 known_answer=true,不得作为独立盲测
-HIST-1037937,E5-03 历史回放,正式用例/探索清单/原始观察/执行台账,tests/test_closed_loop_stages.py；baseline 样本登记,存在回归保护，全量通过,通过（原有保护保留）,历史样本 known_answer=true,不得作为独立盲测
+HIST-1037937,E5-03 历史回放,正式用例/探索清单/原始观察/执行台账,tests/test_history_1037937_replay.py（五项特别检查，30/7/17 合成模拟夹具 6 项）；tests/test_closed_loop_stages.py；baseline 样本登记,五项特别检查在合成夹具上通过（30 条正式任务未计完成；7 条探索任务保留；17 条观察均有复核去向；缺授权不越权；完整授权下可执行任务未全部阻塞）；原有保护通过,通过（原有保护保留）,history-known-answer（非独立盲测）,原始历史资料与执行台账不在仓库；30/7/17 为合成模拟夹具，不是原始历史回放，不得作为独立盲测或检出证明
 HIST-1037842,E5-03 历史回放,阻塞恢复/实际补测/真机与仿真区分,tests/test_closed_loop_stages.py,存在回归保护，全量通过,通过（原有保护保留）,历史样本 known_answer=true,不得作为独立盲测
 HIST-1038027,E5-03 历史回放,名称复制/备注持久化/数据与入口组合,tests/test_history_1038027_replay.py（3 项：独立义务保留、数据×入口矩阵、样本分组）,3 passed；名称与备注两项独立结果入台账；未观察 11 格不当缺陷,通过（专用回放保护已补）,tests/test_history_1038027_replay.py,基于样本登记场景构造，非原始历史资料，不得作为独立盲测
 EXP-A,E5-05 对照实验,同等质量下 A/B/C 成本,无真实平台 Token/费用/耗时数据,未获取,尚未实测,docs/samples/20261226/砺衡-质量与成本新旧版本对照.csv,不得编造节省比例

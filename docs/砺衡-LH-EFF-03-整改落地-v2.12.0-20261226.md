@@ -217,8 +217,14 @@ docs/samples/20261226：新增 `baseline-B-…pre-LH-EFF-03.json`、`baseline-C-
 | E4-03 防止过度探索 | `exploration_runner.assess_deprioritization` 逐项核对六类有效条件；成本高、连续零缺陷单独拒绝；重要责任延后标 `deferred_not_dropped=true` | 同上（含成本/零缺陷反例） | 仅判定当前方向优先级，不自动扩范围 |
 | E1-02 业务关系发现 | `business_knowledge.discover_relations` 与 CLI `relations`：六类来源合并保留 `sources`/`basis`；全部 `verified_dependency=false`；通用词表单列 `generic_reminders`；缺来源写 `sources_missing` | `BusinessRelationDiscoveryTests` 2 项通过 | 均为待确认候选；历史缺陷模式只作提醒，不作本次缺陷结论 |
 | E5-03 历史需求 1038027 | `tests/test_history_1038027_replay.py` 3 项：复制名称与备注持久化两项独立义务经采集转台账分别保留实际值；数据×入口 12 格矩阵保留 11 格未观察且不当缺陷；样本分组确认 known_answer 回归非盲测 | `pytest tests/test_history_1038027_replay.py` 3 passed | 基于样本登记场景构造，非原始历史资料，不得作为独立盲测 |
+| E5-03 历史需求 1037937 特别检查 | `tests/test_history_1037937_replay.py` 6 项（合成模拟夹具）：30 条正式任务未执行前不计完成；7 条探索任务全部保留；17 条观察均有候选去向且闭环审计通过；缺授权/禁止写入不越权且不能绑定执行；完整授权下只读与可恢复写入任务均可执行；样本登记为 known_answer 开发样本非盲测 | `pytest tests/test_history_1037937_replay.py` 6 passed | 原始历史资料与执行台账不在仓库；30/7/17 为合成模拟夹具，不是原始历史回放，不得作为独立盲测或检出证明 |
 
 补完后本地回归：全仓 **2073 passed + 493 subtests（98.00s）**；观察器 JS 32 passed；受控交互 16 passed。真实平台对照与独立盲测仍缺条件，未编造数据。
+新增 1037937 合成回放 6 项后：全仓 **2079 passed + 493 subtests（106.51s）**。
+
+## 15. 任务书未见部分复核
+
+对分享文件（`lh_shared_20261226_142124.txt`）再次从链接下载核对：文件 67,381 字节、30,000 个字符、2,281 行，恰好在 30,000 字符处止于第 14 章第 13 条中途（“评测必须比较具体缺陷集合、严重程度及已验证影响范围，”），第 14 章第 13 条后半句及其后可能存在的指令条款不在文件内；同目录、下载/桌面/文档及共享空间也未找到其他副本。已见条款（第 1–13 章与第 14 章第 1–13 条）均已对照，剩余未完成项见 §10/§13.4；截断部分未执行、未宣称。
 
 ## 结论口径
 
