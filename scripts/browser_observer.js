@@ -443,13 +443,13 @@
     const ownCapture = captureLimits === null;
     if (ownCapture) captureLimits = newCapture();
     try {
-      return evaluateFactsCore(facts, options, parsed, ownCapture);
+      return evaluateFactsCore(facts, options, parsed);
     } finally {
       if (ownCapture) captureLimits = null;
     }
   }
 
-  function evaluateFactsCore(facts, options, parsed, ownCapture) {
+  function evaluateFactsCore(facts, options, parsed) {
     const elements = facts.elements.map(elementMetadata);
     const attackSurface = normalizeAttackSurface(facts.attackSurface);
     const scan = facts.scan;
@@ -555,7 +555,6 @@
   }
 
   function collectCore(options = {}) {
-    validateOptions(options);
     if (typeof document === 'undefined' || typeof window === 'undefined') throw new Error('collect需要浏览器document和window');
     const doc = document;
     const win = window;

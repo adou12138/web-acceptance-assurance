@@ -130,7 +130,8 @@ def classify_permit(task):
     if not isinstance(task, dict):
         raise ValueError("task 必须是对象")
     auth = task.get("authorization")
-    decision = auth.get("decision") if isinstance(auth, dict) else None
+    decision = (auth.get("decision") if isinstance(auth, dict)
+                else _text(auth) if isinstance(auth, str) else None)
     if decision == "denied" or task.get("prohibited") is True or task.get("execution_allowed") is False:
         reason = (auth.get("reason") if isinstance(auth, dict) else None) or "存在明确禁止执行条件"
         return {"state": "denied", "reason": reason, "source": "authorization"}
@@ -141,12 +142,13 @@ def classify_permit(task):
         return {"state": "state_unknown",
                 "reason": "存在结果未知或未核副作用，须先核对当前状态，不能直接执行或重放",
                 "source": "result_state"}
-    if not isinstance(auth, dict) or not decision:
+    if not decision:
         return {"state": "not_assessed", "reason": "尚未完成授权判断（缺少 authorization.decision）",
                 "source": "authorization"}
     if decision != "allowed":
         return {"state": "planning_only",
-                "reason": _text(auth.get("reason")) or "授权未放行，只能规划不能执行",
+                "reason": (_text(auth.get("reason")) if isinstance(auth, dict) else None)
+                or "授权未放行，只能规划不能执行",
                 "source": "authorization"}
     gate = task.get("gate") if isinstance(task.get("gate"), dict) else None
     precondition = task.get("precondition")

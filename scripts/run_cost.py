@@ -114,8 +114,10 @@ def _aggregate(rows, wall_ms=None):
             "measured_records": len(measured_vals),
             "estimated_records": len(estimated_vals),
             "missing_measured_records": missing_measured,
-            "scope_note": ("局部测量不得当作整体实测" if completeness == "partial"
-                           else None if completeness == "complete" else "无该字段实测值"),
+            "scope_note": {"complete": None,
+                           "partial": "局部测量不得当作整体实测",
+                           "estimated": "仅有估算值，与实测分列",
+                           "unavailable": "无该字段实测值（不可获取）"}[completeness],
             "available": bool(measured_vals or estimated_vals),
         }
 
@@ -159,11 +161,9 @@ def _aggregate(rows, wall_ms=None):
     defects = totals["valid_defects"]
     defects_complete = counter_completeness["valid_defects"] == "complete"
     unit = {}
-    for label, numerator, kind, complete in (
-            ("cost_per_valid_defect", cost["measured"],
-             "measured" if cost["completeness"] in ("complete", "partial") else cost["measurement_kind"],
-             cost["completeness"] == "complete"),
-            ("tokens_per_valid_defect", tokens_measured if tokens_kind == "measured" else None, tokens_kind,
+    for label, numerator, complete in (
+            ("cost_per_valid_defect", cost["measured"], cost["completeness"] == "complete"),
+            ("tokens_per_valid_defect", tokens_measured if tokens_kind == "measured" else None,
              tokens_completeness == "complete")):
         if numerator is None:
             unit[label] = {"value": None, "reason": "分子不可获取或未实测"}

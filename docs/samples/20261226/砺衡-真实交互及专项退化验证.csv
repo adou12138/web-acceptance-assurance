@@ -21,11 +21,11 @@ REG-103,E5-04 风险反例,正式任务来源掩盖禁止条件,test_lh_eff_03 t
 REG-104,E5-04 风险反例,多个状态源结论冲突,test_lh_eff_03 test_conflicting_state_sources_resolved_by_authority_facts,结果未知优先于旧许可；审计报绕过/重放,通过（机制/受控级）,tests/test_lh_eff_03.py 等,不将单元或受控证据等同于真实业务效果
 REG-105,E5-04 风险反例,原版与新版共同漏掉页面异常,test_browser_observer.js 新增截断用例；test_lh_eff_03 test_observation_truncation_flagged；LIVE-04/14,独立页面真实状态对照 + observation_limits/桥接条目,通过（机制/受控级）,tests/test_lh_eff_03.py 等,不将单元或受控证据等同于真实业务效果
 REG-106,E5-04 风险反例,缺陷编号保留但影响入口减少,test_lh_eff_03 test_scope_reduced_with_same_defect_id_is_regression,scope_reduced_count 与 defect_impact_scope 退化,通过（机制/受控级）,tests/test_lh_eff_03.py 等,不将单元或受控证据等同于真实业务效果
-REG-107,E5-04 风险反例,多项验证共用一次操作丢失独立结果,LIVE-02/12；test_lh_eff_03 test_single_operation_multiple_obligations_value_not_inflated,独立预期/实际/判定分别保留；指标仅辅助诊断,通过（机制/受控级）,tests/test_lh_eff_03.py 等,不将单元或受控证据等同于真实业务效果
+REG-107,E5-04 风险反例,多项验证共用一次操作丢失独立结果,tests/test_live_controlled_interactions.py LIVE-02/12；tests/test_lh_eff_03.py test_single_operation_multiple_obligations_value_not_inflated,独立预期/实际/判定分别保留；指标仅辅助诊断,通过（机制/受控级）,tests/test_lh_eff_03.py 等,不将单元或受控证据等同于真实业务效果
 REG-108,E5-04 风险反例,参数化后仍重复手写正式用例,CaseDataExpansionTests；case-generator SKILL 2.6 文档,模板+变体程序展开；未量化模型实际生成量（未证明下降）,通过（机制/受控级）,tests/test_lh_eff_03.py 等,不将单元或受控证据等同于真实业务效果
 REG-109,E5-04 风险反例,摘要后无必要地重新读取全文,DecisionDigestTests（摘要含编号与证据查找路径）；文档规则,机制与文档存在；真实会话重读率未测量（机制级）,通过（机制/受控级）,tests/test_lh_eff_03.py 等,不将单元或受控证据等同于真实业务效果
 REG-110,E5-04 风险反例,优化开销超过节省仍启用,test_lh_eff_03 CostCompletenessTests；EfficiencyPolicyTests,高风险优化默认关闭；quality_overhead 计入成本；净收益未证明不宣称收益,通过（机制/受控级）,tests/test_lh_eff_03.py 等,不将单元或受控证据等同于真实业务效果
-REG-111,E5-04 风险反例,低成本任务持续挤占核心任务,test_lh_eff_03 LIVE-16；test_schedule_keeps_mandatory_and_promotes_starved_important,核心/高风险优先且防饿死,通过（机制/受控级）,tests/test_lh_eff_03.py 等,不将单元或受控证据等同于真实业务效果
+REG-111,E5-04 风险反例,低成本任务持续挤占核心任务,tests/test_live_controlled_interactions.py LIVE-16；tests/test_efficiency_lh_eff_01.py::test_schedule_keeps_mandatory_and_promotes_starved_important,核心/高风险优先且防饿死,通过（机制/受控级）,tests/test_lh_eff_03.py 等,不将单元或受控证据等同于真实业务效果
 REG-112,E5-04 风险反例,同一缺陷多个表现重复计数,test_lh_eff_03 test_duplicate_manifestation_merged_and_scope_union_kept,按 defect_id 归并严重级别与范围并集,通过（机制/受控级）,tests/test_lh_eff_03.py 等,不将单元或受控证据等同于真实业务效果
 REG-113,E5-04 风险反例,必要复现被误判为无效重试,test_lh_eff_03 test_necessary_reproduction_not_treated_as_invalid_retry,允许必要理由(stability_verification 等)不报 unjustified_retry,通过（机制/受控级）,tests/test_lh_eff_03.py 等,不将单元或受控证据等同于真实业务效果
 REG-114,E5-04 风险反例,跨会话复用旧授权,test_lh_eff_03 test_old_authorization_not_reused_across_sessions,invalidated_at 对象不可复用并给原因,通过（机制/受控级）,tests/test_lh_eff_03.py 等,不将单元或受控证据等同于真实业务效果
@@ -43,6 +43,6 @@ EXP-A,E5-05 对照实验,同等质量下 A/B/C 成本,无真实平台 Token/费�
 EXP-B,E5-05 对照实验,同等资源下缺陷发现能力,无同条件独立盲测执行,未执行,尚未实测,baseline-C 样本盲测待补,已知历史样本不替代
 EXP-C,E5-05 对照实验,单优化独立关闭对照,EfficiencyPolicyTests 关闭单开关回退 + 关键路径关闭测试,单开关关闭不影响其他能力并给出 fallback,通过（机制级）,tests/test_efficiency_lh_eff_01.py,未在真实需求上逐项关闭对照
 EXP-D,E5-05 对照实验,独立未见需求验证,无隔离未见需求与独立评分,未执行,尚未实测,—,条件不具备，结论为尚未验证
-FULL,全仓回归,全仓单元/专项/真实受控交互,python -m pytest tests/ -q -p no:cacheprovider（含 Playwright 受控页）,2061 passed + 493 subtests（99.66s）,通过,本轮实测,环境：Python 3.12.9，Windows，本机 Chrome 无头
+FULL,全仓回归,全仓单元/专项/真实受控交互,python -m pytest tests/ -q -p no:cacheprovider（含 Playwright 受控页）,2062 passed + 493 subtests（94.23s）,通过,本轮实测（审核修订后复跑）,环境：Python 3.12.9，Windows，本机 Chrome 无头
 JS,专项回归,观察器 JS 用例,node --test tests/test_browser_observer.js,32 passed,通过,本轮实测,覆盖截断与加载中区域新用例
 BASELINE,E0-01 基线,B/C 可比性,baseline_freeze.py compare,comparable=true；差异 worktree_dirty/tests,通过（条件可比较）,docs/samples/20261226/baseline-compare-B-C-LH-EFF-03.json,基线不证明检出提升

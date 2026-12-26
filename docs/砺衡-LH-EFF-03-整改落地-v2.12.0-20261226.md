@@ -80,7 +80,7 @@ docs/samples/20261226：新增 `baseline-B-…pre-LH-EFF-03.json`、`baseline-C-
 
 | 能力 | 真实消费证据 |
 |---|---|
-| 许可六态 | `task_pool` 规划/审计直接调用；LIVE-09/10 受控页面受阻与继续执行对照；`test_lh_eff_03.py` 18 项 |
+| 许可六态 | `task_pool` 规划/审计直接调用；LIVE-09/10 受控页面受阻与继续执行对照；`test_lh_eff_03.py` 19 项 |
 | 成本完整性四态 | `run_cost.summarize` 实测输出 partial/complete 与 null 单位成本；`CostCompletenessTests` |
 | 影响范围比较 | `eval_compare.compare_runs` 输出 `scope_reduced_count`、`impact_scope_retention_rate`、`defect_impact_scope`；`EvalScopeTests` |
 | 观察完整性 | 真实 Chrome 采集 `observation_limits`；`observation_bridge.build_items` 生成 `OBS-observation-limits`；LIVE-04/14 |
@@ -91,10 +91,10 @@ docs/samples/20261226：新增 `baseline-B-…pre-LH-EFF-03.json`、`baseline-C-
 
 ## 9. 真实验证结果（13.1-9）
 
-- 全仓：`python -m pytest tests/ -q -p no:cacheprovider` → **2061 passed + 493 subtests（99.66s）**
+- 全仓：`python -m pytest tests/ -q -p no:cacheprovider` → **2062 passed + 493 subtests（94.23s）**
 - 观察器 JS：`node --test tests/test_browser_observer.js` → **32 passed**
 - 受控交互：`tests/test_live_controlled_interactions.py` → **16 passed**（LIVE-01～16，无头 Chrome 实际点击/输入/悬浮/延迟加载）
-- 专项：`tests/test_lh_eff_03.py` → **18 passed**；`test_efficiency_lh_eff_01.py` 62 passed
+- 专项：`tests/test_lh_eff_03.py` → **19 passed**；`test_efficiency_lh_eff_01.py` 62 passed
 - 基线：`baseline_freeze.py compare` B vs C → `comparable=true`，差异仅 `worktree_dirty` 与 `tests`
 - 真实 Token/费用/耗时、独立盲测（T5/T6）、实验 A/B/D **均未执行**，结论为“尚未证明/未获取”，未编造任何节省比例。
 
@@ -105,7 +105,7 @@ docs/samples/20261226：新增 `baseline-B-…pre-LH-EFF-03.json`、`baseline-C-
 3. 真实会话的 Token/时间/交互次数/重复读取量无数据；无法证明 E3 的“可复现下降”，也无法证明 B0/E5-05 的成本收益。
 4. 受控页面为自建样本（T4），不能代表生产系统的权限、跨系统数据与兼容矩阵；页面观察未在真实复杂页面上三方对照。
 5. `observation_limits` 为新增输出，真实调用方（MCP 采集链路）是否全部透传需在真实运行中确认；当前 CLI 与测试已覆盖。
-6. C 基线冻结时工作树未提交（`worktree_dirty=true`），提交后哈希一致，但正式发版前应重新冻结干净树。
+6. C 基线首次冻结时工作树未提交（`worktree_dirty=true`）；已在内容提交后的干净树重新冻结（`worktree_dirty=false`），提交号与测试数见 `baseline-C-v2.12.0-post-LH-EFF-03.json`。
 7. 部分许可/审计行为依赖任务字典提供 `gate`/`precondition`；旧数据缺失时仅降级为 `authorized` 披露，不会自动放行到批量步骤，但需要真实旧任务回放核对。
 
 ## 11. 保留、关闭、合并或回退建议（13.1-11）
@@ -140,7 +140,7 @@ docs/samples/20261226：新增 `baseline-B-…pre-LH-EFF-03.json`、`baseline-C-
 | 新增计划外有效缺陷 | 未获取 | 未获取 | 未获取 | 无真实自主探索运行 |
 | 误报占比 | 未获取 | 未获取 | 未获取 | 无独立复核样本 |
 | 不必要人工介入 | 未获取 | 未获取 | 未获取 | 无真实执行轨迹 |
-| 全仓本地测试（机制参考，非质量结论） | 1965 passed | 2026 passed | 2061 passed + 493 subtests | 本轮 pytest 实测 |
+| 全仓本地测试（机制参考，非质量结论） | 1965 passed（历史冻结记录） | 2026 passed | 2062 passed + 493 subtests | 本轮 pytest 实测 |
 
 完整逐项说明见 `docs/samples/20261226/砺衡-质量与成本新旧版本对照.csv`。
 
@@ -159,7 +159,7 @@ docs/samples/20261226：新增 `baseline-B-…pre-LH-EFF-03.json`、`baseline-C-
 | 修改范围针对性回归 | 通过（受影响测试文件逐项回归） |
 | 原有专项回归 | 通过（LH-EFF-01 专项 62 项等） |
 | 本轮新增风险反例 | 通过（REG-101～120） |
-| 全仓测试 | 通过（2061 passed + 493 subtests） |
+| 全仓测试 | 通过（2062 passed + 493 subtests） |
 | 真实上下游产物串联 | 通过（observer→bridge；collection→ledger；eval/baseline） |
 | 历史业务材料回放 | 部分（1037802/1037937/1037842 有既有测试；1038027 缺专用用例，已披露） |
 | 本地受控页面实际交互 | 通过（LIVE-01～16） |
@@ -170,10 +170,24 @@ docs/samples/20261226：新增 `baseline-B-…pre-LH-EFF-03.json`、`baseline-C-
 | 文档及脚本回链 | 通过（README/references 清单校验） |
 | 分发包必要资源可用性 | 通过（业务域模型已入 `references/`；打包校验见构建记录） |
 | 专家清单及兼容清单 | 通过（`validate_manifest.py`） |
-| Git 差异格式及非预期改动 | 已核对（仅预期文件；JS 测试文件 CRLF 仅显示噪声） |
-| 专家规范校验及本地重新注册 | 按项目规范执行并如实记录于提交说明 |
-| 最终候选版本冻结 | C 基线已冻结（提交前快照） |
+| Git 差异格式及非预期改动 | 通过（复核发现 8 个文件被写成 CRLF 造成噪声 diff，已统一恢复 LF；提交后 diff 仅实质改动） |
+| 专家规范校验及本地重新注册 | 本地清单/打包校验通过；宿主侧重新注册未执行（需在专家中心按更新流程完成） |
+| 最终候选版本冻结 | C 基线已在提交后干净树重新冻结 |
 | 条件允许时独立未见需求对照 | 未执行（条件不具备，结论为尚未验证） |
+
+## 13.5 复核审核发现与修订（本轮审核）
+
+对首轮提交（`5cfa3b2`）按方案和项目目的再次审核后，发现并当场修掉：
+
+| 编号 | 问题 | 修订 |
+|---|---|---|
+| R-1 | 8 个文件（4 个既有脚本、3 个测试/夹具、1 个新测试）被写成 CRLF，导致提交 diff 含约 4700 行纯换行噪声，违背方案 13.4“Git 差异格式及非预期改动”检查 | 统一恢复/保持 LF；提交后 `git diff 7ea484e` 仅剩实质改动 |
+| R-2 | 旧任务 `authorization` 为字符串（如 `"allowed"`）时 `classify_permit` 误判为 `not_assessed`，合法只读任务会被跳过批量 | 兼容字符串授权；新增 `test_string_authorization_remains_compatible`（19 项专项） |
+| R-3 | `browser_observer.js` 重复调用 `validateOptions`、`evaluateFactsCore` 带未使用参数 | 删除重复校验与无效参数，行为不变 |
+| R-4 | `run_cost` 的 `scope_note` 对 estimated/unavailable 文案不准确；`unit_cost` 循环含未用变量 | 修正文案并清理变量 |
+| R-5 | 复核文档与 CSV 中两处用例文件名写错（LIVE-02/12/16 被写成 `test_lh_eff_03`）、C 列仍写“工作树”、13.4“CRLF 仅 JS 测试文件噪声”的表述不实 | 修正 CSV 引用与文档口径（如实写明宿主侧注册未执行） |
+
+审核确认**仍成立的限制（未完成项）**：真实 Token/费用/耗时与独立对照（T5/T6、实验 A/B/D）未执行；REG-059～100 清单缺失无法逐条核对；1038027 缺专用可执行回放用例；E1-02 业务关系发现与 E4-02 探索策略识别未新增专门机制（沿用既有 `business_knowledge`/`change_impact`/`gap_view` 候选来源）；E4-03 过度探索判定仅沿用既有停机/换向机制；任务书文本截断后的条款未执行。**结论口径不变**：相关基础机制已实施并通过本地验证，真实效果尚未通过独立对照证明。
 
 ## 结论口径
 

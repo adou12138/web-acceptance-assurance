@@ -103,6 +103,16 @@ class PermitSemanticsTests(unittest.TestCase):
         self.assertEqual(by_policy["decision"], "denied")
         self.assertIn("禁止", by_policy["reason"])
 
+    def test_string_authorization_remains_compatible(self):  # 旧任务 authorization 为字符串
+        self.assertEqual(tp.classify_permit(_task(id="S-A", authorization="allowed"))["state"],
+                         "executable")
+        self.assertEqual(tp.classify_permit(_task(id="S-D", authorization="denied"))["state"],
+                         "denied")
+        self.assertEqual(tp.classify_permit(_task(id="S-P", authorization="approval_required"))["state"],
+                         "planning_only")
+        self.assertEqual(tp.classify_permit(_task(id="S-N", authorization=None))["state"],
+                         "not_assessed")
+
 
 class CostCompletenessTests(unittest.TestCase):
     def _records(self):
