@@ -345,7 +345,8 @@ EXP ID；目标风险；范围/排除项；环境/角色/数据；时间盒与�
 先给“本轮范围内技术结论：通过/不通过/待核实”及直接依据，紧接关键遗留风险、影响面和建议动作，再列：
 
 - 本次需求、目标环境与版本、已测范围及链路模式。
-- 计划 TC、PASS、FAIL、BLOCKED、NOT_RUN、SKIPPED 数量，重试/波动项单列；总数按 ID 去重。
+- 计划 TC、PASS、FAIL、BLOCKED、NOT_RUN、SKIPPED 数量，重试/波动项单列；总数按 ID 去重。Markdown 整体状态另起一行写 `整体用例状态：1 PASS / 0 FAIL / 0 BLOCKED / 0 NOT_RUN / 0 SKIPPED`（数字取同轮台账摘要），供 `report_consistency.py` 对账。专项子集标明范围，不使用整体状态行。交付前执行 `python scripts/report_consistency.py --workspace <同轮目录> --enforce`，核实实际命中整体状态；缺摘要、未匹配或零检查不等于核对通过。
+- 使用 `collection_to_ledger.py` 转换时，多断言用例的通过结论须在独立裁决输入 `--outcomes` 对应观察 ID 下提供 `assertions`（每项 `check`、`actual` 文本、`matched` 布尔值），不得把裁决写进原始采集记录。仅有总体结论时保留缺口。复盘反馈按“原判据、历史观察、遗漏位置、正反例”登记；用新的真实报告检验能识别错误，也能识别正确记录。
 - 执行率、已执行通过率、需求证据覆盖率、需求满足率，给出分子/分母，零分母用 N/A。
 - **攻击面（报告首屏必列，优先于通过率）**：非正向路径条数与占比，按组拆分——功能逻辑（boundary/exception/permission/combo）、界面与文案（ui_content/usability/accessibility）、数据与回归（data_consistency/regression）；被打破的失效假设数、独立判据占比、方法多样性、`designed_probe` 与 `incidental` 的缺陷构成、有效缺陷/每百探针。数据取自 `scripts/attack_coverage.py`，不得手写；缺口（`gaps`）逐条原样呈现。
 - **第 4 类披露（按 5.8 披露页口径）**：`ATK-` 登记数/命中数/未破数、`OBS-` 游离观察数、计划外 SURF 数。三项只披露不评分，分母为零写"不适用"。

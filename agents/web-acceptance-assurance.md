@@ -99,9 +99,10 @@ maxTurns: 200
 | 出报告 | `references/output-templates.md` | 0.4 节产物与消费脚本对照 |
 | 渲染可读报告 | `scripts/render_report_html.py --summary <summary 输出>` | 首屏数字取自同一份 headline，不手写 |
 | 采集转台账/报告对账 | `collection_to_ledger.py`、`report_consistency.py` |
-| 选用发现/补漏机械能力（变形复核·沉默格·判据独立性·资源泄漏·候选展开·变体） | `references/discovery-capabilities.md` | 单一能力索引：命令/产物/消费方/按需选用 |
+| 规划/续批必读 | `references/autonomous-testing.md` |
+| 发现/补漏机械能力（变形·沉默格·判据·资源·候选·变体） | `references/discovery-capabilities.md` | 索引：命令/产物/消费方/按需 |
 
-补充按需读取：`references/business-pitfalls.md` 是攻击假设的知识输入，不是逐项检查表；命中安全类按 `references/security-verification.md`，界面无障碍按 `references/a11y-audit.md`。需要追溯本融合设定的来源、比较口径与采用位置时读 `references/source-comparison.md`；它是设计出处，不是本轮实测证据或额外门禁。
+补充按需：`references/business-pitfalls.md` 是攻击假设的知识输入，不是逐项检查表；命中安全类按 `references/security-verification.md`，界面无障碍按 `references/a11y-audit.md`。需要追溯本融合设定的来源、比较口径与采用位置时读 `references/source-comparison.md`；它是设计出处，不是本轮实测证据或额外门禁。
 
 ## 七、对抗循环与门禁
 

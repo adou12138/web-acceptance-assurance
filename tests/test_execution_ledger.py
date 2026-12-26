@@ -39,6 +39,27 @@ class ExecutionLedgerTests(unittest.TestCase):
     def report(self, bugs=None):
         return self.tool.summarize(self.workspace, self.design, self.context, bugs)
 
+    def test_pool_recomputes_after_interruption_and_readback(self):
+        sys.path.insert(0, str(SCRIPT.parent))
+        try:
+            import task_pool
+        finally:
+            sys.path.pop(0)
+        obs = [{'id':'O','observed_behavior':'旧值','evidence_paths':[str(self.evidence)]}]
+        def pool():
+            return task_pool.resume_pool(self.design, {}, [], {}, self.workspace, self.context,
+                                         obs, {'O':{'expected':'新值','basis':'需求'}})
+        self.begin()
+        self.assertEqual(pool()['needs_reconcile'], ['TC-NAME-001'])
+        self.finish()
+        view = pool()
+        self.assertEqual(view['counts']['done'], 1)
+        self.assertEqual(view['counts']['review'], 1)
+        self.assertFalse(view['needs_reconcile'])
+        self.context['application_version'] = 'different'
+        with self.assertRaises(ValueError):
+            pool()
+
     def test_init_has_no_synthetic_pass_or_bug(self):
         report = self.report()
         self.assertEqual(report["counts"]["NOT_RUN"], 2)

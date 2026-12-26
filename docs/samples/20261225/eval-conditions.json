@@ -1,0 +1,8 @@
+{
+  "task_set_sha256": "pending-frozen-blind-task-pack",
+  "environment": "pending-frozen-blind-environment",
+  "authorization": "pending-frozen-blind-authorization",
+  "scoring_rules_sha256": "7d2856ed27550ddf5fe6e39063e72a14c22451faf16387c53fb63549997d9bad",
+  "model": "pending-frozen-eval-model",
+  "status": "草案：盲测题目包、环境、授权与模型尚未冻结；冻结前不得据本基线比较检出能力"
+}

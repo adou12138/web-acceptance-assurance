@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import collection_to_ledger as c2l  # noqa: E402
 import execution_ledger as el  # noqa: E402
+import report_consistency as rc  # noqa: E402
 
 ROOT_EXAMPLE = ROOT / "examples" / "cases-example.json"
 
@@ -75,6 +76,57 @@ class CollectionToLedgerTests(unittest.TestCase):
         return c2l.adapt(self.ws, self.cases_path, records, self.context_path,
                          outcomes_path=outcomes, round_id="R1")
 
+    def test_history_simulation_is_not_promoted(self):
+        rec = self.rec("OBS-DATE")
+        rec.update(evidence_grade="E2", observed={"page": "移动仿真日期已选，真机未验证"})
+        report, summary = self.run_adapter(self.records([rec]), self.outcomes({rec["id"]: "held"}))
+        event = el.read_events(self.ws / "runs" / "R1")[-1]
+        self.assertEqual(event["evidence_grade"], "E2")
+        self.assertEqual(summary["counts"]["BLOCKED"], 1)
+        self.assertTrue(report["gaps"])
+
+    def test_history_one_observation_cannot_certify_two_checks(self):
+        design = _design()
+        case = design["testcases"][0]
+        case["assertions"] = [dict(case["assertions"][0], check=check)
+                              for check in ("格式清单正确", "悬浮文案为下载此报告")]
+        self.cases_path.write_text(json.dumps(design), encoding="utf-8")
+        rec = self.rec("OBS-HOVER", tc=case["id"])
+        rec["observed"] = {"formats": 4, "tooltip": "下载报告"}
+        _, summary = self.run_adapter(self.records([rec]), self.outcomes({rec["id"]: "held"}))
+        self.assertEqual(summary["counts"]["PASS"], 0)
+
+    def test_history_explicit_results_can_certify_two_checks(self):
+        design = _design()
+        case = design["testcases"][0]
+        checks = ["格式清单正确", "悬浮文案为下载此报告"]
+        case["assertions"] = [dict(case["assertions"][0], check=c) for c in checks]
+        self.cases_path.write_text(json.dumps(design), encoding="utf-8")
+        rec = self.rec("OBS-ALL", tc=case["id"])
+        details = [{"check": c, "actual": v, "matched": True}
+                   for c, v in zip(checks, ["四种格式", "下载此报告"])]
+        outcome = dict(id=rec["id"], hypothesis_outcome="held", evidence_grade="E1", assertions=details)
+        path = self.ws / "outcomes.jsonl"
+        path.write_text(json.dumps(outcome), encoding="utf-8")
+        report, summary = self.run_adapter(self.records([rec]), path)
+        self.assertEqual(summary["counts"]["PASS"], 1)
+        self.assertEqual(report["assertion_mapping"], "per_check")
+        self.assertEqual(el.read_events(self.ws / "runs" / "R1")[-1]["assertions"], details)
+
+    def test_history_missing_blocked_not_silently_ignored(self):
+        counts = dict(PASS=7, FAIL=0, BLOCKED=3, NOT_RUN=0, SKIPPED=0)
+        (self.ws / "ledger-summary.json").write_text(json.dumps({"counts": counts}), encoding="utf-8")
+        path = self.ws / "验收报告.md"
+        path.write_text("整体用例状态：7 PASS / 0 FAIL", encoding="utf-8-sig")
+        self.assertFalse(rc.check(self.ws)["ok"])
+        path.write_text("- **用例通过率（附注，不作结论依据）**：7 PASS / 3 BLOCKED / 0 FAIL = 70%", encoding="utf-8-sig")
+        self.assertTrue(rc.check(self.ws)["ok"])
+        self.assertEqual(rc.check(self.ws)["checked"], 3)
+        path.write_text("| 用例通过率（附注，不作结论依据） | 7 PASS / 3 BLOCKED / 0 FAIL = 70% |", encoding="utf-8")
+        self.assertEqual(rc.check(self.ws)["checked"], 3)
+        path.write_text("整体用例状态：7 PASS", encoding="utf-8")
+        self.assertFalse(rc.check(self.ws)["ok"])
+
     def test_collected_with_outcome_maps_to_finish_with_chain(self):
         recs = self.records([self.rec("OBS-1")])
         report, summary = self.run_adapter(recs, self.outcomes({"OBS-1": "held"}))
@@ -115,6 +167,24 @@ class CollectionToLedgerTests(unittest.TestCase):
         self.assertEqual(report["assertion_mapping"], "outcome_level")
         self.assertEqual(report["segments"][0]["derived_from"], "collection-records")
         self.assertEqual(summary["counts"]["FAIL"], 1)
+
+    def test_report_checks_formal_case_counts_not_observation_counts(self):
+        recs = self.records([self.rec("OBS-1"), self.rec("OBS-M", tc="TC-NAME-002")])
+        _, summary = self.run_adapter(recs, self.outcomes({"OBS-1": "held"}))
+        self.assertEqual(summary["counts"]["PASS"], 1)
+        self.assertEqual(summary["counts"]["BLOCKED"], 1)
+        report_path = self.ws / "验收报告.md"
+        report_path.write_text("- **用例通过率（附注，不作结论依据）**：2 PASS / 0 BLOCKED / 0 FAIL = 100%\n",
+                               encoding="utf-8")
+        result = rc.check(self.ws)
+        self.assertFalse(result["ok"], "两条采集记录不能写成两条正式通过")
+        self.assertEqual({item["source"] for item in result["mismatches"]}, {"ledger-summary.json"})
+        correct = ("整体用例状态：1 PASS / 1 BLOCKED / 0 FAIL / 0 NOT_RUN / 0 SKIPPED\n"
+                   "专项子集：2 PASS / 0 BLOCKED\n")
+        report_path.write_text(correct, encoding="utf-8")
+        result = rc.check(self.ws)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["checked"], 5)
 
 
 if __name__ == "__main__":

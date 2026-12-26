@@ -1,0 +1,245 @@
+{
+  "schema": "baseline-freeze/1",
+  "tool_version": "1.0",
+  "frozen_at": "2026-12-25T21:57:19+08:00",
+  "version": "2.11.0",
+  "commit": "4f8dc6f59fb9a77d9a9250d6e4107c27f9aa2e0c",
+  "worktree_dirty": true,
+  "commit_note": "commit 为冻结时 HEAD；worktree_dirty=true 表示冻结的树含未提交改动，树内容以 trees/tree_files 哈希为准",
+  "python": "3.12.9",
+  "prompt_sha256": "c716f11ee01ca8b39ef82a371402ea36c7f76cc79558a30e2fba6d5e71371958",
+  "trees": {
+    "agents": {
+      "hash": "629daa1c6020c3be20fa1ebda6488c208ead797f1f7b95802f12bc3cf567fcac",
+      "file_count": 1
+    },
+    "references": {
+      "hash": "642360d34c4b569ff2417ab7fa6f3ffa8796cd2c711a62a8c53d0821ef7f6dd9",
+      "file_count": 33
+    },
+    "scripts": {
+      "hash": "f3a9e9f7d5094b382c69d390de226f89d4b3fd77733f4e4dc65c67e5cd2565f1",
+      "file_count": 77
+    }
+  },
+  "tree_files": {
+    "agents": {
+      "agents/web-acceptance-assurance.md": "c716f11ee01ca8b39ef82a371402ea36c7f76cc79558a30e2fba6d5e71371958"
+    },
+    "references": {
+      "references/a11y-audit.md": "5f450e4ff3c55da595a2d2a86a106a782bae18d07f57133fc3690b1d38376325",
+      "references/adversarial-testing.md": "05425b5990a47957d15c346c42afd75d8faec790b4f77b86329d3e7186eab5f3",
+      "references/assertion-challenges.md": "b6e9ac2819b78356a7fd6f654814c8177eac4140a3c90135a8e9af72605d3128",
+      "references/autonomous-testing.md": "97b8422ca82c0c16279ea81dec90342774096bf8d12386ec2ee3c3dc28ab67d3",
+      "references/browser-connection.md": "2bd32e0cb99f5d3d988dabedeaad995e58551f2005f2b97292c36e42beaedae3",
+      "references/bug-detection-map.md": "b9ce3712c42a5f4c537e15bde3b0d64bb7f50799a17670934de6c8092bc860db",
+      "references/business-pitfalls.md": "043d88c4610142c5b5bd9f071ffb6f5169a1935f4d378e67a5b6696a5c1f5d65",
+      "references/case-data-contract.md": "5faeaf5ed585834820e0afa41cf2ea59f2e2c323099cb85be8768f639c0e92e1",
+      "references/design-data.md": "5b56a9ea61d1753622eb36c8e9efc2ab6c434731770bf8aed3423260f2a53599",
+      "references/discovery-capabilities.md": "2c40c2ecd13b84b9fbfdd6d3ac403a832345ab876a8d3c4599f458827b7e036e",
+      "references/execution-evidence.md": "bb72e0a9f505f9007d864391d17ddfe44f2776fd2e3c519958873160691de36d",
+      "references/execution-management.md": "d55067229d07b966b848309f0d089266a44349a096563b229b8db5d94d399022",
+      "references/exploration-runtime.md": "6ae1b673fff44a2c6cd7d9e267c30a69b020b6d9d2a13d045a216db10c4a7de4",
+      "references/finding-triage.md": "2134948dace3691c5dc5bad7369fc1765347fbf5ab4cbb90e1297259d0fef6f7",
+      "references/methodology.md": "b70706f45a6a3eaeffa41f4be962edd4bca8e7f283933e9040214f9beb853f74",
+      "references/oracle-contract.md": "c515c5808fcf2ec1bf03fe75065fb8b70c59652e971ac8b23aae28d4319a754b",
+      "references/output-templates.md": "cd1dc90a0f7f98de88723afc27ce5374fb5d32d574edd3748bec28baaeba37b8",
+      "references/phase-workflow.md": "b5711683da708dfe28b5710683d4f541fd4f660f83ad1fd2c7fc018ede297f17",
+      "references/portability.md": "cfaa23146e55ed18ea348badd14cf1f8a37464b28adc7bd183d9725f6555e7d9",
+      "references/probe-playbook.md": "be8256004bde9d2c3834290b4feb362cc5c5b0f8cdfdbb31ae5f415bf952f2cc",
+      "references/requirement-challenge.md": "14a0af79defc5e3afc71ab08a426142f24c7510694535512d3f80e668e89d109",
+      "references/route-prompts.json": "17498e1a72f70aadff62ec99ad4347a958f1e9da4f3158a23a37ca48137f5e39",
+      "references/runbook-gates.md": "703e277e6554659f45021cf1a5492a70c18be063f2e7f979a1206c5b6fdaf05d",
+      "references/schemas/adversarial-events.schema.json": "bbd3d77444a4dd709b339b32ce8d3d846fdf85a7bb50f0df1b485a54d20e49d6",
+      "references/schemas/adversarial-plan.schema.json": "84e2fa458432d3a1ad421e32ba1f6b6cf11bae71b22a20ab3aa59c34e2978a7f",
+      "references/schemas/adversarial-scenarios.schema.json": "904fefde66ce86beaee28f61b44315ad7be643a048b77a50a8675f4bca346b97",
+      "references/schemas/challenge-results.schema.json": "45d762a8105d17706c927da838a619a127700ef0e8c6514bece25e97b75cdfe1",
+      "references/schemas/finding-reviews.schema.json": "cdf1e341f813652de679375166b5f4fbf14e49270f7bd5e9273112695d3652b3",
+      "references/security-verification.md": "aae581839f75b18662098fde4f0c7570f8a992b5f8bb343f2b11ede5ec3344ae",
+      "references/self-check.md": "7ff2eef16ee6cbb3a547e9549f41cc401a222e3aed1511ed06ca33d87d58890c",
+      "references/source-comparison.md": "2c415ec3bafb19f46977bef5c6626b6f3622abdc93e23f9bbbbeb753683edd37",
+      "references/specification-contract.md": "4bf699e0fc6f12a986879382c4cb03456921ee8eb646bea676b634fe8e254966",
+      "references/visual-usability.md": "ed43543ad807ec9ded9760fc09fdba017e1e69f1bd606214c9be01936bc226a5"
+    },
+    "scripts": {
+      "scripts/adversarial_data.py": "0abbe2234f89915d00337209a2329cf79beec243f660de071965bb8485682589",
+      "scripts/adversarial_gate.py": "ad43b95944fd3be621f9549065ce3b2f95086549ce6b17fa454db89e77fe1109",
+      "scripts/amendment_class.py": "130995c50983a607e0f9eefb519405c0b83454a37cc5ac254d17d9e227076ba6",
+      "scripts/assertion_mutation.py": "33d09bf3373466baffb1b7ed18c0273812f81fc784038083047a74868cc0ecf7",
+      "scripts/attack_coverage.py": "2d2e0ba2e1efe989cbddfb2f2a0a1c89eb860c5718cc5c5a54fec3f7ad1f0fc5",
+      "scripts/baseline_freeze.py": "2779f77af644aceb2676ed8be4417a3ad922dcc34815522eb90ea55b18855b2e",
+      "scripts/blind_eval.py": "d5ea76f7518f2b791f8ac8915f78784d1b04e1a0b1c67709b72baa00fd48bdce",
+      "scripts/blockage_recovery.py": "e4e10734b178e0c028a08209aaf4017493e90a2782354ca22834c81f256dace7",
+      "scripts/browser_observer.js": "326414db209ef8480fbe79e1e7171a63834d05629e13b4fbebbb60c545e9d2bf",
+      "scripts/business_knowledge.py": "002b5dde7f9d114eb8f1c14df054b6b4fc5c273b58131ee996f073415529900f",
+      "scripts/case_data.py": "230ff3373da95877b6be4737fb139901eb04c4d4f6e93ee50f5ce7b151b3f873",
+      "scripts/challenge_summary.py": "f94f7d7c7254c9300ce0c56533ebbe12936508dae4d0ef821cd68e37aa13afb3",
+      "scripts/change_impact.py": "c49b8030dbb3e9dd322fe459376974cde5fb57a0ff9826918c07f95811fa0fbe",
+      "scripts/closed_loop.py": "63542c02f6f6c32c659f4a0fea322de69c0d69ed93cf3b65b75568d29d2c087e",
+      "scripts/collection_to_ledger.py": "5c728fdd9dce7a78df18340ceed612b24829d7f303335db53c9366a647f04d6b",
+      "scripts/control_traversal.py": "c182afaa6fe9dbff5897e51d7dd92c6a2981ca09f4ec769b5d42a15b98632a64",
+      "scripts/copy_consistency.py": "f04405a189b742329df2a8ceb0d5c96721e2076f9d3c9999e9458eb0b3e5a8d3",
+      "scripts/coverage_matrix.py": "3e9ff1efcf75ed8e23f38f45c3035ed17114f7152dbdaa5c0be7ecaf2c6c681f",
+      "scripts/delivery_bundle.py": "17ecfb1b62bb6bb86c95fb74dd318917aba22277dbf50fe46c491ead2a4deb29",
+      "scripts/delivery_ledger_binding.py": "6e2a69eb0821131c5f101dfbc8c049b20be0e2829f7fd28e3fa0ab86fd215262",
+      "scripts/delivery_reconcile.py": "74ac68ab0c684c0a6c503330d1cf650be621dd4a88298e7ebaa06892ff1e38ef",
+      "scripts/design_fingerprint.py": "c76f823c04516d2ff0bf3d129539b2f8115d9faa2a921b8974ec3e84fe775aec",
+      "scripts/eval_cases.py": "5cf411e3c189e903902dd388f850444561d4e67733c1eb488c3f5a4b3b72946b",
+      "scripts/eval_compare.py": "00a9edeb4d356ca882a89ae9a710e515de88556a0f5bc64a626902e08ca6d0f2",
+      "scripts/eval_pack.py": "6fe7d9a31039f4e7e22460d3f443b50c42cb39b953e1b6e748f5c8a719058cbc",
+      "scripts/execution_ledger.py": "bf59b6a8e29500d3e494673cae50059803d3b1a14b70177a8f259350173b4915",
+      "scripts/exploration_expand.py": "c881427cb6b521d226eda26d3e6955007503f052d2043d9c62cd9c3076a586ab",
+      "scripts/exploration_runner.py": "375e20d09ba9a3b11598d9b0a0f8d3a94e3405ce066aaf252a0f6cabdf4d7427",
+      "scripts/exploration_state.py": "4506cbe28f478fdfa90be6c03e595c1155ce0b6615c3c4321b5c59497c1eef0c",
+      "scripts/feedback_triage.py": "bd479a402baef0f6702bb96061015337f3a2e55bb6973e63f631d13eee2ec3c8",
+      "scripts/finding_summary.py": "bd10bfeda5cb283e5161cf68d5c954b931ee4092bd12b1954e3ace428455c124",
+      "scripts/gap_audit.py": "44010c602909a35696d6d70876589b1a1dcf0f3cc574476c943455522c7b6ec9",
+      "scripts/gap_view.py": "524edbd45248dfaff0dfe260fb141dd847d2364d673f2573617e3519ca865671",
+      "scripts/gate_absent_check.py": "3eadee44a6266ca8bcd4d5101e40ba0acb61e8ea05c700cad0b3da9946f6fe77",
+      "scripts/golden_recall.py": "a492154542340a819f88a3961088640e6f40a610caa95513f94939bf6715e2e2",
+      "scripts/independence_register.py": "9c0eb365e1ed23b4e6b09aba9464122fac3caba07d50ce8046a5c99f96c595bd",
+      "scripts/input_inventory.py": "4df58045d52ad338c39a89453824e2a12bf0c73b73623b0ccbae81ba08356da8",
+      "scripts/iteration_delta.py": "1e6dc582b14e958ae30543199f45603c51569f854fae25f1619550fac9fa5256",
+      "scripts/legacy_scan.py": "0e618237700ea28ec61bad4e04b2e0ac4124121cf7ba076909a8604fa2fe8df5",
+      "scripts/mutation_relations.py": "552ffd27107ac3cb780a94a9e33af1f589acb161fdde2963a37660613daca82a",
+      "scripts/obligation_audit.py": "d8ca977dc5299c05b8be2d7a975ac7564f8e9dc9616013f500666cd872fb0fa6",
+      "scripts/observation_bridge.py": "a720f03a8e77b5adee48ab9f0bb399d9f0af875f7582b47d08cb5dba9ac067d3",
+      "scripts/observation_review.py": "180a0a3a78b692d6e9a8f1e2fc0edc4904d2a65c2bb2c0e7106051ddc96368ae",
+      "scripts/observation_to_lead.py": "dc15e79630f1a37b4b8aee2a2cf7241ad51cd01e2c84e65012620efb4653a8c9",
+      "scripts/oracle_cross.py": "4373d77315dd863dade143f55c2bd8f04b1886572bb3b13e2e0deff9802612f8",
+      "scripts/pair_execution.py": "a8f085528b8f6f7858b59b060825bcdafeae8d500939d078b98a0147a5484267",
+      "scripts/pairwise.py": "146f2de5c7d25ebffe1c4179a74bc6098ca2a29975ef72f3db9bea3b3089388e",
+      "scripts/perf_matrix.py": "8e7c8f81697481aeb147da61b3150ebb168e75026579307ae9f357ce328cf60b",
+      "scripts/phase_gate.py": "f105a515917a8f13d27101f86a257f4fcfe708760051466237c8d5e95e86675a",
+      "scripts/probe_kit.py": "23b6d2e674f211fd2aaa6568ea307a7bcb06335b16cf66315f9092a96d308af5",
+      "scripts/probes/__init__.py": "96eb4438e2c6aa5bb3eadf134d2e9949adeeebb46bdc20e12a6024e7bf85172a",
+      "scripts/probes/fault_injection.md": "10ef90f1f35730afcb46fff1ce89857dce0ffdf92c34274fddac038053593e25",
+      "scripts/probes/mutations.py": "1b16a3fd367ea3f749e1d97890c46056c1b3e7d6d33139f108331449eaa785fc",
+      "scripts/probes/payloads/datetime.json": "40e72c864e225ad397f0107797b2df97cf2e785c335df0bc86240ab415c504a1",
+      "scripts/probes/payloads/files.json": "adc416fcecf0b0e3fc93ccfd664b622fd042dd0a1d2ef54c80c77595535e215a",
+      "scripts/probes/payloads/numeric.json": "5eef0471f97fb5d683a170267ea3bb684f1eb81967b24b28a14c4baed23f7987",
+      "scripts/probes/payloads/strings.json": "f83da2c719e9b57a7aa6960d6a66b73adb1d037855be6400fb20457078643675",
+      "scripts/probes/readonly.py": "24399a17271e3d05df8f28ed0a59216d970a9ca2c32b27d78a396fafd90f6637",
+      "scripts/probes/registry.py": "8e08c2278d37e700cc89940db5834a2ba867ae75b163de75cfc077e7a5a137e4",
+      "scripts/probes/snippets/boundary_batch.js": "92cd50b19a0d9c5dd83be0d12a9b2765ab2b2ed24e39bab50469f5abd53b7283",
+      "scripts/probes/snippets/concurrent_double.js": "9bcd07cec2e01e7ac0b570bdfdd4bbd41d0080c6d0d1a893a08d0f4f6ed359ae",
+      "scripts/probes/snippets/control_traversal.js": "991d7e9939e4c33e2e69e78953e3741f2f5d27a97ddfed29ebd732525e7973bd",
+      "scripts/probes/snippets/form_click_burst.js": "ecbc18d3e17c29a5f4dc3e4a52e3d751c390d649f50a8272a2ac389cfa5a814b",
+      "scripts/probes/snippets/request_recorder.js": "a52900d89a58b77c4345c680b2155d9f20b15c6a54c26e630e7bbdefdf3baf59",
+      "scripts/render_report_html.py": "38e6430aa38cb0faa0b96bd05c403d8109685ba5410fc0340822cfff34311472",
+      "scripts/report_consistency.py": "bab606fc5ce6974e38cb8bd2ccf1a0cd58dfc2663b674debc292f99285a29150",
+      "scripts/resource_leak.py": "ceafe40da8e8549677d7aa6693082b3cace3ae2b5237b3f37ccdef880b063291",
+      "scripts/rework_plans.py": "51f4458c6b24aafbbd0df8b758d0ab9b06df138ae3a0a5711af951ebd52ae8b5",
+      "scripts/runtime_probe.py": "dab00468dd87c0bc3250029694301f1d459bfc40e835abba7607a53c320f70e2",
+      "scripts/state_fingerprint.py": "4d9b16726726d2147d8d56602ccb2afab31a5dfdb53e51c549aa31c3ce51483b",
+      "scripts/state_matrix.py": "da7e6bfb88d35e4e1a207f76bc5277208a5f4cb092637f2bd382cada6695c46c",
+      "scripts/task_pool.py": "2dd0f6641495311b30b46c4ed214101bf04b7d3dde873ed26a0cfac5f9279dbe",
+      "scripts/threshold_calibration.py": "ce067eedfae4e30774c52a78969803da26294b9450ff2e9a5a2cded864a52d41",
+      "scripts/trace_matrix.py": "3a21469cde1ca9efa7545ec7e5499b515f1c9e1825ea4cdf15540cf749bc9bd8",
+      "scripts/ui_measure.js": "21208a05b22197dc2213e0cb9f006c76b025973a2deb0639aedfdade966b56c4",
+      "scripts/ui_metrics.py": "5fd360f0a7b4954a1841bd09cb2b35a3924df196125391b09ba4077b1d2b5445",
+      "scripts/variant_leads.py": "0896247847724ac532f8064bf3f270f7ec2f5a1acacb824cca61f75898a70bab"
+    }
+  },
+  "conditions": {
+    "task_set_sha256": "pending-frozen-blind-task-pack",
+    "environment": "pending-frozen-blind-environment",
+    "authorization": "pending-frozen-blind-authorization",
+    "scoring_rules_sha256": "7d2856ed27550ddf5fe6e39063e72a14c22451faf16387c53fb63549997d9bad",
+    "model": "pending-frozen-eval-model",
+    "status": "草案：盲测题目包、环境、授权与模型尚未冻结；冻结前不得据本基线比较检出能力"
+  },
+  "scoring_rules_sha256": "7d2856ed27550ddf5fe6e39063e72a14c22451faf16387c53fb63549997d9bad",
+  "tests": {
+    "passed": 1964,
+    "note": "v2.11.0 审核修正后全量回归 1964 passed + 493 subtests；仍不等于检出能力提升"
+  },
+  "samples": {
+    "counts": {
+      "dev": {
+        "ready": 2,
+        "pending": 0
+      },
+      "regression": {
+        "ready": 2,
+        "pending": 0
+      },
+      "blind": {
+        "ready": 0,
+        "pending": 1
+      },
+      "control": {
+        "ready": 0,
+        "pending": 1
+      },
+      "live": {
+        "ready": 0,
+        "pending": 1
+      }
+    },
+    "ready": [
+      {
+        "sample_id": "1037802",
+        "group": "dev",
+        "known_answer": true,
+        "layer": "requirement",
+        "status": "ready",
+        "note": "已讨论答案；业务关联与文案敏感度改进；不得作为独立盲测"
+      },
+      {
+        "sample_id": "1037937",
+        "group": "dev",
+        "known_answer": true,
+        "layer": "requirement",
+        "status": "ready",
+        "note": "已讨论答案；自主执行与多轮探索改进；不得作为独立盲测"
+      },
+      {
+        "sample_id": "1037842",
+        "group": "regression",
+        "known_answer": true,
+        "layer": "requirement",
+        "status": "ready",
+        "note": "已讨论答案；日期/恢复/证据等级回归；不得作为独立盲测"
+      },
+      {
+        "sample_id": "1038027",
+        "group": "regression",
+        "known_answer": true,
+        "layer": "requirement",
+        "status": "ready",
+        "note": "已讨论答案；名称复制与备注持久化回归；不得作为独立盲测"
+      }
+    ],
+    "pending": [
+      {
+        "sample_id": "BLIND-PENDING-1",
+        "group": "blind",
+        "known_answer": false,
+        "layer": "requirement",
+        "status": "pending",
+        "note": "待补充独立盲测样本（不提前看人工答案）"
+      },
+      {
+        "sample_id": "CONTROL-PENDING-1",
+        "group": "control",
+        "known_answer": false,
+        "layer": "requirement",
+        "status": "pending",
+        "note": "待补充正常对照样本（评分前不给答案）"
+      },
+      {
+        "sample_id": "LIVE-PENDING-1",
+        "group": "live",
+        "known_answer": false,
+        "layer": "requirement",
+        "status": "pending",
+        "note": "待补充新需求现场样本（与人工结果对照）"
+      }
+    ]
+  },
+  "claims": {
+    "detection_improvement": "not_established_by_baseline",
+    "note": "本文件只冻结可比较条件；单测通过、版本号变化都不等于检出能力提升。"
+  }
+}

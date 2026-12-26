@@ -1,0 +1,8 @@
+﻿sample_id,group,known_answer,layer,status,note
+1037802,dev,true,requirement,ready,已讨论答案；业务关联与文案敏感度改进；不得作为独立盲测
+1037937,dev,true,requirement,ready,已讨论答案；自主执行与多轮探索改进；不得作为独立盲测
+1037842,regression,true,requirement,ready,已讨论答案；日期/恢复/证据等级回归；不得作为独立盲测
+1038027,regression,true,requirement,ready,已讨论答案；名称复制与备注持久化回归；不得作为独立盲测
+BLIND-PENDING-1,blind,false,requirement,pending,待补充独立盲测样本（不提前看人工答案）
+CONTROL-PENDING-1,control,false,requirement,pending,待补充正常对照样本（评分前不给答案）
+LIVE-PENDING-1,live,false,requirement,pending,待补充新需求现场样本（与人工结果对照）

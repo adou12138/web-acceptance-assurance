@@ -7,7 +7,8 @@
 
 本脚本把报告里可机械识别的计数表述抽出来，与上游事实源逐项比对：
   - 事实源：findings.jsonl、attack_coverage.json、assumptions-adjudicate.json、
-    regression-adjudicate.json、verdict-check.json（缺哪个就跳过对应检查并披露）；
+    regression-adjudicate.json、verdict-check.json、ledger-summary.json
+    （缺哪个就跳过对应检查并披露）；
   - 被检对象：验收报告.md 与 验收报告.html；
   - 输出：report-consistency.json（mismatches / not_found / facts / checked）；
   - `--enforce` 时有 mismatch 退出码 1；没有匹配到的表述不算不一致，但会列在
@@ -25,7 +26,16 @@ from collections import Counter
 from pathlib import Path
 
 SCHEMA = "report-consistency/1"
-TOOL_VERSION = "1"
+TOOL_VERSION = "2"
+
+CASE_STATUSES = ("PASS", "FAIL", "BLOCKED", "NOT_RUN", "SKIPPED")
+CASE_STATUS_PAIR = r"(\d+)\s+(PASS|FAIL|BLOCKED|NOT_RUN|SKIPPED)\b"
+CASE_STATUS_LINE = re.compile(
+    rf"^\s*(?:[-*]\s+)?(?:\*\*用例通过率（附注，不作结论依据）\*\*\s*[:：]\s*"
+    rf"|整体用例状态[：:]\s*|\|\s*用例通过率（附注，不作结论依据）\s*\|\s*)"
+    rf"(?P<counts>{CASE_STATUS_PAIR}(?:\s*/\s*{CASE_STATUS_PAIR})*)"
+    rf"(?:\s*=\s*\d+(?:\.\d+)?%)?\s*\|?\s*$"
+)
 
 CN_NUM = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7,
           "八": 8, "九": 9, "十": 10}
@@ -138,6 +148,14 @@ def compute_facts(workspace):
         }
     else:
         missing.append("verdict-check.json")
+    ledger = _load_json(root / "ledger-summary.json")
+    counts = ledger.get("counts") if isinstance(ledger, dict) else None
+    if isinstance(counts, dict) and all(
+        type(counts.get(status)) is int and counts[status] >= 0 for status in CASE_STATUSES
+    ):
+        facts["case_status_counts"] = {status: counts[status] for status in CASE_STATUSES}
+    else:
+        missing.append("ledger-summary.json")
     return facts, missing
 
 
@@ -187,11 +205,46 @@ def _numbers(text, match, multi):
     return [int(match.group(1))]
 
 
+def _check_case_status_lines(path, lines, facts):
+    """只核对整体用例计数行；表格与标明专项范围的统计不套用整体分母。"""
+    source = "ledger-summary.json"
+    expected = facts.get("case_status_counts")
+    checked, mismatches, not_found = [], [], []
+    for line_no, line in enumerate(lines, 1):
+        match = CASE_STATUS_LINE.fullmatch(line)
+        if not match:
+            continue
+        if expected is None:
+            not_found.append({"file": path.name, "key": "case_status_counts", "reason": "事实源缺失"})
+            break
+        pairs = re.findall(CASE_STATUS_PAIR, match.group("counts"))
+        seen = set()
+        for value, status in pairs:
+            entry = {"file": path.name, "line": line_no, "key": f"case_status_{status}",
+                     "claim": f"{value} {status}", "expected": [expected[status]],
+                     "actual": [int(value)], "source": source}
+            checked.append(entry)
+            if status in seen or entry["actual"] != entry["expected"]:
+                mismatches.append(entry)
+            seen.add(status)
+        for status in CASE_STATUSES:
+            if status not in seen and expected[status]:
+                entry = {"file": path.name, "line": line_no, "key": f"case_status_{status}",
+                         "claim": f"漏列 {status}", "expected": [expected[status]],
+                         "actual": [], "source": source}
+                checked.append(entry)
+                mismatches.append(entry)
+    if not checked and not not_found:
+        not_found.append({"file": path.name, "key": "case_status_counts", "reason": "报告未出现对应表述"})
+    return checked, mismatches, not_found
+
+
 def check_document(path, kind, facts, patterns):
     """对单份报告逐条对账；返回 (checked, mismatches, not_found)。"""
     checked, mismatches, not_found = [], [], []
-    text = path.read_text(encoding="utf-8", errors="ignore")
-    lines = text.splitlines()
+    text = path.read_text(encoding="utf-8-sig", errors="ignore")
+    if kind == "md":
+        checked, mismatches, not_found = _check_case_status_lines(path, text.splitlines(), facts)
     for spec in patterns:
         if spec["apply"] not in (kind, "both"):
             continue

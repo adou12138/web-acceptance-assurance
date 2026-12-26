@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -63,6 +64,107 @@ def _id_list(value):
 
 def _rows(value):
     return [row for row in (value or []) if isinstance(row, dict)]
+
+
+ACTION_PATTERNS = (
+    ("执行/保存", r"保存|提交|执行|点击|创建|新增|修改|编辑|删除|填写"),
+    ("正确提示", r"提示|显示|展示|弹出|反馈"),
+    ("重新进入", r"重新|再次|刷新|重进|重新打开"),
+    ("内容仍存在", r"保留|仍存在|持久化|不丢失|仍为|不变"),
+    ("内容一致", r"一致|相同|相同内容|对照|对照一致|保留修改内容|修改内容"),
+)
+OBLIGATION_TOKENS = {
+    "执行/保存": {"保存", "执行"}, "重新进入": {"重新进入", "重新", "重进", "刷新"},
+    "内容仍存在": {"保留", "仍存在", "持久化", "不丢失", "不变"},
+    "内容一致": {"一致", "相同", "保留修改内容", "修改内容"},
+    "正确提示": {"提示", "显示", "展示"},
+}
+
+
+def extract_obligations(requirement_text):
+    """从原文按显式动作词拆出最小验证义务；只认字面动作，不推断同义表达。"""
+    text = str(requirement_text or "").strip()
+    if not text:
+        raise ValueError("需求原文不能为空")
+    clauses = [c.strip() for c in re.split(r"[；。\n!！?？]", text) if c.strip()]
+    obligations = []
+    for clause in clauses:
+        matched = [(pos, name) for name, pat in ACTION_PATTERNS
+                   for pos in [re.search(pat, clause)] if pos]
+        if not matched:
+            obligations.append({"id": f"OB-{len(obligations) + 1:02d}", "obligation": "业务结果", "source": clause})
+        for _, name in sorted(matched, key=lambda item: item[0].start()):
+            obligations.append({"id": f"OB-{len(obligations) + 1:02d}", "obligation": name, "source": clause})
+    return obligations
+
+
+def clause_anchors(text):
+    """抽取动作后紧跟的业务对象词，用于把义务绑定到具体对象，避免跨对象拼词。"""
+    return re.findall(r'(?:保存|修改|新增|删除|编辑|提交)([\u4e00-\u9fff]{2,12}?)(?=成功|失败|后|时|应|[，,。；]|$)',
+                      str(text).replace('修改内容', ''))
+
+
+def reverse_check(requirement_text, cases):
+    """独立反向检查：从需求原文重新提取验证义务，再与已登记 AC/用例交叉比较。
+
+    不复用“从已有用例推断原文”，而是先按原文动作拆出最小验证义务；每条义务
+    必须同时有对应 AC 与非空用例链才算覆盖。原文未明确的内容标为待确认/探索，
+    不强行当作缺陷。
+    """
+    text = str(requirement_text or "").strip()
+    obligations = extract_obligations(text)
+    acceptance = [r for r in _rows(cases.get("acceptance")) if isinstance(r, dict)]
+    testcases = [r for r in _rows(cases.get("testcases")) if isinstance(r, dict)]
+    # 原文对象必须与同一 REQ 下的验收和动作关联，不能跨模块拼词。
+    reqs = {r['id']: str(r.get('name','')) + str(r.get('description',''))
+            for r in _rows(cases.get('requirements')) if r.get('id')}
+    anchors = clause_anchors
+    covered, gaps, pending = [], [], []
+    for ob in obligations:
+        token_map = {k: set(v) for k, v in OBLIGATION_TOKENS.items()}
+        tokens = token_map.get(ob["obligation"], {ob["obligation"]})
+        matched_ac = []
+        for ac in acceptance:
+            blob = ' '.join(str(ac.get(k,'')) for k in ('description','oracle','elements'))
+            rid = ac.get('requirement_id')
+            if rid not in reqs or not ac.get('id') or any(a not in reqs[rid] + blob for a in anchors(ob['source'])):
+                continue
+            if any(t in blob for t in tokens) or (ob["obligation"] == "正确提示" and "提示" in blob):
+                matched_ac.append(str(ac.get("id")))
+        matched_tc = []
+        for tc in testcases:
+            blob = json.dumps([tc.get('steps'),tc.get('assertions')], ensure_ascii=False)
+            if not tc.get('id') or not any(ac.get('id') in matched_ac and ac['id'] in _id_list(tc.get('acceptance_ids'))
+                    and tc['id'] in _id_list(ac.get('case_ids')) for ac in acceptance):
+                continue
+            if not (any(t in blob for t in tokens) or (ob["obligation"] == "正确提示" and "提示" in blob)):
+                continue
+            # 用例必须挂到匹配的 AC，不能只在同用例中偶然出现关键词。
+            tc_acs = _id_list(tc.get("acceptance_ids"))
+            if not any(a in tc_acs for a in matched_ac):
+                continue
+            matched_tc.append(str(tc.get("id")))
+        if matched_ac and matched_tc:
+            covered.append({**ob, "acceptance_ids": matched_ac, "case_ids": matched_tc})
+        else:
+            gaps.append({**ob, "acceptance_ids": matched_ac, "case_ids": matched_tc,
+                         "reason": "原文义务缺少对应 AC 或用例链"})
+    # 原文义务被拆成多条时，只测其中一小段不等于整句覆盖：
+    # 若原文含“保留修改内容”等内容一致语义但无任何 AC/TC 覆盖，视为复合需求未完整拆解。
+    if not gaps and len(obligations) > 1 and len(covered) < len(obligations):
+        gaps.append({"id": "OB-COMPOSITE", "obligation": "复合需求完整拆解",
+                     "reason": "原文包含多项验证义务，但仅部分有 AC/用例覆盖"})
+    # 原文未明确出现的推断方向不强制覆盖，只登记待确认。
+    for word in ("兼容", "历史数据", "其他角色", "复制"):
+        if word not in text:
+            continue
+        pending.append({"hint": word, "reason": "原文提及关联方向，需确认是否形成独立验证义务"})
+    return {"schema": "trace-matrix/reverse/1", "tool_version": TOOL_VERSION,
+            "requirement_text": text, "total": len(obligations),
+            "covered": len(covered), "gaps": gaps, "covered_obligations": covered,
+            "pending_confirmation": pending,
+            "disclosure": "反向检查只依据原文显式动作/结果词；同义表达可能漏识别，需人工复核。",
+            "note": "发现缺口优先补 AC/用例；原文未明确的业务推断不强制判缺陷。"}
 
 
 def build(cases):
@@ -269,6 +371,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="需求↔判据↔探索方向双向追溯矩阵（只读派生）")
     ap.add_argument("--cases", required=True, help="cases-*.json（REQ/AC/TC/coverage_directions 单源）")
     ap.add_argument("--out", help="输出 trace-matrix.json 路径（缺省只打印摘要）")
+    ap.add_argument("--requirement-text", help="需求原文（或原文文件路径）；给出时独立反向核对验证义务")
     args = ap.parse_args(argv)
 
     try:
@@ -276,6 +379,21 @@ def main(argv=None):
     except ValueError as exc:
         print(exc, file=sys.stderr)
         return 2
+
+    if args.requirement_text:
+        text = args.requirement_text
+        p = Path(text)
+        if p.is_file():
+            text = p.read_text(encoding="utf-8-sig")
+        reverse = reverse_check(text, cases)
+        if args.out:
+            out = Path(args.out)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(json.dumps(reverse, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(json.dumps({"reverse_obligations": reverse["total"], "covered": reverse["covered"],
+                          "gap_count": len(reverse["gaps"]),
+                          "gaps": reverse["gaps"]}, ensure_ascii=False, indent=2))
+        return 0
 
     view = build(cases)
     if args.out:

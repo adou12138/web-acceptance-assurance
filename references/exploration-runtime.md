@@ -19,7 +19,7 @@
 
 探索调度在"清单可执行项（ordered）"之外，还有两类机械候选生成端与一条回灌链，统一登记于 `discovery-capabilities.md`：
 
-- `exploration_expand.py`：按方向全集机械展开方向×层候选（B6 汇流：已执行 ordered 全量保留），产出候选池；`coverage_closed` 仅当方向×层槽位全登记且无未覆盖格点时为真（重复层去重后计）。候选池按《候选消费契约 v1》候选区经 `request_amendment` 人工转正，**不自动入清单**。
+- `exploration_expand.py`：按方向全集机械展开方向×层候选（B6 汇流：已执行 ordered 全量保留），产出候选池；`coverage_closed` 仅当方向×层槽位全登记且无未覆盖格点时为真（重复层去重后计）。候选池按《候选消费契约 v1》候选区处置后，**授权内只读候选先走 amend 并登记同源探索项，再用相同 ID 核对 ready；单写 disposition 不能入批**；新增写入、扩权或范围外操作仍走 `request_amendment` 人工批准，不自动执行。
 - `variant_leads.py`：从执行台账 FINISH 机械派生有界输入变体候选（三重上限、无判定字段、历史去重），**裁决确认后才入**下一轮。
 - `gap_view.py --unregistered`：产出 `reentry_candidates` 回灌链（归因反查命中／计划外执行披露→候选），同样走候选区，不自动入清单。
 

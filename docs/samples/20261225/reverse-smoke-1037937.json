@@ -1,0 +1,89 @@
+{
+  "schema": "trace-matrix/reverse/1",
+  "tool_version": "trace_matrix/1.1",
+  "requirement_text": "保存备注成功后，重新进入问卷应保留修改内容。",
+  "total": 4,
+  "covered": 4,
+  "gaps": [],
+  "covered_obligations": [
+    {
+      "id": "OB-01",
+      "obligation": "执行/保存",
+      "source": "保存备注成功后，重新进入问卷应保留修改内容",
+      "acceptance_ids": [
+        "AC-06",
+        "AC-15",
+        "AC-18",
+        "AC-23",
+        "AC-25"
+      ],
+      "case_ids": [
+        "TC-M01-014",
+        "TC-M02-005"
+      ]
+    },
+    {
+      "id": "OB-02",
+      "obligation": "重新进入",
+      "source": "保存备注成功后，重新进入问卷应保留修改内容",
+      "acceptance_ids": [
+        "AC-01",
+        "AC-10",
+        "AC-11",
+        "AC-16",
+        "AC-18",
+        "AC-22"
+      ],
+      "case_ids": [
+        "TC-M01-001",
+        "TC-M01-010",
+        "TC-M01-011",
+        "TC-M02-002",
+        "TC-M02-003",
+        "TC-M02-005"
+      ]
+    },
+    {
+      "id": "OB-03",
+      "obligation": "内容仍存在",
+      "source": "保存备注成功后，重新进入问卷应保留修改内容",
+      "acceptance_ids": [
+        "AC-09",
+        "AC-10",
+        "AC-11",
+        "AC-12",
+        "AC-18",
+        "AC-21",
+        "AC-23",
+        "AC-24"
+      ],
+      "case_ids": [
+        "TC-M01-009",
+        "TC-M01-010",
+        "TC-M01-011",
+        "TC-M02-005",
+        "TC-M02-011",
+        "TC-M02-012"
+      ]
+    },
+    {
+      "id": "OB-04",
+      "obligation": "内容一致",
+      "source": "保存备注成功后，重新进入问卷应保留修改内容",
+      "acceptance_ids": [
+        "AC-01",
+        "AC-05",
+        "AC-09",
+        "AC-14",
+        "AC-26"
+      ],
+      "case_ids": [
+        "TC-M01-009",
+        "TC-M01-013"
+      ]
+    }
+  ],
+  "pending_confirmation": [],
+  "disclosure": "反向检查只依据原文显式动作/结果词；同义表达可能漏识别，需人工复核。",
+  "note": "发现缺口优先补 AC/用例；原文未明确的业务推断不强制判缺陷。"
+}

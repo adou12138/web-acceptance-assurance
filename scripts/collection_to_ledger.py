@@ -12,9 +12,9 @@
 - 判定状态只从外部既有结论读取，不由本脚本推断：读取 `hypothesis_outcome`
   （`held→PASS` / `broken→FAIL` / `blocked→BLOCKED`）。没有结论的 collected 记录
   记为 BLOCKED（cause=unknown）并登记缺口 `outcome_missing`，绝不计 PASS。
-- 断言级结果在该适配层只能是结果级映射：PASS 把用例设计的每条断言记为 matched=true，
-  FAIL 全部记为 matched=false（不猜哪一条失败），并在适配报告里逐条披露
-  `assertion_mapping=outcome_level`，原采集观察原文保留在 actual 中。
+- 多断言通过须在 --outcomes 同 id 条目的 assertions 中逐项给出 check、actual 文本和
+  matched=true；缺失、重复或冲突按 BLOCKED 处理。单断言可沿用结果级映射。
+  evidence_grade 取采集和结果中较弱的等级，不补造 E1。
 - 所有证据路径按工作区解析为绝对路径，文件必须存在；事件写入沿用 execution_ledger
   的校验与哈希链（initialize/begin/finish），不手写 digest。
 
@@ -306,7 +306,25 @@ def adapt(workspace, cases_path, records_path, context_path, outcomes_path=None,
             gap = "collected 但无 hypothesis_outcome：不得计 PASS，按阻塞记账"
         evidence = _evidence_paths(workspace, record)
         actual = _observed_text(record)
-        assertions = _assertions_for(cases_by_id[case_id], status, actual)
+        grades = [row.get("evidence_grade") for row in (record, attack_row)
+                  if row.get("evidence_grade") is not None]
+        if any(g not in ("E1", "E2", "E3") for g in grades):
+            raise ValueError(f"{ident}: evidence_grade 须为 E1/E2/E3")
+        grade = max(grades, default=None)
+        checks = cases_by_id[case_id].get("assertions") or []
+        details = attack_row.get("assertions")
+        if status == "PASS" and grade in ("E2", "E3"):
+            status, cause, gap = "BLOCKED", "unknown", f"{grade} 不能代替 E1"
+        if status == "PASS" and (len(checks) > 1 or details is not None):
+            expected = [c["check"] for c in checks]
+            if not (isinstance(details, list) and len(details) == len(expected)
+                    and all(isinstance(d, dict) and d.get("matched") is True
+                            and isinstance(d.get("actual"), str) and d["actual"].strip()
+                            and d.get("check") in expected for d in details)
+                    and len({d["check"] for d in details}) == len(expected)):
+                status, cause, gap = "BLOCKED", "unknown", "缺完整且逐项匹配的断言结果"
+        assertions = (details if status == "PASS" and details else
+                      _assertions_for(cases_by_id[case_id], status, actual))
         # attack 字段必须成对带 hypothesis + hypothesis_outcome（台账 finish 校验），
         # 来源台账只给了结果没给预测文本时，只保留不需要成对的声明字段并披露。
         attack = {k: attack_row[k] for k in el.ATTACK_FIELDS if k in attack_row}
@@ -318,7 +336,8 @@ def adapt(workspace, cases_path, records_path, context_path, outcomes_path=None,
         prepared.append({
             "record": record, "id": ident, "case_id": case_id, "status": status,
             "cause": cause, "gap": gap, "evidence": evidence, "actual": actual,
-            "assertions": assertions, "attack": attack,
+            "assertions": assertions, "attack": attack, "grade": grade,
+            "mapping": "per_check" if assertions is details else "outcome_level",
             "bug_ids": bug_ids if status == "FAIL" else [],
             "intended_action": _case_intended_action(cases_by_id[case_id], record),
         })
@@ -337,8 +356,8 @@ def adapt(workspace, cases_path, records_path, context_path, outcomes_path=None,
             "cleanup": "采集阶段未创建需清理的数据，或已在采集记录注明" if item["status"] != "PASS"
                        else "按采集记录既有状态，无额外清理动作",
         }
-        if item["status"] in {"PASS", "FAIL"}:
-            payload["evidence_grade"] = "E1"
+        if item["grade"] is not None:
+            payload["evidence_grade"] = item["grade"]
         if item["attack"]:
             payload["attack"] = item["attack"]
         try:
@@ -371,13 +390,15 @@ def adapt(workspace, cases_path, records_path, context_path, outcomes_path=None,
         "records_total": len(records),
         "converted": len(prepared),
         "not_run_skipped": skipped_not_run,
-        "assertion_mapping": "outcome_level",
+        "assertion_mapping": ("mixed" if len({i["mapping"] for i in prepared}) > 1 else
+                              prepared[0]["mapping"] if prepared else "outcome_level"),
         "gaps": [{"id": item["id"], "gap": item["gap"]} for item in prepared if item["gap"]],
         "attack_pairs_dropped": sorted(set(pairs_dropped)),
         "segments": [
             {"id": item["id"], "case_id": item["case_id"], "status": item["status"],
              "cause": item["cause"], "bug_ids": item["bug_ids"],
-             "assertion_count": len(item["assertions"]),
+             "assertion_count": len(item["assertions"]), "assertion_mapping": item["mapping"],
+             "evidence_grade": item["grade"],
              "derived_from": "collection-records"}
             for item in prepared
         ],

@@ -241,9 +241,22 @@ def queue_state(report, capabilities=None):
             for ident in ready:
                 add_blocked(ident)
             ready = []
+    # 动态候选回灌：来自页面观察/线索且已明确处置为 ready 的候选，
+    # 与正式探索队列合并；未处置候选不得静默消失，也不得在旧队列为空时直接停机。
+    candidate_rows = (report.get("candidates") or report.get("dynamic_candidates") or [])
+    from task_pool import check_candidates
+    audit = check_candidates(candidate_rows, set(ready) | blocked_seen)
+    ready_candidates = [r.get('id') for r in candidate_rows if isinstance(r, dict)
+                        and r.get('disposition') == 'ready' and r.get('id') in ready]
+    for row in candidate_rows:
+        if isinstance(row, dict) and row.get('disposition') in ('blocked','prepare','approval_required','deferred'):
+            add_blocked(row.get('id'))
     return {
         "ready": len(ready),
         "ready_ids": ready,
+        "ready_candidate_ids": ready_candidates,
+        'candidate_problems': audit['problems'],
+        'unprocessed_candidates': len(audit['problems']),
         "acknowledged": acknowledged,
         "acknowledged_incomplete": incomplete,
         "blocked": len(blocked),
@@ -279,6 +292,10 @@ def evaluate_stop(queue, increments, n_zero_rounds=2, budget=None,
                 "reason": "预算三口径任一耗尽；停机记录须写已消耗量+剩余义务+影响"}
     queue = queue or {}
     if queue.get("ready", 0) == 0:
+        if queue.get("unprocessed_candidates", 0) > 0:
+            return {"stop": False, "code": None, "class": None, "convergence": False,
+                    "queue": queue, "zero_rounds": 0, "ready_remaining": 0,
+                    "reason": "仍有新产生但未处置去向的候选，不能按旧队列为空停机"}
         converged = (queue.get("acknowledged", 0) == 0
                      and queue.get("acknowledged_incomplete", 0) == 0
                      and queue.get("blocked", 0) == 0)
@@ -827,6 +844,16 @@ def loop_main(argv=None):
                   if not row.get("products_invalid")]
     if not invalid:
         increments.append(increment)
+    candidate_rows = [r for r in (candidates or []) if isinstance(r, dict)]
+    if args.candidates and candidates is None:
+        parser.error('指定的候选输入缺失或为空值')
+    if candidates:
+        queue = queue_state(dict(report, candidates=candidates), capabilities)
+        if queue['candidate_problems'] and not invalid:
+            print(json.dumps({'candidate_problems':queue['candidate_problems'], 'convergence':False}, ensure_ascii=False), file=sys.stderr)
+            return 2
+    if invalid:
+        queue['unprocessed_candidates'] = max(1, queue['unprocessed_candidates'])
     stop = evaluate_stop(queue, increments, n_zero, budget,
                          report.get("needs_reconcile"))
 
@@ -883,6 +910,7 @@ def loop_main(argv=None):
         # loop 不自动登记 amendment（没有 declaration 与人工状态）；列出待补项，
         # 由执行方在下一轮前走 request_amendment 登记。
         "amendment_required": delta["unregistered_expansion"],
+        "candidate_dispositions": [{"id": r.get("id") or r.get("candidate_id"), "disposition": r.get("disposition")} for r in candidate_rows],
         "products_invalid": invalid,
         "requires_human": invalid,
         "product_violations": violations,

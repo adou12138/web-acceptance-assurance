@@ -1,0 +1,15 @@
+{
+  "min_blind_samples": 3,
+  "require_control": true,
+  "false_positive_tolerance": 0.05,
+  "metrics": [
+    "obligation_recall",
+    "valid_issue_detection",
+    "false_positive_rate",
+    "task_omission_rate",
+    "candidate_unresolved_rate",
+    "duplicate_operation_rate",
+    "manual_interventions_per_sample"
+  ],
+  "note": "首轮不预填分数；同题面、同环境、同授权、同模型与同评分口径才可比。"
+}
