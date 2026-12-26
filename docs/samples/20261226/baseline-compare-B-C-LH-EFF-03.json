@@ -6,7 +6,7 @@
   "comparable": true,
   "reasons": [],
   "differences": [
-    "worktree_dirty",
+    "commit",
     "tests"
   ],
   "changed_files": {

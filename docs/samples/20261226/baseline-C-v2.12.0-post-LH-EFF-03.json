@@ -1,10 +1,10 @@
 {
   "schema": "baseline-freeze/1",
   "tool_version": "1.0",
-  "frozen_at": "2026-12-26T14:46:17+08:00",
+  "frozen_at": "2026-12-26T14:48:33+08:00",
   "version": "2.12.0",
-  "commit": "7ea484e7ff1a8c80eaf926c9e7a3015887dbab2e",
-  "worktree_dirty": true,
+  "commit": "5cfa3b2c8093d039c5c32555c3a2806ef2499c3e",
+  "worktree_dirty": false,
   "commit_note": "commit 为冻结时 HEAD；worktree_dirty=true 表示冻结的树含未提交改动，树内容以 trees/tree_files 哈希为准",
   "python": "3.12.9",
   "prompt_sha256": "c716f11ee01ca8b39ef82a371402ea36c7f76cc79558a30e2fba6d5e71371958",
@@ -155,7 +155,7 @@
   "scoring_rules_sha256": "7d2856ed27550ddf5fe6e39063e72a14c22451faf16387c53fb63549997d9bad",
   "tests": {
     "passed": 2061,
-    "note": "C：v2.12.0 整改后候选（LH-EFF-03，E0-E5 本地机制与受控交互验证）；2061 passed + 493 subtests（新增 permit/成本完整性/影响范围/受控交互 16 场景等）；提示词 25591 字节；不代表检出能力"
+    "note": "C：v2.12.0 整改后候选（LH-EFF-03，提交 5cfa3b2 干净树）；2061 passed + 493 subtests（含受控交互16场景与REG-101~120）；提示词 25591 字节；不代表检出能力"
   },
   "samples": {
     "counts": {
