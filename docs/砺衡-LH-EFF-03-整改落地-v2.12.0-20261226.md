@@ -181,7 +181,7 @@ docs/samples/20261226：新增 `baseline-B-…pre-LH-EFF-03.json`、`baseline-C-
 
 | 编号 | 问题 | 修订 |
 |---|---|---|
-| R-1 | 8 个文件（4 个既有脚本、3 个测试/夹具、1 个新测试）被写成 CRLF，导致提交 diff 含约 4700 行纯换行噪声，违背方案 13.4“Git 差异格式及非预期改动”检查 | 统一恢复/保持 LF；提交后 `git diff 7ea484e` 仅剩实质改动 |
+| R-1 | 8 个文件（4 个既有脚本、1 个既有测试、1 个夹具、2 个新增测试）被写成 CRLF，导致提交 diff 含约 4700 行纯换行噪声，违背方案 13.4“Git 差异格式及非预期改动”检查 | 统一恢复/保持 LF；提交后 `git diff 7ea484e` 仅剩实质改动 |
 | R-2 | 旧任务 `authorization` 为字符串（如 `"allowed"`）时 `classify_permit` 误判为 `not_assessed`，合法只读任务会被跳过批量 | 兼容字符串授权；新增 `test_string_authorization_remains_compatible`（19 项专项） |
 | R-3 | `browser_observer.js` 重复调用 `validateOptions`、`evaluateFactsCore` 带未使用参数 | 删除重复校验与无效参数，行为不变 |
 | R-4 | `run_cost` 的 `scope_note` 对 estimated/unavailable 文案不准确；`unit_cost` 循环含未用变量 | 修正文案并清理变量 |
