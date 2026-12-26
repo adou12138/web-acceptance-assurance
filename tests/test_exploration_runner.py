@@ -778,6 +778,223 @@ class LoopCliTests(unittest.TestCase):
             self.assertTrue(state["stopped"])
             self.assertEqual(state["stop"]["code"], "increment_zero")
 
+    def test_loop_strategy_gap_blocks_stop_and_is_disclosed(self):
+        """E4-02 实际接线：--strategy 快照识别策略缺口时 evaluate_stop 不得判结束。"""
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            args, state_path, log_path = self._fixture(tmp, [])
+            exploration = tmp / "exploration.json"
+            exploration.write_text(json.dumps(make_data([
+                make_item("EXP-1", status="BLOCKED", blocked_reason="等待数据")])),
+                encoding="utf-8")
+            snapshot = tmp / "strategy.json"
+            snapshot.write_text(json.dumps({
+                "requirement_entries": ["列表入口"],
+                "tested_entries": ["列表入口"],
+                "planned_tasks": [{"id": "T1", "source": "exploration", "status": "done"}],
+                "observed_anomalies": [],
+            }, ensure_ascii=False), encoding="utf-8")
+            def run():
+                import contextlib
+                import io
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    code = er.main(args + ["--strategy", str(snapshot),
+                                           "--n-zero-rounds", "2"])
+                return code, json.loads(buf.getvalue())
+
+            code, first_out = run()
+            self.assertEqual(code, 0)
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertFalse(state["stopped"])
+            self.assertEqual(state["rounds"][0]["strategy_codes"], ["only_direct_entries"])
+            self.assertEqual(first_out["stop"], "strategy_review_required")
+            self.assertEqual(first_out["stop_code"], "strategy_review_required")
+            self.assertFalse(first_out["should_stop"])
+            self.assertEqual(first_out["status"], "further_review_required")
+            self.assertFalse(first_out["convergence"])
+            row = json.loads(log_path.read_text(encoding="utf-8").splitlines()[0])
+            self.assertEqual(row["stop"]["code"], "strategy_review_required")
+            self.assertFalse(row["stop"]["stop"])
+            self.assertEqual(row["stop"]["status"], "further_review_required")
+            self.assertTrue(row["strategy"]["strategy_review_required"])
+            self.assertIn("only_direct_entries",
+                          [s["code"] for s in row["strategy"]["signals"]])
+            # 同一策略缺口连续 N 轮零增量仍未消除：有界停机交人工复核，不无限循环也不视为完成
+            code, second_out = run()
+            self.assertEqual(code, 0)
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertTrue(state["stopped"])
+            self.assertEqual(state["stop"]["code"], "strategy_review_unresolved")
+            self.assertFalse(state["stop"]["convergence"])
+            self.assertEqual(state["stop"]["status"], "further_review_required")
+            self.assertEqual(second_out["stop"], "strategy_review_unresolved")
+            self.assertEqual(second_out["stop_code"], "strategy_review_unresolved")
+            self.assertTrue(second_out["should_stop"])
+            self.assertEqual(second_out["status"], "further_review_required")
+            self.assertFalse(second_out["convergence"])
+            log_rows_before = log_path.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(log_rows_before), 2)
+            # 第三次读取已停状态：提前返回，不再新增轮次/日志，仍应显示停止且不视为收敛
+            code, third_out = run()
+            self.assertEqual(code, 0)
+            self.assertTrue(third_out["stopped"])
+            self.assertIsInstance(third_out["stop"], dict)
+            self.assertEqual(third_out["stop_code"], "strategy_review_unresolved")
+            self.assertTrue(third_out["should_stop"])
+            self.assertEqual(third_out["status"], second_out["status"])
+            self.assertFalse(third_out["convergence"])
+            self.assertEqual(third_out["rounds"], 2)
+            self.assertEqual(third_out["stop"]["reason"],
+                             json.loads(log_rows_before[1])["stop"]["reason"])
+            self.assertEqual(len(log_path.read_text(encoding="utf-8").splitlines()), 2)
+            self.assertEqual(len(json.loads(state_path.read_text(encoding="utf-8"))["rounds"]), 2)
+
+    def test_loop_without_strategy_discloses_unchecked(self):
+        """未提供策略快照时如实写 strategy=null（未核对），不伪称无策略缺口。"""
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            args, state_path, log_path = self._fixture(Path(tmp), self._events())
+            self.assertEqual(er.main(args), 0)
+            row = json.loads(log_path.read_text(encoding="utf-8").splitlines()[0])
+            self.assertIsNone(row["strategy"])
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertIsNone(state["rounds"][0]["strategy_codes"])
+
+    def test_loop_checked_strategy_without_gap_records_empty_codes(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            args, state_path, log_path = self._fixture(tmp, self._events())
+            snapshot = tmp / "strategy.json"
+            snapshot.write_text(json.dumps({
+                "requirement_entries": ["编辑页", "列表"],
+                "tested_entries": ["编辑页", "列表", "统计页"],
+                "planned_tasks": [{"id": "T-1", "source": "exploration", "status": "done"}],
+                "observed_anomalies": [],
+            }, ensure_ascii=False), encoding="utf-8")
+            self.assertEqual(er.main(args + ["--strategy", str(snapshot)]), 0)
+            row = json.loads(log_path.read_text(encoding="utf-8").splitlines()[0])
+            self.assertFalse(row["strategy"]["strategy_review_required"])
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertEqual(state["rounds"][0]["strategy_codes"], [])
+
+    def test_loop_missing_snapshot_after_gap_not_completed(self):
+        """策略缺口后省略 --strategy：不得凭空队列报 completed；按阈值转未收敛停机。"""
+        import contextlib
+        import io
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            args, state_path, log_path = self._fixture(tmp, [])
+            exploration = tmp / "exploration.json"
+            exploration.write_text(json.dumps(make_data([
+                make_item("EXP-B", status="BLOCKED", blocked_reason="环境不可用")])),
+                encoding="utf-8")
+            snapshot = tmp / "strategy.json"
+            snapshot.write_text(json.dumps({
+                "requirement_entries": ["列表入口"],
+                "tested_entries": ["列表入口"],
+                "planned_tasks": [{"id": "T1", "source": "exploration", "status": "done"}],
+                "observed_anomalies": [],
+            }, ensure_ascii=False), encoding="utf-8")
+
+            def run(extra):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    code = er.main(args + extra)
+                return code, json.loads(buf.getvalue())
+
+            code, first = run(["--strategy", str(snapshot), "--n-zero-rounds", "2"])
+            self.assertEqual(code, 0)
+            self.assertEqual(first["stop_code"], "strategy_review_required")
+            self.assertFalse(first["should_stop"])
+            code, second = run(["--n-zero-rounds", "2"])
+            self.assertEqual(code, 0)
+            self.assertEqual(second["stop_code"], "strategy_review_unresolved")
+            self.assertTrue(second["should_stop"])
+            self.assertFalse(second["convergence"])
+            self.assertEqual(second["status"], "further_review_required")
+            self.assertNotEqual(second["status"], "completed")
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertTrue(state["stopped"])
+            self.assertEqual(state["rounds"][0]["strategy_codes"], ["only_direct_entries"])
+            self.assertIsNone(state["rounds"][1]["strategy_codes"])
+
+    def test_loop_unconverged_and_old_stopped_output_contract(self):
+        """queue_empty 且 convergence=false 不报全部完成；已停状态保留 stop 形状并追加同义字段。"""
+        import contextlib
+        import io
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            args, state_path, log_path = self._fixture(tmp, [])
+            exploration = tmp / "exploration.json"
+            exploration.write_text(json.dumps(make_data([
+                make_item("EXP-B", status="BLOCKED", blocked_reason="环境不可用")])),
+                encoding="utf-8")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.assertEqual(er.main(args + ["--n-zero-rounds", "1"]), 0)
+            out = json.loads(buf.getvalue())
+            self.assertEqual(out["stop"], "queue_empty")
+            self.assertEqual(out["stop_code"], "queue_empty")
+            self.assertTrue(out["should_stop"])
+            self.assertFalse(out["convergence"])
+            self.assertNotEqual(out["status"], "completed")
+            buf2 = io.StringIO()
+            with contextlib.redirect_stdout(buf2):
+                self.assertEqual(er.main(args + ["--n-zero-rounds", "1"]), 0)
+            stopped = json.loads(buf2.getvalue())
+            self.assertTrue(stopped["stopped"])
+            self.assertEqual(stopped["stop_code"], "queue_empty")
+            self.assertTrue(stopped["should_stop"])
+            self.assertFalse(stopped["convergence"])
+            self.assertEqual(stopped["status"], out["status"])
+            self.assertNotEqual(stopped["status"], "completed")
+            self.assertEqual(len(log_path.read_text(encoding="utf-8").splitlines()), 1)
+            # 旧已停状态缺 status/convergence：保持停止、不可推定收敛或完成
+            state_path.write_text(json.dumps({
+                "schema": er.LOOP_STATE_SCHEMA, "n_zero_rounds": 1,
+                "rounds": [], "stopped": True, "stop": {"code": "queue_empty"},
+            }), encoding="utf-8")
+            buf3 = io.StringIO()
+            with contextlib.redirect_stdout(buf3):
+                self.assertEqual(er.main(args + ["--n-zero-rounds", "1"]), 0)
+            old = json.loads(buf3.getvalue())
+            self.assertTrue(old["stopped"])
+            self.assertEqual(old["stop_code"], "queue_empty")
+            self.assertTrue(old["should_stop"])
+            self.assertFalse(old["convergence"])
+            self.assertNotEqual(old["status"], "completed")
+            self.assertEqual(old["rounds"], 0)
+
+    def test_review_strategy_cli_returns_signals(self):
+        """独立策略复盘入口：缺输入列 unchecked，信号不直接判缺陷。"""
+        import contextlib
+        import io
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            snapshot = tmp / "snapshot.json"
+            snapshot.write_text(json.dumps({
+                "planned_tasks": [{"id": "T1", "source": "exploration", "status": "open"}],
+            }), encoding="utf-8")
+            out = tmp / "review.json"
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.assertEqual(er.main(["review-strategy", "--snapshot", str(snapshot),
+                                          "--out", str(out)]), 0)
+            data = json.loads(buf.getvalue())
+            self.assertTrue(data["strategy_review_required"])
+            self.assertIn("no_planned_exploration",
+                          [s["code"] for s in data["signals"]])
+            self.assertIn("only_direct_entries",
+                          [u["signal"] for u in data["unchecked"]])
+            self.assertEqual(json.loads(out.read_text(encoding="utf-8"))["schema"],
+                             "strategy-review/1")
+
 
 class EventChainTests(unittest.TestCase):
     """H1/M4：台账必须验链；同一 batch_id 不得重复登记。"""

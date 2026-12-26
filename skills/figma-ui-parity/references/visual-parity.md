@@ -104,7 +104,7 @@ run_mcp:
     referenceUrl: "http://localhost:8765/figma_spec.png"
     candidateUrl: "http://localhost:3000/xxx"
     viewport: {width: 390, height: 1436, deviceScaleFactor: 2}
-    persistentContextDir: "d:\\TestCase\\.vp_chrome_profile"
+    persistentContextDir: "<WORKDIR>\\.vp_chrome_profile"
 ```
 
 #### 6.2 对关键区块逐一对比
@@ -135,8 +135,8 @@ run_mcp:
       - {referenceSelector: ".checkbox", localSelector: "input[type=checkbox]", label: "复选框"}
       - {referenceSelector: ".card", localSelector: ".setting-block", label: "设置卡片"}
     viewport: {width: 390, height: 1436, deviceScaleFactor: 2}
-    persistentContextDir: "d:\\TestCase\\.vp_chrome_profile"
-    outputDir: "d:\\TestCase\\parity-test\\reports\\figma-vs-local-YYYYMMDD\\sections"
+    persistentContextDir: "<WORKDIR>\\.vp_chrome_profile"
+    outputDir: "<WORKDIR>\\parity-test\\reports\\figma-vs-local-YYYYMMDD\\sections"
     compareStyles: true
 ```
 

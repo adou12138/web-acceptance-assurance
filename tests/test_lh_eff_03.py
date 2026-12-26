@@ -447,6 +447,86 @@ class StepwiseExecutionTests(unittest.TestCase):
         self.assertEqual([c["field"] for c in ex.results["S-1"]["field_checks"]], ["名称", "备注"])
         self.assertEqual(ex.summary()["not_run"], ["S-2"])
 
+    def test_stepwise_cli_persists_and_halts_across_process_calls(self):  # E2-03
+        """运行入口：纯提示词宿主通过 CLI 跨进程逐步执行；异常即停、结果不可覆盖。"""
+        import contextlib
+        import io
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            tasks_path = tmp / "tasks.json"
+            tasks_path.write_text(json.dumps(self._tasks(), ensure_ascii=False), encoding="utf-8")
+            state = tmp / "stepwise-state.json"
+
+            def call(argv):
+                out, err = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    code = tp.main(["stepwise"] + argv)
+                return code, (json.loads(out.getvalue()) if code == 0 else json.loads(err.getvalue()))
+
+            code, first = call(["init", "--tasks", str(tasks_path), "--state", str(state)])
+            self.assertEqual(code, 0)
+            self.assertEqual(first["status"], "running")
+            code, dup_init = call(["init", "--tasks", str(tasks_path), "--state", str(state)])
+            self.assertEqual(code, 2)
+            self.assertIn("error", dup_init)
+            code, step1 = call(["next", "--state", str(state)])
+            self.assertEqual((code, step1["status"], step1["step"]["task_id"]), (0, "ready", "S-1"))
+            code, rec1 = call(["record", "--state", str(state), "--task-id", "S-1",
+                               "--outcome", json.dumps({"status": "PASS", "evidence": {"ref": "ev-1"}})])
+            self.assertEqual(code, 0)
+            self.assertFalse(rec1["halted"])
+            code, step2 = call(["next", "--state", str(state)])
+            self.assertEqual(step2["step"]["task_id"], "S-2")
+            code, rec2 = call(["record", "--state", str(state), "--task-id", "S-2",
+                               "--outcome", json.dumps({"status": "FAIL", "anomaly": True,
+                                                        "reason": "目标区域数据异常",
+                                                        "evidence": {"ref": "ev-2"}})])
+            self.assertEqual(code, 0)
+            self.assertTrue(rec2["halted"])
+            self.assertEqual(rec2["not_run"], ["S-3"])
+            code, halted = call(["next", "--state", str(state)])
+            self.assertEqual(halted["status"], "halted")
+            code, summary = call(["summary", "--state", str(state)])
+            self.assertEqual(summary["halted_at"], "S-2")
+            self.assertEqual(summary["executed_ids"], ["S-1", "S-2"])
+            self.assertEqual(summary["not_run"], ["S-3"])
+            code, overwrite = call(["record", "--state", str(state), "--task-id", "S-2",
+                                    "--outcome", json.dumps({"status": "PASS"})])
+            self.assertEqual(code, 2)
+            self.assertIn("覆盖", overwrite["error"])
+
+    def test_stepwise_no_eligible_steps_is_not_completed(self):
+        """无步骤进入计划（空任务/全部被筛掉）不得输出 completed 误导宿主停机。"""
+        ex = tp.StepwiseExecutor([_task(id="W-1", requires_write=True)])
+        summary = ex.summary()
+        self.assertEqual(summary["status"], "no_eligible_steps")
+        self.assertEqual(summary["executed_ids"], [])
+        self.assertIn("W-1", summary["remaining_ready_ids"])
+        self.assertFalse(summary["progress"]["batch_complete"])
+        empty = tp.StepwiseExecutor([]).summary()
+        self.assertEqual(empty["status"], "no_eligible_steps")
+
+    def test_stepwise_refuses_authorized_missing_gate_or_precondition(self):
+        """next_step 只为 executable 出步；authorized（缺闸门/前置）必须 halted 并保留未执行。"""
+        for label, override, expect in (
+                ("gate", {"gate": {"passed": False}}, "阶段闸门未通过"),
+                ("precondition", {"precondition": {"satisfied": False}}, "前置条件未满足")):
+            with self.subTest(label=label):
+                task = _task(id="S-AUTH", **override)
+                self.assertEqual(tp.classify_permit(task)["state"], "authorized")
+                ex = tp.StepwiseExecutor([task])
+                result = ex.next_step()
+                self.assertEqual(result["status"], "halted")
+                self.assertEqual(result["halt"]["code"], "permit_changed")
+                self.assertEqual(result["not_run"], ["S-AUTH"])
+                self.assertIn(expect, result["halt"]["reason"])
+                self.assertEqual(result["halt"]["permit"]["state"], "authorized")
+                self.assertIn(label, result["halt"]["permit"]["missing"])
+                summary = ex.summary()
+                self.assertEqual(summary["executed_ids"], [])
+                self.assertEqual(summary["not_run"], ["S-AUTH"])
+                self.assertNotEqual(summary["status"], "completed")
+
 
 class StrategyReviewTests(unittest.TestCase):
     def _snapshot(self):
@@ -490,6 +570,123 @@ class StrategyReviewTests(unittest.TestCase):
         self.assertFalse(review["inputs_complete"])
         self.assertTrue(review["unchecked"])
         self.assertIn("不完整", review["recommendation"])
+
+    def test_first_strategy_gap_is_review_not_unresolved(self):
+        """首次缺口只给一次复盘机会；旧调用不传历史不得按 [0,0] 直接判未解决。"""
+        gap = {"strategy_review_required": True,
+               "signals": [{"code": "only_direct_entries"}]}
+        first = er.evaluate_stop({"ready": 0, "acknowledged": 0, "blocked": 0},
+                                 [0, 0], 2, strategy=gap)
+        self.assertEqual(first["code"], "strategy_review_required")
+        self.assertFalse(first["stop"])
+        self.assertEqual(first["zero_rounds"], 1)
+        self.assertEqual(first["checked_signals"], ["only_direct_entries"])
+        legacy = er.evaluate_stop({"ready": 0}, [0, 0], 2,
+                                  strategy={"strategy_review_required": True})
+        self.assertEqual(legacy["code"], "strategy_review_required")
+
+    def test_same_signal_streak_switch_progress_and_invalid_boundaries(self):
+        """只累计连续、有效、零新增执行的同一信号；A换B或A+B→B+C→C 不拼成连续。"""
+        same_code = "no_planned_exploration"
+        same = {"strategy_review_required": True, "signals": [{"code": same_code}]}
+        prev_same = [{"new_executions": 0, "products_invalid": False,
+                      "strategy_codes": [same_code]}]
+        unresolved = er.evaluate_stop({"ready": 0}, [0], 2, strategy=same,
+                                      previous_rounds=prev_same)
+        self.assertTrue(unresolved["stop"])
+        self.assertEqual(unresolved["code"], "strategy_review_unresolved")
+        self.assertFalse(unresolved["convergence"])
+        self.assertEqual(unresolved["unresolved_signals"], [same_code])
+        self.assertEqual(unresolved["zero_rounds"], 2)
+
+        switched = {"strategy_review_required": True,
+                    "signals": [{"code": "only_direct_entries"}]}
+        after_switch = er.evaluate_stop({"ready": 0}, [0], 2, strategy=switched,
+                                        previous_rounds=prev_same)
+        self.assertEqual(after_switch["code"], "strategy_review_required")
+        self.assertFalse(after_switch["stop"])
+        self.assertEqual(after_switch["zero_rounds"], 1)
+
+        # A+B → B+C → 当前只有 C：C 实际只连续 2 轮，不得推断为 3 轮
+        prev_three = [
+            {"new_executions": 0, "products_invalid": False,
+             "strategy_codes": ["only_direct_entries", "no_planned_exploration"]},
+            {"new_executions": 0, "products_invalid": False,
+             "strategy_codes": ["no_planned_exploration", "anomaly_untraced"]},
+        ]
+        cur_c = {"strategy_review_required": True,
+                 "signals": [{"code": "anomaly_untraced"}]}
+        three = er.evaluate_stop({"ready": 0}, [0], 3, strategy=cur_c,
+                                 previous_rounds=prev_three)
+        self.assertEqual(three["code"], "strategy_review_required")
+        self.assertEqual(three["zero_rounds"], 2)
+
+        progressed = er.evaluate_stop(
+            {"ready": 0}, [0], 2, strategy=same,
+            previous_rounds=[{"new_executions": 1, "products_invalid": False,
+                              "strategy_codes": [same_code]}])
+        self.assertEqual(progressed["code"], "strategy_review_required")
+        invalid = er.evaluate_stop(
+            {"ready": 0}, [0], 2, strategy=same,
+            previous_rounds=[{"new_executions": 0, "products_invalid": True,
+                              "strategy_codes": [same_code]}])
+        self.assertEqual(invalid["code"], "strategy_review_required")
+
+    def test_missing_strategy_history_not_inherited_and_hard_stops_win(self):
+        gap = {"strategy_review_required": True,
+               "signals": [{"code": "anomaly_untraced"}]}
+        old_record = [{"new_executions": 0, "products_invalid": False}]
+        self.assertEqual(er.evaluate_stop({"ready": 0}, [0], 2, strategy=gap,
+                                          previous_rounds=old_record)["code"],
+                         "strategy_review_required")
+        no_snapshot_record = [{"new_executions": 0, "products_invalid": False,
+                               "strategy_codes": None}]
+        self.assertEqual(er.evaluate_stop({"ready": 0}, [0], 2, strategy=gap,
+                                          previous_rounds=no_snapshot_record)["code"],
+                         "strategy_review_required")
+        same_prev = [{"new_executions": 0, "products_invalid": False,
+                      "strategy_codes": ["anomaly_untraced"]}]
+        budget = er.evaluate_stop({"ready": 0}, [0], 2, {"exhausted": True},
+                                  strategy=gap, previous_rounds=same_prev)
+        self.assertEqual(budget["code"], "budget_exhausted")
+        threshold_one = er.evaluate_stop({"ready": 0}, [0], 1, strategy=gap)
+        self.assertEqual(threshold_one["code"], "strategy_review_unresolved")
+        self.assertTrue(threshold_one["stop"])
+
+    def test_unchecked_snapshot_after_history_gap_is_not_completed(self):
+        """历史已有未消除缺口：本轮缺快照/输入不完整时不得按 queue_empty 报完成。"""
+        history = [{"new_executions": 0, "products_invalid": False,
+                    "strategy_codes": ["only_direct_entries"]}]
+        queue = {"ready": 0, "acknowledged": 0, "blocked": 0}
+        unchecked = er.evaluate_stop(queue, [0], 2, strategy=None, previous_rounds=history)
+        self.assertFalse(unchecked["stop"])
+        self.assertEqual(unchecked["code"], "strategy_review_required")
+        self.assertFalse(unchecked["convergence"])
+        self.assertEqual(unchecked["status"], "further_review_required")
+        self.assertTrue(unchecked["strategy_unchecked"])
+        self.assertEqual(unchecked["unresolved_signals"], ["only_direct_entries"])
+        bounded = er.evaluate_stop(queue, [0, 0], 2, strategy=None, previous_rounds=history)
+        self.assertTrue(bounded["stop"])
+        self.assertEqual(bounded["code"], "strategy_review_unresolved")
+        self.assertFalse(bounded["convergence"])
+        self.assertNotEqual(bounded["status"], "completed")
+        partial = er.evaluate_stop(queue, [0], 2, strategy=er.review_strategy({}),
+                                   previous_rounds=history)
+        self.assertEqual(partial["code"], "strategy_review_required")
+        self.assertFalse(partial["convergence"])
+        # 完整核对且无缺口才视为已解决
+        clean = er.review_strategy({
+            "requirement_entries": ["编辑页", "列表"],
+            "tested_entries": ["编辑页", "列表", "统计页"],
+            "planned_tasks": [
+                {"id": "T-1", "source": "formal", "status": "done"},
+                {"id": "T-2", "source": "exploration", "status": "done"}],
+            "observed_anomalies": []})
+        self.assertTrue(clean["inputs_complete"])
+        resolved = er.evaluate_stop(queue, [0], 2, strategy=clean, previous_rounds=history)
+        self.assertEqual(resolved["code"], "queue_empty")
+        self.assertTrue(resolved["convergence"])
+        self.assertEqual(resolved["status"], "completed")
 
     def test_over_exploration_guard_refuses_cost_and_zero_defect_basis(self):  # E4-03/REG-120
         cost_only = er.assess_deprioritization(

@@ -15,6 +15,13 @@
 5. 已失败项列复现候选；写操作状态未知先核对副作用，不能因候选排序自动重放。中断按原执行台账恢复。
 6. 每批核对剩余前沿、重复操作、阻塞与当前版本；需要继续则选下一项，停止则写预算/环境/风险依据及未测项。发现转为可复跑TC，并保留原EXP/RUN证据。
 
+### 异常后的下一步与事实核对
+
+- **先锁定再决定**：观察到异常后先锁定同一业务对象与操作前状态，保留首个差异；若有多个合理解释，选择最能区分它们且影响最小的真实动作，由宿主执行并记录结果后，再决定追查、换方向、保留未决或结束。不要求输出长篇推理或固定数量假设；已有正式尝试保留原 ID，不重复登记。
+- **业务例子（保存后列表仍旧）**：先核对对象并重开详情；详情也为旧值，再查持久化表现；详情为新值而列表仍旧，则核对更新时限与入口差异。允许延迟加载且最终一致时不报错；规则未定时不自设时限。未确认写入结果前不重写；受影响批次中止不拖停其他独立任务。
+- **沿用既有链路**：`observation_bridge → closed_loop → task_pool → 宿主操作 → execution_ledger → followup` 按各脚本实际输入输出对接，不假定互相自动喂数据；已有适配直接复用。每个新观察关联已有对象、任务标识与证据；已有正式尝试不得用 `collection_to_ledger` 重复生成；观察截断只补读相关区域；一个动作的多条业务断言分别留结果。
+- **StepwiseExecutor/CLI 事实边界**：`stepwise next` 每次从 state 文件恢复任务快照，`next_step` 只按 `self.tasks` 重算许可，跨进程调用不会自动读取外部对象状态、前置条件或权限变化；CLI 也没有把新事实带入下一步的更新入口（跨进程核对：修改 state 内 `precondition.satisfied=false` 仍返回 `authorized/ready`，只有 `result_unknown` 等状态才触发 `permit_changed`；正常路径下外部事实变化对 `next` 不可见）。因此宿主必须在每个 `next` 步骤实际执行前自行核对最新对象、前置条件、权限与对象变化；发现变化立即暂停当前步骤、保留未执行项，走既有任务池/重新规划入口按新事实重排，不静默覆盖旧记录、不把快照当实时凭据。这只是逐步执行安全网，不得宣称实时中断已接通；默认关闭的批量优化不是必经路径。
+
 ## 候选展开、变体与回灌（见 discovery-capabilities）
 
 探索调度在"清单可执行项（ordered）"之外，还有两类机械候选生成端与一条回灌链，统一登记于 `discovery-capabilities.md`：
@@ -298,7 +305,19 @@ HTML是阅读视图，不是数据源：台账CSV与采集JSON仍是唯一事实
 
 `exploration_runner.py` 的 `queue_state` 从当前清单逐条派生：所有 `BLOCKED`、有 `blocked_reason` 的 `NOT_RUN`，以及未获明确豁免的 `SKIPPED` 都进入 `blocked_ids`，同一 ID 与通道阻塞合并去重；`PASS/FAIL` 不计入。`SKIPPED` 不因状态名自动视为豁免：只有该条目的**每个属性**都被带理由的对应 `view_scope` 覆盖，或被 `attribute_rulings` 明确裁为 `not_applicable`，才转入单独的 `skipped_exempt_ids`；其余仍阻塞。完整有效的 `acknowledged_unexplored` 与字段不全的承认项保持原义，副作用待核对仍优先触发安全停机。
 
-`ready=0` 时机械停机码为 `queue_empty`；只要仍有阻塞、有效承认或承认字段不全，`convergence=false`。因此唯一 `BLOCKED` 项不会被误报为收敛，也不会被当成连续零新增执行。台账增量的历史重放签名、case×surf、证据哈希与输入变体基线只取水位线前 `PASS/FAIL` 的有效完成记录；`BLOCKED/SKIPPED` 不形成这些基线，但 `prior_ids`、seq 水位线与 `blocked_not_counted` 统计不变。
+`ready=0` 且无未处置候选、无未消除策略缺口（或本轮已完整核对且无缺口）时机械停机码为 `queue_empty`；只要仍有阻塞、有效承认或承认字段不全，`convergence=false`。历史已有未消除策略缺口而本轮缺快照或核对不完整、或本轮仍检出缺口时，按策略复盘分支返回 `strategy_review_required` / `strategy_review_unresolved`，不得用 `queue_empty` 伪装完成。因此唯一 `BLOCKED` 项不会被误报为收敛，也不会被当成连续零新增执行。台账增量的历史重放签名、case×surf、证据哈希与输入变体基线只取水位线前 `PASS/FAIL` 的有效完成记录；`BLOCKED/SKIPPED` 不形成这些基线，但 `prior_ids`、seq 水位线与 `blocked_not_counted` 统计不变。
+
+### 策略复盘跨轮计数（E4-02）
+
+`loop-state.json` 每轮记录带 `strategy_codes`：无 `--strategy` 快照为 `null`，已核对无信号为 `[]`，有信号时为 `signals[].code` 去重排序。策略缺口（`strategy_review_required=true`）按稳定信号代码独立累计，只有**连续、有效（`products_invalid=false`）、零新增执行且该信号仍存在**的轮次才计数；中间有实际进展、该信号消失、旧轮缺少 `strategy_codes`（未知不补成已复盘）或信号切换（A→B；A+B→B+C→C 只算 C 连续 2 轮，不拼成三轮）都断开。
+
+默认阈值 `n_zero_rounds=2`：首次出现缺口返回 `strategy_review_required`（`stop=false`，给一次复盘机会）；同一信号连续达阈值且零新增执行才返回 `strategy_review_unresolved`（`stop=true`、`convergence=false`、`unresolved_signals` 列明持续信号），交人工复核并按未收敛处理；显式 `n_zero_rounds=1` 保留首次即未解决的语义。预算耗尽与未知副作用安全联锁优先于策略停机；原有 `ready>0` 的 `increment_zero` 和未处置候选分支不改。若历史轮已有未消除信号而本轮未传 `--strategy` 或输入不完整（`inputs_complete=false`），不得把未核对当作已解决：`queue_empty` 分支返回 `strategy_review_required`（阈值内、`stop=false`、`convergence=false`、`strategy_unchecked=true`、`unresolved_signals` 列历史信号），连续零新增执行达阈值转 `strategy_review_unresolved`（`stop=true`）；不完整快照的 `strategy_codes` 记 `null`，只有完整核对无缺口才视为已解决。信号轮换不能无限续命：同一任务没有新事实且无法采取不同动作时，主控显式交未解决问题并停下，不反复重启；预算与调度上限仍照常生效。
+
+### 循环输出与主控路由（两分支同义字段）
+
+`loop` 正常一轮输出与读取已停状态（提前返回）共用同一字段构造，保留原 `stop` 形状：正常输出 `stop` 仍为停止码字符串或 `null`，已停状态读取仍为原判定对象。两分支都追加 `stop_code`（字符串或 `null`）、`should_stop`（布尔）、`status`（字符串）、`convergence`（布尔或 `null`，与原有顶层字段只出现一次）。`should_stop` 直接取判定对象 `stop` 字段，不用 `bool(stop_code)`，所以 `strategy_review_required` 有非空码但 `should_stop=false`。已停状态缺细节时保持 `should_stop=true`、`convergence=false`、`status=further_review_required`，不推定收敛；`queue_empty` 且 `convergence=false` 不报 `completed`。
+
+主控只保留一条路由：**退出码表示命令是否执行成功**（0 正常返回，2 输入/状态错误），**是否结束当前循环看 `should_stop`**，**是否完成业务看未决义务与证据**，不由 `status` 单独推定。`strategy_review_required` 时改选一条有依据的未验证路径，不能只反复提交同一快照；`increment_zero` 时先分清没有执行、未入账还是路径重复。已停状态会提前返回，`--resume-after-human` 不是通用重启；不得删除状态、重置预算或反复调用已停循环。只通过已有合法续做入口处理可做事项；无入口则明确报未完成及最小恢复条件，不自行另建循环。
 
 ### 无验证进展恢复协议
 

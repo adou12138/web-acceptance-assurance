@@ -23,9 +23,9 @@
 
 > 知识库常见位置（剥离适配）：源设计为与 skill 同级的 `qa-req2testcase-generator/user_knowledge`；本包（skills/api-test）内无该同级目录——请用 `--kb` 显式传入知识库根，或设 `KB_PATH` 环境变量。
 
-### 本机知识库根路径（登记项，2026-11-18 起）
+### 知识库根路径（按环境提供）
 
-本机已登记的知识库根：`D:\TestCase\MySharedSkills\qa-req2testcase-generator\user_knowledge`（脚本自动扫描其 `project/` 子目录，覆盖 showdoc_api_docs / distilled / business_flows / api_relations / tapd_launched / wjx_help / wjx_site）。`kb_load_contract.py`、`flow.py --action` 与 `business_flow.py` 共用同一解析顺序（`--kb` 参数 > `KB_PATH` 环境变量 > 同级回退）。
+知识库根由用户提供的 `--kb` 参数或 `KB_PATH` 环境变量给出（脚本自动扫描其 `project/` 子目录，覆盖 showdoc_api_docs / distilled / business_flows / api_relations / tapd_launched / wjx_help / wjx_site）；本包不内置任何个人目录或默认根。`kb_load_contract.py`、`flow.py --action` 与 `business_flow.py` 共用同一解析顺序（`--kb` 参数 > `KB_PATH` 环境变量 > 同级回退）。未配置时按“知识库不可用”处理并降级到用户提供原文。
 
 **使用纪律**：
 

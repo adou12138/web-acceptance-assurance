@@ -2779,7 +2779,13 @@ def main():
 
 
 if __name__ == "__main__":
-    if "--cleanup-only" in sys.argv:
+    if any(arg in ("-h", "--help") for arg in sys.argv[1:]):
+        # --help 不加载个人配置：缺少 WJX_APPID/WJX_MAIN 时也能先看到用法。
+        print("用法: python api_test_runner.py [--cleanup-only]\n"
+              "  --cleanup-only  仅执行清理清单中上次遗留的待删资源，不执行用例\n"
+              "  -h, --help      显示本帮助并退出（不加载个人配置）")
+        sys.exit(0)
+    if "--cleanup-only" in sys.argv[1:]:
         # 补跑清理：仅执行清理清单中上次运行遗留的待删资源，不执行用例。
         # 用例侧须用 register_cleanup() 登记资源才会进入清单。
         run_cleanup_manifest()

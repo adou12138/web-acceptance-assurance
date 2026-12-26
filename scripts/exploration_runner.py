@@ -31,7 +31,9 @@
         --events <工作区>/events.jsonl --ledger <budget-consumption.json> \
         --state <loop-state.json> --log <loop-log.jsonl> \
         [--n-zero-rounds 2] [--candidates <本轮候选.json>] [--resume-after-human] \
-        [--runtime-manifest <m.json>]
+        [--runtime-manifest <m.json>] [--strategy <策略快照.json>]
+    python scripts/exploration_runner.py review-strategy --snapshot <策略快照.json> \
+        [--out <review.json>]
 
 record 模式把「一批」的消耗累计进账本：探针数由台账逐条 attack.probes 求和，
 时长由 BEGIN→FINISH 时间戳派生，写入次数取写台账条目数。**总量不由人填**；
@@ -270,8 +272,87 @@ def queue_state(report, capabilities=None):
     }
 
 
+def _strategy_signal_codes(strategy):
+    """从策略复盘结果取稳定信号代码。
+
+    无快照返回 None；输入不完整（inputs_complete=false）且无信号时也返回 None
+    （未核对完整，不能记成已核对无缺口）；完整核对无信号返回 []。
+    """
+    if not isinstance(strategy, dict):
+        return None
+    codes = set()
+    for signal in strategy.get("signals") or []:
+        if isinstance(signal, dict):
+            code = signal.get("code")
+            if isinstance(code, str) and code.strip():
+                codes.add(code.strip())
+    if not codes and strategy.get("inputs_complete") is False:
+        return None
+    return sorted(codes)
+
+
+def _last_known_strategy_codes(previous_rounds):
+    """取历史轮次最近一次已核对策略结果；从未核对返回 []。"""
+    for row in reversed(list(previous_rounds or [])):
+        if not isinstance(row, dict) or row.get("products_invalid") is True:
+            continue
+        codes = row.get("strategy_codes")
+        if isinstance(codes, list):
+            return sorted({str(code).strip() for code in codes
+                           if isinstance(code, str) and code.strip()})
+    return []
+
+
+def _strategy_gap_pending(strategy, previous_rounds):
+    """历史存在未消除策略缺口，而本轮证据不足以证明已解决时返回待补信号。
+
+    本轮仍检出缺口走缺口分支（由信号连续计数处理）；本轮完整核对且未检出缺口
+    视为已解决；未提供快照或输入不完整时不得把「未核对」当成「已解决」。
+    """
+    pending = _last_known_strategy_codes(previous_rounds)
+    if not pending:
+        return []
+    if isinstance(strategy, dict) and strategy.get("strategy_review_required") is True:
+        return []
+    if isinstance(strategy, dict) and strategy.get("inputs_complete") is True:
+        return []
+    return pending
+
+
+def _strategy_signal_streaks(strategy, increments, n_zero_rounds, previous_rounds=None):
+    """按信号代码计算连续未解决轮次（含当前轮）。
+
+    只对连续、有效（非 products_invalid）、零新增执行且同一信号仍存在的轮次计数；
+    未知历史（缺 strategy_codes/null）、不同信号、已解决或中间有实际进展时断开。
+    """
+    codes = _strategy_signal_codes(strategy)
+    if not isinstance(strategy, dict) or strategy.get("strategy_review_required") is not True:
+        return {}, []
+    if not codes:
+        return {}, []
+    current_zero = bool(increments) and increments[-1] == 0
+    streaks = {}
+    for code in codes:
+        streak = 1 if current_zero else 0
+        if streak:
+            for prev in reversed(list(previous_rounds or [])):
+                if not isinstance(prev, dict):
+                    break
+                if prev.get("products_invalid") is True:
+                    break
+                if prev.get("new_executions") != 0:
+                    break
+                prev_codes = prev.get("strategy_codes")
+                if not isinstance(prev_codes, list) or code not in prev_codes:
+                    break
+                streak += 1
+        streaks[code] = streak
+    return streaks, codes
+
+
 def evaluate_stop(queue, increments, n_zero_rounds=2, budget=None,
-                  side_effect_pending=None, flags=None, strategy=None):
+                  side_effect_pending=None, flags=None, strategy=None,
+                  previous_rounds=None):
     """机械停机判定（只读入参，不读清单、不看 gate 结论）。
 
     优先级：安全联锁（副作用未决）> 预算耗尽 > 队列空 > 连续 N 轮增量归零。
@@ -299,11 +380,50 @@ def evaluate_stop(queue, increments, n_zero_rounds=2, budget=None,
                     "queue": queue, "zero_rounds": 0, "ready_remaining": 0,
                     "status": "further_review_required",
                     "reason": "仍有新产生但未处置去向的候选，不能按旧队列为空停机"}
+        pending_codes = _strategy_gap_pending(strategy, previous_rounds)
+        if pending_codes:
+            trailing = 0
+            for value in reversed(list(increments or [])):
+                if value == 0:
+                    trailing += 1
+                else:
+                    break
+            bounded = trailing >= int(n_zero_rounds)
+            code = "strategy_review_unresolved" if bounded else "strategy_review_required"
+            reason = (
+                f"历史轮次存在未消除策略缺口（{', '.join(pending_codes)}），"
+                + ("连续 " + str(trailing) + " 轮未获完整策略核对且无新增执行："
+                   "按未收敛停机交人工复核，补真实快照后再判断，不视为完成"
+                   if bounded else
+                   "本轮未提供完整策略快照，不能按队列为空视为完成；"
+                   "先补真实快照核对缺口是否已消除，不把未核对当作已解决")
+            )
+            return {"stop": bounded, "code": code, "class": "convergence",
+                    "convergence": False, "queue": queue, "strategy": strategy,
+                    "strategy_unchecked": True, "zero_rounds": trailing,
+                    "checked_signals": None, "unresolved_signals": pending_codes,
+                    "status": "further_review_required", "reason": reason}
         if isinstance(strategy, dict) and strategy.get("strategy_review_required") is True:
+            streaks, codes = _strategy_signal_streaks(strategy, increments,
+                                                      n_zero_rounds, previous_rounds)
+            unresolved = sorted(code for code, count in streaks.items()
+                                if count >= int(n_zero_rounds))
+            max_streak = max(streaks.values()) if streaks else 0
+            if unresolved:
+                return {"stop": True, "code": "strategy_review_unresolved", "class": "convergence",
+                        "convergence": False, "queue": queue, "strategy": strategy,
+                        "zero_rounds": max_streak, "checked_signals": codes,
+                        "unresolved_signals": unresolved, "status": "further_review_required",
+                        "reason": (f"连续 {max_streak} 轮同一策略缺口未消除"
+                                   f"（{', '.join(unresolved)}）且无新增执行：按未收敛停机交人工复核，"
+                                   "不得按队列为空视为完成；先重新评价策略并改变实际做法，"
+                                   "不重复提交同一快照")}
             return {"stop": False, "code": "strategy_review_required", "class": "convergence",
                     "convergence": False, "queue": queue, "strategy": strategy,
+                    "zero_rounds": max_streak, "checked_signals": codes,
                     "status": "further_review_required",
-                    "reason": "识别到探索策略缺口信号：先重新评价测试策略（补广度/重点深挖/追查异常），不得直接结束"}
+                    "reason": ("识别到探索策略缺口信号：先重新评价测试策略（补广度/重点深挖/追查异常），"
+                               "不得直接结束；同一缺口连续零新增执行达阈值才按未收敛停机")}
         converged = (queue.get("acknowledged", 0) == 0
                      and queue.get("acknowledged_incomplete", 0) == 0
                      and queue.get("blocked", 0) == 0)
@@ -956,6 +1076,44 @@ def _load_json(path, default=None):
     return json.loads(Path(path).read_text(encoding="utf-8-sig"))
 
 
+def _loop_stop_output(payload, stop_shape, verdict, *, stopped_view=False):
+    """loop CLI 两处输出共用的同义字段构造：保留原 stop 形状，直接取判定对象。
+
+    追加（与原有 convergence 不重复）：
+    - stop_code: 判定码字符串或 null
+    - should_stop: 是否结束当前循环（来自 verdict.stop，不用 bool(code)）
+    - status: 判定状态；stopped_view 缺细节时保守为 further_review_required
+    - convergence: 是否收敛；convergence=false 或缺失时不可报 completed
+    """
+    verdict = verdict if isinstance(verdict, dict) else {}
+    if stopped_view:
+        if isinstance(stop_shape, str):
+            code = stop_shape
+        else:
+            code = verdict.get("code") if isinstance(verdict.get("code"), str) else None
+        should = verdict.get("stop") if isinstance(verdict.get("stop"), bool) else True
+        status = verdict.get("status") if isinstance(verdict.get("status"), str) else None
+        if status is None:
+            status = "further_review_required"
+        convergence = verdict.get("convergence")
+        if not isinstance(convergence, bool):
+            convergence = False
+    else:
+        code = stop_shape if isinstance(stop_shape, str) or stop_shape is None else verdict.get("code")
+        should = verdict.get("stop") if isinstance(verdict.get("stop"), bool) else False
+        status = verdict.get("status") if isinstance(verdict.get("status"), str) else None
+        convergence = verdict.get("convergence")
+    if status == "completed" and convergence is not True:
+        status = "further_review_required"
+    result = dict(payload)
+    result["stop"] = stop_shape
+    result["stop_code"] = code
+    result["should_stop"] = bool(should)
+    result["status"] = status
+    result["convergence"] = convergence
+    return result
+
+
 def loop_main(argv=None):
     """推进一轮有界自迭代：只读入参与追加日志，不执行探针、不改门禁语义。"""
     parser = argparse.ArgumentParser(
@@ -983,6 +1141,10 @@ def loop_main(argv=None):
                         help="显式历史摘要/gate/指纹 JSON，可重复；只影响排序，不裁剪 ready")
     parser.add_argument("--feature-flags", dest="feature_flags",
                         help="feature_flags JSON 字符串或文件（控制 adaptive_exploration/compact_output 等）")
+    parser.add_argument("--strategy", dest="strategy",
+                        help="策略复盘快照 JSON（requirement_entries/tested_entries/planned_tasks/"
+                             "observed_anomalies/starvation_rounds/rounds_run）；提供后调用 "
+                             "review_strategy 并接入停止判定；未提供时日志 strategy=null 表示未核对")
     args = parser.parse_args(argv)
 
     n_zero = args.n_zero_rounds
@@ -1008,9 +1170,9 @@ def loop_main(argv=None):
                           "arg_n": n_zero}, ensure_ascii=False), file=sys.stderr)
         return 2
     if state.get("stopped"):
-        print(json.dumps({"stopped": True, "stop": state.get("stop"),
-                          "rounds": len(state.get("rounds") or [])},
-                         ensure_ascii=False))
+        print(json.dumps(_loop_stop_output(
+            {"stopped": True, "rounds": len(state.get("rounds") or [])},
+            state.get("stop"), state.get("stop"), stopped_view=True), ensure_ascii=False))
         return 0
     # G-A：上一轮产物含判定字段时循环必须停住等人核——「循环内不自我裁决」是硬约束，
     # 只记 requires_human 字段不拦下一轮，等于把硬约束降级成日志。
@@ -1084,8 +1246,28 @@ def loop_main(argv=None):
             return 2
     if invalid:
         queue['unprocessed_candidates'] = max(1, queue['unprocessed_candidates'])
+    strategy = None
+    if args.strategy:
+        strategy_path = Path(args.strategy)
+        if not strategy_path.is_file():
+            print(json.dumps({"error": "策略快照文件不存在：" + str(strategy_path)},
+                             ensure_ascii=False), file=sys.stderr)
+            return 2
+        try:
+            strategy_snapshot = json.loads(strategy_path.read_text(encoding="utf-8-sig"))
+        except ValueError as exc:
+            print(json.dumps({"error": "策略快照不是合法 JSON：" + str(exc)},
+                             ensure_ascii=False), file=sys.stderr)
+            return 2
+        if not isinstance(strategy_snapshot, dict):
+            print(json.dumps({"error": "--strategy 必须为 JSON 对象（策略快照）"},
+                             ensure_ascii=False), file=sys.stderr)
+            return 2
+        strategy = review_strategy(strategy_snapshot)
+    prior_rounds = list(state.get("rounds") or [])
     stop = evaluate_stop(queue, increments, n_zero, budget,
-                         report.get("needs_reconcile"), flags=flags)
+                         report.get("needs_reconcile"), flags=flags, strategy=strategy,
+                         previous_rounds=prior_rounds)
 
     round_no = len(state.get("rounds") or []) + 1
     iteration_id = f"ITER-{round_no:03d}"
@@ -1150,6 +1332,7 @@ def loop_main(argv=None):
                             report["gate"]["next_actions"]["ordered"]],
             "note": "仅按风险/异常跟进/历史指纹排序，不裁剪 ready"},
         "budget": budget,
+        "strategy": strategy,
         "stop": stop,
         "digest": (_DELTA.decision_digest(
             report, queue, delta, budget,
@@ -1186,6 +1369,7 @@ def loop_main(argv=None):
                             "new_executions": increment,
                             "new_case_ids": delta["new_case_ids"],
                             "new_surf_ids": delta["new_surf_ids"],
+                            "strategy_codes": _strategy_signal_codes(strategy),
                             "unregistered_expansion": delta["unregistered_expansion"],
                             "unknown_adv_ids": delta["unknown_adv_ids"],
                             "products_invalid": invalid})
@@ -1196,14 +1380,45 @@ def loop_main(argv=None):
         state["stop"] = stop
     state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2),
                           encoding="utf-8")
-    print(json.dumps({"round": round_no, "new_executions": increment,
-                      "new_cases": len(delta["new_case_ids"]),
-                      "new_fails": delta["new_fail_count"],
-                      "oracle_executions": delta["oracle_executions"],
-                      "unregistered_expansion": len(delta["unregistered_expansion"]),
-                      "products_invalid": invalid, "stop": stop["code"],
-                      "convergence": stop["convergence"]},
-                     ensure_ascii=False))
+    print(json.dumps(_loop_stop_output(
+        {"round": round_no, "new_executions": increment,
+         "new_cases": len(delta["new_case_ids"]),
+         "new_fails": delta["new_fail_count"],
+         "oracle_executions": delta["oracle_executions"],
+         "unregistered_expansion": len(delta["unregistered_expansion"]),
+         "products_invalid": invalid},
+        stop.get("code"), stop), ensure_ascii=False))
+    return 0
+
+
+def review_strategy_main(argv=None):
+    """策略复盘独立入口：读快照并调用 review_strategy（只读派生，不代判缺陷或通过）。"""
+    parser = argparse.ArgumentParser(
+        prog="exploration_runner.py review-strategy",
+        description="策略复盘：输入策略快照，输出 E4-02 五类策略缺口信号与未核对项")
+    parser.add_argument("--snapshot", required=True, help="策略快照 JSON（对象）")
+    parser.add_argument("--out", help="可选：将结果 JSON 写入文件")
+    args = parser.parse_args(argv)
+    path = Path(args.snapshot)
+    if not path.is_file():
+        print(json.dumps({"error": "策略快照文件不存在：" + str(path)},
+                         ensure_ascii=False), file=sys.stderr)
+        return 2
+    try:
+        snapshot = json.loads(path.read_text(encoding="utf-8-sig"))
+    except ValueError as exc:
+        print(json.dumps({"error": "策略快照不是合法 JSON：" + str(exc)},
+                         ensure_ascii=False), file=sys.stderr)
+        return 2
+    if not isinstance(snapshot, dict):
+        print(json.dumps({"error": "策略快照必须为 JSON 对象"},
+                         ensure_ascii=False), file=sys.stderr)
+        return 2
+    result = review_strategy(snapshot)
+    if args.out:
+        Path(args.out).write_text(json.dumps(result, ensure_ascii=False, indent=2),
+                                  encoding="utf-8")
+    print(json.dumps(result, ensure_ascii=False))
     return 0
 
 
@@ -1213,6 +1428,8 @@ def main(argv=None):
         return record_main(argv[1:])
     if argv and argv[0] == "loop":
         return loop_main(argv[1:])
+    if argv and argv[0] == "review-strategy":
+        return review_strategy_main(argv[1:])
     return plan_main(argv)
 
 

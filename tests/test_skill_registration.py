@@ -1,6 +1,6 @@
 """技能解析污染防护：备份与旧版缓存不得保留启用态 SKILL.md。
 
-备份目录可由 WAA_BACKUP_DIR 指定；未指定时用本项目默认路径，路径不存在则跳过该分支。
+备份目录由 WAA_BACKUP_DIR 指定；未设置时跳过该分支，不内置个人路径。
 当前版本目录由 plugin.json 决定，允许其保留启用态 SKILL.md。
 """
 
@@ -38,9 +38,12 @@ class SkillRegistrationTests(unittest.TestCase):
         self.assertIn("自带四个可独立调用的能力 skill", agent)
 
     def test_backups_have_no_enabled_skill_md(self):
-        backup = Path(os.environ.get("WAA_BACKUP_DIR", r"D:/TestCase/MySharedSkills/backup"))
+        backup_dir = os.environ.get("WAA_BACKUP_DIR")
+        if not backup_dir:
+            self.skipTest("未设置 WAA_BACKUP_DIR，跳过备份目录检查")
+        backup = Path(backup_dir)
         if not backup.is_dir():
-            self.skipTest("备份目录不存在，跳过本机路径检查")
+            self.skipTest("WAA_BACKUP_DIR 不存在，跳过本机路径检查")
         enabled = [str(p) for p in backup.rglob("SKILL.md")]
         self.assertEqual(enabled, [], "备份中的 SKILL.md 必须改名为 SKILL.md.disabled")
 

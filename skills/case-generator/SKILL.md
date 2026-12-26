@@ -42,7 +42,7 @@ description: 砺衡专家包内 skill：测试用例生成。requirement-review 
 | `references/methodology/evidence_grading.md` | 证据等级 E1 实测 / E2 模拟 / E3 未执行：与执行状态的映射、计数口径、表述对照、交付前五问 |
 | `references/methodology/ai_feature_testing.md` | 被测含 AI 生成/对话时：四维度判据、八场景、可复现要求、上线门禁与定级 |
 
-**接口类（layer=api）TC 的约束来源**：边界、枚举、默认值、禁用词等约束必须取自契约原文——问卷星/WJX/sojump 任务用 api-test 登记的知识库根路径（`kb_load_contract.py --action <ID>`，登记与纪律见 `skills/api-test/references/doc_review.md`「本机知识库根路径」节）取原文，并在用例依据中写出处；`distilled/` 蒸馏摘要只作索引、不作判定依据。**禁止凭记忆编造约束**；知识库不可用或无记录时，该约束对应用例改记缺口（不编造），由用户提供契约后补齐。
+**接口类（layer=api）TC 的约束来源**：边界、枚举、默认值、禁用词等约束必须取自契约原文——用户提供或项目可用的知识库（按 api-test 知识库契约入口 `kb_load_contract.py --kb <KB_ROOT> --action <ID>` 或 `--keyword`，纪律见 `skills/api-test/references/doc_review.md`）取原文，并在用例依据中写出处；`distilled/` 蒸馏摘要只作索引、不作判定依据。**禁止凭记忆编造约束**；知识库不可用或无记录时，该约束对应用例改记缺口（不编造），由用户提供契约后补齐。
 
 ## 流程
 

@@ -330,7 +330,7 @@ run_mcp:
   server_name: mcp_Excel
   tool_name: excel_write_to_sheet
   args:
-    fileAbsolutePath: "d:\\TestCase\\parity-test\\reports\\figma-vs-local-YYYYMMDD\\defects.xlsx"
+    fileAbsolutePath: "<WORKDIR>\\parity-test\\reports\\figma-vs-local-YYYYMMDD\\defects.xlsx"
     sheetName: "UI缺陷清单"
     newSheet: true
     range: "A1:I1"
@@ -345,7 +345,7 @@ run_mcp:
   server_name: mcp_Excel
   tool_name: excel_write_to_sheet
   args:
-    fileAbsolutePath: "d:\\TestCase\\parity-test\\reports\\figma-vs-local-YYYYMMDD\\defects.xlsx"
+    fileAbsolutePath: "<WORKDIR>\\parity-test\\reports\\figma-vs-local-YYYYMMDD\\defects.xlsx"
     sheetName: "UI缺陷清单"
     newSheet: false
     range: "A2:H{{N+1}}"  # N 为缺陷数量
@@ -363,7 +363,7 @@ run_mcp:
   server_name: mcp_Excel
   tool_name: excel_format_range
   args:
-    fileAbsolutePath: "d:\\TestCase\\parity-test\\reports\\figma-vs-local-YYYYMMDD\\defects.xlsx"
+    fileAbsolutePath: "<WORKDIR>\\parity-test\\reports\\figma-vs-local-YYYYMMDD\\defects.xlsx"
     sheetName: "UI缺陷清单"
     range: "A1:I1"
     styles:
@@ -403,7 +403,7 @@ run_mcp:
   server_name: mcp_Excel
   tool_name: excel_format_range
   args:
-    fileAbsolutePath: "d:\\TestCase\\parity-test\\reports\\figma-vs-local-YYYYMMDD\\defects.xlsx"
+    fileAbsolutePath: "<WORKDIR>\\parity-test\\reports\\figma-vs-local-YYYYMMDD\\defects.xlsx"
     sheetName: "UI缺陷清单"
     range: "B2:B{{N+1}}"  # 仅格式化"等级"列
     styles:
@@ -421,7 +421,7 @@ run_mcp:
   server_name: mcp_Excel
   tool_name: excel_create_table
   args:
-    fileAbsolutePath: "d:\\TestCase\\parity-test\\reports\\figma-vs-local-YYYYMMDD\\defects.xlsx"
+    fileAbsolutePath: "<WORKDIR>\\parity-test\\reports\\figma-vs-local-YYYYMMDD\\defects.xlsx"
     sheetName: "UI缺陷清单"
     tableName: "UIDefectsTable"
     range: "A1:H{{N+1}}"
@@ -449,7 +449,7 @@ run_mcp:
   server_name: mcp_Excel
   tool_name: excel_write_to_sheet
   args:
-    fileAbsolutePath: "d:\\TestCase\\parity-test\\reports\\figma-vs-local-YYYYMMDD\\defects.xlsx"
+    fileAbsolutePath: "<WORKDIR>\\parity-test\\reports\\figma-vs-local-YYYYMMDD\\defects.xlsx"
     sheetName: "待确认问题"
     newSheet: true
     range: "A1:I1"
@@ -462,7 +462,7 @@ run_mcp:
   server_name: mcp_Excel
   tool_name: excel_write_to_sheet
   args:
-    fileAbsolutePath: "d:\\TestCase\\parity-test\\reports\\figma-vs-local-YYYYMMDD\\defects.xlsx"
+    fileAbsolutePath: "<WORKDIR>\\parity-test\\reports\\figma-vs-local-YYYYMMDD\\defects.xlsx"
     sheetName: "待确认问题"
     newSheet: false
     range: "A2:H{{M+1}}"  # M 为待确认项数量

@@ -1,10 +1,9 @@
 """知识库根路径登记契约测试（纯文档级，不依赖本机知识库是否实际存在）。
 
 锁三件事：
-1. 登记路径单一出处（只在 doc_review.md，asset_inventory 只引用不复制）；
+1. 知识库根按环境提供（`--kb` / `KB_PATH`），文档不写死个人绝对路径；
 2. 使用纪律齐全（存在性检查、不得凭记忆补契约、检索为空如实留缺口）；
 3. 非契约类领域事实指向 wjx-knowledge-base skill，不在本包复制。
-路径变更时本测试失败——这是故意的：挪库必须同步改登记并知晓影响面。
 """
 
 import os
@@ -19,27 +18,24 @@ SKILL = Path(__file__).resolve().parents[1]
 DOC_REVIEW = SKILL / "references" / "doc_review.md"
 ASSET_INVENTORY = SKILL / "references" / "asset_inventory.md"
 
-REGISTERED_PATH = r"D:\TestCase\MySharedSkills\qa-req2testcase-generator\user_knowledge"
-
-
 def read(p):
     return p.read_text(encoding="utf-8")
 
 
 class KbRootRegistration(unittest.TestCase):
-    def test_registered_path_exists_and_is_single_source(self):
+    def test_root_is_environment_supplied_not_hardcoded(self):
         doc = read(DOC_REVIEW)
-        self.assertIn(REGISTERED_PATH, doc, "doc_review.md 必须登记本机知识库根路径")
-        self.assertEqual(
-            doc.count(REGISTERED_PATH), 1,
-            "登记路径应只出现一次（单一出处），重复即漂移")
+        self.assertIn("KB_PATH", doc, "doc_review.md 必须写明由 KB_PATH/--kb 提供知识库根")
+        self.assertIn("--kb", doc)
+        self.assertNotIn("D:\\TestCase", doc, "公开文档不得写死个人绝对路径")
+        self.assertNotIn("MySharedSkills", doc, "公开文档不得写死个人目录")
         asset = read(ASSET_INVENTORY)
-        self.assertNotIn(REGISTERED_PATH, asset,
-                         "asset_inventory 只引用登记，不复制路径")
+        self.assertNotIn("D:\\TestCase", asset,
+                         "asset_inventory 只引用环境变量契约，不复制个人路径")
 
     def test_registration_section_is_declared(self):
         doc = read(DOC_REVIEW)
-        self.assertIn("本机知识库根路径", doc)
+        self.assertIn("知识库根路径（按环境提供", doc)
         # 必须说明脚本自动扫 project/ 子目录
         self.assertIn("project/", doc)
 
@@ -194,10 +190,20 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class AiPageDistilledCorrections(unittest.TestCase):
-    """锁定 2026-11-18 的 KB 纠错：AI 主页三条规则的请求/响应分离与双登记。"""
+# 显式区分「未设置」与「空字符串」：Path("") 会变成当前工作目录，可能误判为已配置。
+_KB_ENV = (os.environ.get("KB_PATH") or "").strip()
+_KB_ROOT = Path(_KB_ENV) if _KB_ENV else None
 
-    KB = Path("D:/TestCase/MySharedSkills/qa-req2testcase-generator/user_knowledge/project/distilled")
+
+@unittest.skipUnless(_KB_ROOT is not None and (_KB_ROOT / "project" / "distilled").is_dir(),
+                     "需要本地知识库：设置 KB_PATH 指向含 project/distilled 的知识库根")
+class AiPageDistilledCorrections(unittest.TestCase):
+    """锁定 2026-11-18 的 KB 纠错：AI 主页三条规则的请求/响应分离与双登记。
+
+    需本地知识库夹具（KB_PATH），公开环境下跳过，不依赖个人绝对路径。
+    """
+
+    KB = (_KB_ROOT or Path(".")) / "project" / "distilled"
 
     def test_r91_r92_request_response_separated(self):
         for stem in ("M20_R091_2.1.14 创建AI主页[1000107].md",

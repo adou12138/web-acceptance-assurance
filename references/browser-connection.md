@@ -70,7 +70,7 @@
 - **Playwright**：`ref` 来自最近一次快照；需要坐标判重叠时启动加 `--snapshot-boxes`。
 - **`uid`/`ref` 只在当次快照有效**：页面异步刷新、路由跳转、弹层开合后必须重读快照再操作，禁止跨轮复用。
 - 快照过大时工具会落盘为文件，**必须读落盘全文**再断言，预览截断处往往正是要判的内容。
-- 截图落盘：Chrome DevTools MCP 有 workspace roots 限制——`take_screenshot --filePath` 只能写入工作区根目录（通常是宿主打开的 workspace），任务工作区在 workspace 之外（例如 `D:/TestCase/<任务目录>/`）时直接写可能被拒（Access denied / outside workspace roots）。实测可行的绕行：先把截图写到系统临时目录，再复制回任务工作区 `evidence/shots/`：
+- 截图落盘：Chrome DevTools MCP 有 workspace roots 限制——`take_screenshot --filePath` 只能写入工作区根目录（通常是宿主打开的 workspace），任务工作区在 workspace 之外（例如 `<工作区外的任务目录>/`）时直接写可能被拒（Access denied / outside workspace roots）。实测可行的绕行：先把截图写到系统临时目录，再复制回任务工作区 `evidence/shots/`：
   1. 调用 `take_screenshot` 时 `filePath` 用临时目录绝对路径：`C:/Users/<用户>/AppData/Local/Temp/<任务>-<序号>.png`（也可先向工具查询允许的 roots）；
   2. 用命令行把临时文件复制到 `<task>/evidence/shots/`（如 `cp "$TEMP/<文件>.png" "<task>/evidence/shots/"`）；
   3. 复制后确认落盘成功且非空（`ls -l` 或检查文件大小；0 字节或文件未出现即失败，重截而不是假设成功）；

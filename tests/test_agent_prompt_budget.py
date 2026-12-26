@@ -1,19 +1,19 @@
-"""主提示词体积守卫（v4.1 D7）。
+"""主提示词可读性守卫（由字节上限改为体积披露）。
 
 背景：主提示词曾经 71 KB、单行 2296 字符，读取工具在 2000 字符处截断，尾部规则实际读不到。
-这里把上限钉死，防止后续改动把操作细节又塞回主提示词。
-
-超限时的正确做法：把操作步骤移到 `references/runbook-gates.md`，主提示词只留规则与判路。
+现在保留两项有效守卫：单行长度、操作手册可达性。
+字节数不再作阻断：25,600 字节是项目自定预算，不是宿主已证实的限制；字节数只作披露，
+改动时对照上一版差异与语义保真清单，不做压缩目标，也不靠"压掉测试能力"换体积。
 """
 
 import unittest
+import warnings
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 AGENT_MD = ROOT / "agents" / "web-acceptance-assurance.md"
 RUNBOOK = ROOT / "references" / "runbook-gates.md"
 
-MAX_BYTES = 25 * 1024
 MAX_LINE_CHARS = 1500
 
 
@@ -21,12 +21,14 @@ class AgentPromptBudgetTests(unittest.TestCase):
     def setUp(self):
         self.text = AGENT_MD.read_text(encoding="utf-8")
 
-    def test_under_size_budget(self):
+    def test_size_is_disclosed_not_blocking(self):
+        """只披露字节数与行数，不设阻断阈值（与上一版对比由 git diff 呈现）。"""
         size = len(self.text.encode("utf-8"))
-        self.assertLessEqual(
-            size, MAX_BYTES,
-            "主提示词 %d 字节，超过 %d 字节上限。请把操作细节移到 references/runbook-gates.md" % (size, MAX_BYTES),
-        )
+        self.assertGreater(size, 0, "主提示词为空")
+        warnings.warn(
+            "[prompt-size] %s: %d bytes (LF), %d lines（仅披露，不阻断；变化请对比上一版）"
+            % (AGENT_MD.name, size, len(self.text.split("\n"))),
+            UserWarning, stacklevel=1)
 
     def test_no_line_exceeds_read_limit(self):
         offenders = [

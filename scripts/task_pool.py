@@ -158,8 +158,20 @@ def classify_permit(task):
     if task.get("disposition") == "ready" and gate_ok and precondition_ok:
         return {"state": "executable", "reason": "授权、阶段闸门与前置条件均满足",
                 "source": "combined"}
-    return {"state": "authorized", "reason": "授权在范围内；仍须阶段闸门与前置条件核实后才可执行",
-            "source": "authorization"}
+    missing = []
+    if task.get("disposition") != "ready":
+        missing.append("disposition")
+    if not gate_ok:
+        missing.append("gate")
+    if not precondition_ok:
+        missing.append("precondition")
+    labels = {"gate": "阶段闸门未通过", "precondition": "前置条件未满足",
+              "disposition": "任务未处于 ready"}
+    detail = "、".join(labels[item] for item in missing)
+    return {"state": "authorized",
+            "reason": "授权在范围内；仍须阶段闸门、前置条件与 ready 状态核实后才可执行"
+                      + (f"（未满足：{detail}）" if detail else ""),
+            "missing": missing, "source": "authorization"}
 
 
 def classify_recovery(outcome=None, live_attempts=()):
@@ -579,8 +591,10 @@ class StepwiseExecutor:
 
     def __init__(self, tasks, flags=None, max_steps=5):
         rows = _rows(tasks)
+        self.flags = dict(flags or {})
+        self.max_steps = max_steps
         self.tasks = {str(t.get("id") or ""): t for t in rows if str(t.get("id") or "")}
-        plan_flags = dict(flags or {})
+        plan_flags = dict(self.flags)
         plan_flags["deterministic_batch"] = True
         self.plan = plan_deterministic_batch(rows, plan_flags, max_steps)
         self.step_ids = list(self.plan.get("step_ids") or [])
@@ -616,9 +630,12 @@ class StepwiseExecutor:
         ident = self.not_run[0]
         self._current = ident
         permit = classify_permit(self.tasks.get(ident) or {})
-        if permit.get("state") not in ("authorized", "executable"):
+        # 逐步执行即实际操作：只接受 executable（授权、闸门、前置与结果状态均满足）；
+        # authorized 仅表示授权在范围内，仍缺闸门/前置核实，不得直接放行。
+        if permit.get("state") != "executable":
             self._halt(ident, "permit_changed",
-                       "执行前核对发现许可不再允许执行：" + _text(permit.get("reason")),
+                       "执行前核对发现许可不是 executable（当前 "
+                       + str(permit.get("state")) + "）：" + _text(permit.get("reason")),
                        signals=["permit_changed"])
             self.halt["permit"] = permit
             return {"status": "halted", "halted_at": self.halted_at,
@@ -667,10 +684,45 @@ class StepwiseExecutor:
         return {"recorded": True, "halted": self.halt is not None, "halt": self.halt,
                 "not_run": list(self.not_run)}
 
+    def to_state(self):
+        """持久化快照，供 CLI 跨进程继续逐步执行（不新增判定逻辑）。"""
+        return {
+            "schema": "task-stepwise-state/1", "tool_version": TOOL_VERSION,
+            "flags": self.flags, "max_steps": self.max_steps,
+            "tasks": self.tasks, "step_ids": self.step_ids,
+            "remaining_ready_ids": self.remaining_ready_ids,
+            "results": self.results, "evidence": self.evidence,
+            "not_run": self.not_run, "halted_at": self.halted_at, "halt": self.halt,
+            "unexpected": self.unexpected, "current": self._current,
+        }
+
+    @classmethod
+    def from_state(cls, state):
+        """从持久化快照恢复，复用同一状态字段与判定规则。"""
+        if not isinstance(state, dict) or state.get("schema") != "task-stepwise-state/1":
+            raise ValueError("逐步执行状态文件 schema 必须为 task-stepwise-state/1")
+        tasks = state.get("tasks")
+        if not isinstance(tasks, dict) or not tasks:
+            raise ValueError("逐步执行状态缺少 tasks")
+        ex = cls(list(tasks.values()), state.get("flags") or {},
+                 int(state.get("max_steps") or 5))
+        for key in ("results", "evidence", "unexpected"):
+            value = state.get(key)
+            if isinstance(value, dict):
+                setattr(ex, key, dict(value))
+        if isinstance(state.get("not_run"), list):
+            ex.not_run = list(state["not_run"])
+        ex.halted_at = state.get("halted_at")
+        ex.halt = state.get("halt")
+        ex._current = state.get("current")
+        return ex
+
     def summary(self):
         progress = evaluate_batch_progress(self.plan.get("steps") or [], self.results)
         if self.halt is not None:
             status = "halted"
+        elif not self.plan.get("steps"):
+            status = "no_eligible_steps"
         elif not self.not_run:
             status = "completed"
         else:
@@ -917,7 +969,87 @@ def resume_pool(cases, report, candidates, auth, workspace, context, observation
     return pool
 
 
+def _json_or_file(value):
+    path = Path(value)
+    if path.is_file():
+        return json.loads(path.read_text(encoding="utf-8-sig"))
+    return json.loads(value)
+
+
+def stepwise_main(argv=None):
+    """逐步执行台 CLI：持久化 StepwiseExecutor 状态，供纯提示词宿主跨进程使用。"""
+    parser = argparse.ArgumentParser(
+        prog="task_pool.py stepwise",
+        description="逐步执行：init / next / record / summary（复用 StepwiseExecutor，不新建第二套状态机）")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    p_init = sub.add_parser("init", help="初始化逐步执行状态（已有状态文件默认拒绝覆盖）")
+    p_init.add_argument("--tasks", required=True, help="任务数组 JSON 文件或 JSON 字符串")
+    p_init.add_argument("--state", required=True, help="状态文件路径（新建）")
+    p_init.add_argument("--max-steps", dest="max_steps", type=int, default=5)
+    p_init.add_argument("--force", action="store_true", help="确认覆盖已有状态文件")
+    p_init.add_argument("--out")
+    p_next = sub.add_parser("next", help="取得下一步（每步前重核许可；halted 后返回 halted）")
+    p_next.add_argument("--state", required=True)
+    p_next.add_argument("--out")
+    p_rec = sub.add_parser("record", help="记录当前步骤结果（已有结果不得覆盖；异常即停后续）")
+    p_rec.add_argument("--state", required=True)
+    p_rec.add_argument("--task-id", dest="task_id", required=True)
+    p_rec.add_argument("--outcome", required=True, help="结果 JSON 文件或 JSON 字符串")
+    p_rec.add_argument("--out")
+    p_sum = sub.add_parser("summary", help="输出当前状态汇总")
+    p_sum.add_argument("--state", required=True)
+    p_sum.add_argument("--out")
+    args = parser.parse_args(argv)
+
+    def emit(obj, out):
+        text = json.dumps(obj, ensure_ascii=False, indent=2)
+        if out:
+            Path(out).write_text(text + "\n", encoding="utf-8")
+        print(text)
+
+    try:
+        state_path = Path(args.state)
+        if args.cmd == "init":
+            if state_path.exists() and not args.force:
+                print(json.dumps({"error": "状态文件已存在；确认重新开始请加 --force"},
+                                 ensure_ascii=False), file=sys.stderr)
+                return 2
+            loaded = _json_or_file(args.tasks)
+            if isinstance(loaded, dict) and isinstance(loaded.get("tasks"), list):
+                tasks = loaded["tasks"]
+            elif isinstance(loaded, list):
+                tasks = loaded
+            else:
+                raise ValueError("--tasks 必须为任务数组或含 tasks 数组的对象")
+            ex = StepwiseExecutor(tasks, None, args.max_steps)
+            state_path.parent.mkdir(parents=True, exist_ok=True)
+            state_path.write_text(json.dumps(ex.to_state(), ensure_ascii=False, indent=2),
+                                  encoding="utf-8")
+            emit(ex.summary(), args.out)
+            return 0
+        ex = StepwiseExecutor.from_state(json.loads(state_path.read_text(encoding="utf-8-sig")))
+        if args.cmd == "next":
+            result = ex.next_step()
+        elif args.cmd == "record":
+            outcome = _json_or_file(args.outcome)
+            if not isinstance(outcome, dict):
+                raise ValueError("--outcome 必须为 JSON 对象")
+            result = ex.record(args.task_id, outcome)
+        else:
+            result = ex.summary()
+        state_path.write_text(json.dumps(ex.to_state(), ensure_ascii=False, indent=2),
+                              encoding="utf-8")
+        emit(result, args.out)
+        return 0
+    except (ValueError, OSError, KeyError, TypeError, json.JSONDecodeError) as exc:
+        print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 2
+
+
 def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "stepwise":
+        return stepwise_main(argv[1:])
     ap = argparse.ArgumentParser(description="统一测试任务池与候选去向检查（只读派生）")
     ap.add_argument("--cases", help="结构化用例 JSON")
     ap.add_argument("--exploration", help="exploration_state summarize 报告 JSON")
