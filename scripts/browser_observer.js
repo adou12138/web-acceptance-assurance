@@ -25,15 +25,74 @@
     try { return Boolean(element && typeof element.hasAttribute === 'function' && element.hasAttribute(name)); } catch (_) { return false; }
   }
 
+  let captureLimits = null;
+
+  function newCapture() {
+    return { text: {}, list: {}, slices: {}, pending: [], dropped: 0 };
+  }
+
+  function noteKept(kind, kept, total) {
+    if (!captureLimits || !Number.isFinite(total) || total <= kept) return;
+    const key = kind + ':' + kept;
+    captureLimits.slices[key] = (captureLimits.slices[key] || 0) + (total - kept);
+  }
+
   function cleanText(value, limit) {
     if (value === null || value === undefined) return '';
     const text = String(value).replace(/\s+/g, ' ').trim();
-    return text.length > limit ? text.slice(0, limit) : text;
+    if (text.length <= limit) return text;
+    if (captureLimits) captureLimits.text[limit] = (captureLimits.text[limit] || 0) + 1;
+    return text.slice(0, limit);
   }
 
   function recordList(value, limit) {
     if (!Array.isArray(value)) return [];
+    if (value.length > limit && captureLimits) {
+      captureLimits.list[limit] = (captureLimits.list[limit] || 0) + 1;
+      captureLimits.dropped += value.length - limit;
+    }
     return value.slice(0, limit).filter(isRecord);
+  }
+
+  function captureSummary(scan) {
+    const cap = captureLimits || newCapture();
+    const items = [];
+    const add = (kind, limit, occurrences, extra) => {
+      if (occurrences > 0) items.push({ kind, limit, occurrences, ...(extra || {}) });
+    };
+    for (const limit of Object.keys(cap.text)) add('text', Number(limit), cap.text[limit], { reason: 'text_limit' });
+    for (const limit of Object.keys(cap.list)) add('list', Number(limit), cap.list[limit], { reason: 'list_limit' });
+    for (const key of Object.keys(cap.slices).sort()) {
+      const [kind, kept] = key.split(':');
+      add(kind, Number(kept), 1, { dropped_items: cap.slices[key], reason: 'quantity_limit' });
+    }
+    const pendingRegions = Array.from(new Set(cap.pending || []));
+    if (pendingRegions.length) {
+      items.push({ kind: 'pending_region', limit: null, occurrences: pendingRegions.length,
+        regions: pendingRegions, reason: 'loading_in_progress' });
+    }
+    const coverage = scan
+      ? { totalNodes: scan.totalNodes, scannedNodes: scan.scannedNodes, truncated: scan.truncated }
+      : { totalNodes: null, scannedNodes: null, truncated: false };
+    const truncated = coverage.truncated === true || items.length > 0;
+    const reasons = [];
+    if (coverage.truncated === true) reasons.push('节点扫描超出上限');
+    if (items.some(item => item.kind !== 'pending_region')) reasons.push('文本/列表/选项被数量上限截断');
+    if (pendingRegions.length) reasons.push('存在加载中区域（' + pendingRegions.join('、') + '），未加载不等于不存在');
+    return {
+      truncated,
+      requires_expansion: truncated,
+      coverage,
+      observed_scope: coverage.truncated ? ('扫描节点 ' + coverage.scannedNodes + '/' + coverage.totalNodes) : null,
+      unobserved_scope: coverage.truncated
+        ? ('未扫描节点 ' + (coverage.totalNodes - coverage.scannedNodes)
+           + (items.length ? '；另有文本/列表/选项被上限截断' : ''))
+        : (pendingRegions.length ? ('加载中区域：' + pendingRegions.join('、'))
+          : (items.length ? '部分文本/列表被上限截断' : null)),
+      reason: truncated ? ('页面源头采集未完整：' + reasons.join('；') + '；未观察与未完整观察部分不得当作不存在') : null,
+      items,
+      source_ref: 'browser_observer.js 采集结果；原始页面需重新 collect 或从原始证据回查'
+    };
   }
 
   function classifyParam(name) {
@@ -116,7 +175,11 @@
       value: item.value === null || item.value === undefined ? null : cleanText(item.value, 120),
       // select 的值域是页面自己声明的组合轴：归一化时保留，不得静默丢弃。
       options: Array.isArray(item.options)
-        ? Array.from(new Set(item.options.map(v => cleanText(v, 120)).filter(Boolean))).slice(0, 24)
+        ? (() => {
+            const unique = Array.from(new Set(item.options.map(v => cleanText(v, 120)).filter(Boolean)));
+            noteKept('list_options', 24, unique.length);
+            return unique.slice(0, 24);
+          })()
         : [],
       selector: cleanText(item.selector, 200) || null
     })).filter(item => item.name);
@@ -141,10 +204,11 @@
         to: cleanText(item.to, 300),
         kind: cleanText(item.kind, 40) || 'nav'
       })).filter(item => item.from || item.to),
-      shared_apis: recordList(links.shared_apis, ATTACK_SURFACE_LIMITS.apis).map(item => ({
-        path: cleanText(item.path, 300),
-        pages: (Array.isArray(item.pages) ? item.pages : []).map(page => cleanText(page, 300)).filter(Boolean).slice(0, 50)
-      })).filter(item => item.path)
+      shared_apis: recordList(links.shared_apis, ATTACK_SURFACE_LIMITS.apis).map(item => {
+        const allPages = (Array.isArray(item.pages) ? item.pages : []).map(page => cleanText(page, 300)).filter(Boolean);
+        noteKept('list_pages', 50, allPages.length);
+        return { path: cleanText(item.path, 300), pages: allPages.slice(0, 50) };
+      }).filter(item => item.path)
     };
     return result;
   }
@@ -376,6 +440,16 @@
         throw new TypeError('fixture必须包含布尔declared与字符串数组declaredBy、keywords');
       }
     }
+    const ownCapture = captureLimits === null;
+    if (ownCapture) captureLimits = newCapture();
+    try {
+      return evaluateFactsCore(facts, options, parsed, ownCapture);
+    } finally {
+      if (ownCapture) captureLimits = null;
+    }
+  }
+
+  function evaluateFactsCore(facts, options, parsed, ownCapture) {
     const elements = facts.elements.map(elementMetadata);
     const attackSurface = normalizeAttackSurface(facts.attackSurface);
     const scan = facts.scan;
@@ -395,6 +469,7 @@
           keywords: [...facts.fixture.keywords] } : { declared: false, declaredBy: [], keywords: [] } },
       coverage: scan ? { totalNodes: scan.totalNodes, scannedNodes: scan.scannedNodes, truncated: scan.truncated } :
         { totalNodes: null, scannedNodes: null, truncated: false },
+      observation_limits: null,
       attackSurface,
       candidates: elements.filter(element => element.interactive === true || ['a', 'button', 'form', 'input', 'select', 'textarea'].includes(element.tag)),
       focusedInput: facts.focusedInput ? elementMetadata(facts.focusedInput, -1) : null,
@@ -409,6 +484,7 @@
         '攻击面清单来自当前文档的DOM/URL/Performance记录，跨源iframe、Shadow DOM与未发起的请求不可见；资源ID只用于"换ID越权"候选，不代表已经越权',
         'renderedNodeCount为本次扫描内具有可见布局框的元素数；可见不保证未被其他元素遮挡']
     };
+    result.observation_limits = captureSummary(scan);
     if (result.page.fixture.declared) {
       result.limitations.push('页面自述为受控样例、夹具或非生产环境（命中位置：' + result.page.fixture.declaredBy.join('、') +
         '），页面内异常可能是预埋项，不得直接作为产品缺陷上报或计入缺陷率，需先确认该页用途');
@@ -468,6 +544,17 @@
   }
 
   function collect(options = {}) {
+    validateOptions(options);
+    const ownCapture = captureLimits === null;
+    if (ownCapture) captureLimits = newCapture();
+    try {
+      return collectCore(options);
+    } finally {
+      if (ownCapture) captureLimits = null;
+    }
+  }
+
+  function collectCore(options = {}) {
     validateOptions(options);
     if (typeof document === 'undefined' || typeof window === 'undefined') throw new Error('collect需要浏览器document和window');
     const doc = document;
@@ -741,6 +828,7 @@
               if (value && !options.includes(value)) options.push(value);
             }
           } catch (_) { /* options 不可枚举时留空，不猜 */ }
+          noteKept('list_options', 24, options.length);
           surface.list_params.push({ name: label, kind: classifyParam(label),
             value: cleanText(element.value, 120) || null,
             options: options.slice(0, 24), selector });
@@ -782,11 +870,20 @@
           return true;
         });
       };
-      surface.ids = dedupe(surface.ids, item => [item.kind, item.template, item.idValue].join('|')).slice(0, ATTACK_SURFACE_LIMITS.ids);
-      surface.controls = dedupe(surface.controls, item => [item.selector, item.tag, item.kind].join('|')).slice(0, ATTACK_SURFACE_LIMITS.controls);
-      surface.list_params = dedupe(surface.list_params, item => [item.name, item.value, item.selector].join('|')).slice(0, ATTACK_SURFACE_LIMITS.list_params);
+      surface.ids = dedupe(surface.ids, item => [item.kind, item.template, item.idValue].join('|'));
+      noteKept('attack_surface_ids', ATTACK_SURFACE_LIMITS.ids, surface.ids.length);
+      surface.ids = surface.ids.slice(0, ATTACK_SURFACE_LIMITS.ids);
+      surface.controls = dedupe(surface.controls, item => [item.selector, item.tag, item.kind].join('|'));
+      noteKept('attack_surface_controls', ATTACK_SURFACE_LIMITS.controls, surface.controls.length);
+      surface.controls = surface.controls.slice(0, ATTACK_SURFACE_LIMITS.controls);
+      surface.list_params = dedupe(surface.list_params, item => [item.name, item.value, item.selector].join('|'));
+      noteKept('attack_surface_list_params', ATTACK_SURFACE_LIMITS.list_params, surface.list_params.length);
+      surface.list_params = surface.list_params.slice(0, ATTACK_SURFACE_LIMITS.list_params);
+      noteKept('attack_surface_constraints', ATTACK_SURFACE_LIMITS.constraints, surface.constraints.length);
       surface.constraints = surface.constraints.slice(0, ATTACK_SURFACE_LIMITS.constraints);
-      surface.links.edges = dedupe(surface.links.edges, item => [item.from, item.to].join('|')).slice(0, ATTACK_SURFACE_LIMITS.edges);
+      surface.links.edges = dedupe(surface.links.edges, item => [item.from, item.to].join('|'));
+      noteKept('attack_surface_edges', ATTACK_SURFACE_LIMITS.edges, surface.links.edges.length);
+      surface.links.edges = surface.links.edges.slice(0, ATTACK_SURFACE_LIMITS.edges);
       return surface;
     }
     for (let index = 0; index < scannedNodes; index += 1) metadata(nodes[index], index);
@@ -837,6 +934,17 @@
       }
       facts.performance = perf;
     }
+    // 加载中/异步区域：采集时明确记录为未观察，不能把尚未加载误判为不存在。
+    try {
+      const pendingNodes = doc.querySelectorAll('[aria-busy="true"], [data-loading="true"], [data-live-pending="true"]');
+      if (pendingNodes && pendingNodes.length && captureLimits) {
+        for (let index = 0; index < pendingNodes.length; index += 1) {
+          const node = pendingNodes[index];
+          const ident = safeAttr(node, 'data-live-async') || safeAttr(node, 'id') || node.tagName;
+          captureLimits.pending.push(cleanText(ident, 60) || 'async');
+        }
+      }
+    } catch (_) { /* 查询失败不阻塞采集；仅缺失该提示 */ }
     facts.attackSurface = collectAttackSurface();
     return evaluateFacts(facts, options);
   }

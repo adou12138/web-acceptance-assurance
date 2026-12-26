@@ -315,8 +315,40 @@ class TaskPoolTests(unittest.TestCase):
         t = dict(disposition='ready', risk='low', page_known=True, side_effect_pending=False,
                  authorization={'tier':'readonly','decision':'allowed'})
         rows = [dict(t,id='unknown'), dict(t,id='nested',requires_write=False,operation={'requires_write':True}),
-                dict(t,id='pending',requires_write=False,executable=False)]
+                dict(t,id='pending',requires_write=False,authorization={'tier':'readonly','decision':'denied'})]
         self.assertEqual(tp.plan_deterministic_batch(rows, {'deterministic_batch':True})['step_ids'], [])
+
+    def test_permit_separates_denied_from_unassessed_and_allows_authorized_lead(self):
+        base = dict(disposition='ready', risk='low', page_known=True, side_effect_pending=False,
+                    requires_write=False, operation={})
+        denied = dict(base, id='DENIED', authorization={'tier': 'readonly', 'decision': 'denied'})
+        unassessed = dict(base, id='UNASSESSED')
+        unknown = dict(base, id='UNKNOWN', authorization={'tier': 'readonly', 'decision': 'allowed'},
+                       result_unknown=True)
+        auth_readonly = dict(base, id='LEAD-RO', source='lead',
+                             authorization={'tier': 'readonly', 'decision': 'allowed'})
+        states = {row['id']: tp.classify_permit(row)['state'] for row in (denied, unassessed, unknown, auth_readonly)}
+        self.assertEqual(states, {'DENIED': 'denied', 'UNASSESSED': 'not_assessed',
+                                  'UNKNOWN': 'state_unknown', 'LEAD-RO': 'authorized'})
+        plan = tp.plan_deterministic_batch([denied, unassessed, unknown, auth_readonly],
+                                           {'deterministic_batch': True})
+        # 授权已满足的 lead 只读任务不再因 executable=False 被误拦；禁止/未评估/未知分别写明原因
+        self.assertEqual(plan['step_ids'], ['LEAD-RO'])
+        skipped = {row['id']: row['reason'] for row in plan['skipped']}
+        self.assertIn('明确禁止', skipped['DENIED'])
+        self.assertIn('未评估', skipped['UNASSESSED'])
+        self.assertIn('核实状态', skipped['UNKNOWN'])
+        # 明确禁止的任务被标 ready/executable 时审计必须报出，来源不得覆盖
+        audit = tp.audit_tasks([dict(denied, authorization={'tier': 'readonly', 'decision': 'denied'}),
+                                dict(denied, id='D2', executable=True)])
+        kinds = [p['kind'] for p in audit['problems']]
+        self.assertIn('prohibited_task_ready', kinds)
+        # 写入授权明确禁止 → denied，不再与“待审批”混为一谈
+        write_denied = tp.classify_authorization(
+            dict(object='问卷', action='删除', requires_write=True, recoverable=True, environment='e', role='r'),
+            dict(environment='e', role='r', readonly=True, writes_allowed=False))
+        self.assertEqual(write_denied['decision'], 'denied')
+        self.assertIn('禁止', write_denied['reason'])
 
     def test_batch_progress_halts_when_step_result_missing(self):
         plan = tp.plan_deterministic_batch(

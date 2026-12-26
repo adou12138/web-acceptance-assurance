@@ -96,17 +96,39 @@ def _aggregate(rows, wall_ms=None):
     def metric(field):
         measured_vals = [r[field] for r in measured if r[field] is not None]
         estimated_vals = [r[field] for r in estimated if r[field] is not None]
+        missing_measured = [r["record_id"] for r in measured if r[field] is None]
+        missing_other = [r["record_id"] for r in rows if r["measurement_kind"] != "measured"]
+        if measured_vals and not missing_measured and not missing_other:
+            completeness = "complete"
+        elif measured_vals:
+            completeness = "partial"
+        elif estimated_vals:
+            completeness = "estimated"
+        else:
+            completeness = "unavailable"
         return {
             "measured": sum(measured_vals) if measured_vals else None,
             "estimated": sum(estimated_vals) if estimated_vals else None,
             "measurement_kind": "measured" if measured_vals else ("estimated" if estimated_vals else "unavailable"),
+            "completeness": completeness,
+            "measured_records": len(measured_vals),
+            "estimated_records": len(estimated_vals),
+            "missing_measured_records": missing_measured,
+            "scope_note": ("局部测量不得当作整体实测" if completeness == "partial"
+                           else None if completeness == "complete" else "无该字段实测值"),
             "available": bool(measured_vals or estimated_vals),
         }
 
-    tokens_measured = sum(metric(f)["measured"] or 0 for f in ("input_tokens", "output_tokens"))
-    tokens_est = sum(metric(f)["estimated"] or 0 for f in ("input_tokens", "output_tokens"))
-    tokens_kind = "measured" if any(metric(f)["measured"] is not None for f in ("input_tokens", "output_tokens")) \
-        else ("estimated" if any(metric(f)["estimated"] is not None for f in ("input_tokens", "output_tokens")) else "unavailable")
+    token_metrics = {f: metric(f) for f in ("input_tokens", "output_tokens", "reasoning_tokens", "cached_tokens")}
+    input_metric, output_metric = token_metrics["input_tokens"], token_metrics["output_tokens"]
+    tokens_measured = sum(m["measured"] or 0 for m in (input_metric, output_metric))
+    tokens_est = sum(m["estimated"] or 0 for m in (input_metric, output_metric))
+    tokens_kind = "measured" if any(m["measured"] is not None for m in (input_metric, output_metric)) \
+        else ("estimated" if any(m["estimated"] is not None for m in (input_metric, output_metric)) else "unavailable")
+    tokens_completeness = ("complete" if input_metric["completeness"] == "complete"
+                           and output_metric["completeness"] == "complete"
+                           else "partial" if tokens_kind == "measured"
+                           else "estimated" if tokens_kind == "estimated" else "unavailable")
     cost = metric("actual_cost")
     waiting = sums["waiting_ms"] or 0
     durations = [r for r in rows if r["duration_ms"] is not None]
@@ -129,15 +151,26 @@ def _aggregate(rows, wall_ms=None):
     }
     totals = {f: (sum(r[f] for r in rows if r[f] is not None) if any(r[f] is not None for r in rows) else None)
               for f in COUNTER_FIELDS}
+    counter_completeness = {}
+    for f in COUNTER_FIELDS:
+        missing = [r["record_id"] for r in rows if r[f] is None]
+        counter_completeness[f] = ("complete" if not missing else
+                                   "partial" if len(missing) < len(rows) else "unavailable")
     defects = totals["valid_defects"]
+    defects_complete = counter_completeness["valid_defects"] == "complete"
     unit = {}
-    for label, numerator, kind in (
-            ("cost_per_valid_defect", cost["measured"], cost["measurement_kind"]),
-            ("tokens_per_valid_defect", tokens_measured if tokens_kind == "measured" else None, tokens_kind)):
+    for label, numerator, kind, complete in (
+            ("cost_per_valid_defect", cost["measured"],
+             "measured" if cost["completeness"] in ("complete", "partial") else cost["measurement_kind"],
+             cost["completeness"] == "complete"),
+            ("tokens_per_valid_defect", tokens_measured if tokens_kind == "measured" else None, tokens_kind,
+             tokens_completeness == "complete")):
         if numerator is None:
             unit[label] = {"value": None, "reason": "分子不可获取或未实测"}
-        elif not defects:
-            unit[label] = {"value": None, "reason": "有效缺陷为 0，分母不适用，不计算单缺陷成本"}
+        elif not complete:
+            unit[label] = {"value": None, "reason": "成本/Token 仅部分实测或含估算，不得计算整体单位成本"}
+        elif not defects or not defects_complete:
+            unit[label] = {"value": None, "reason": "有效缺陷为 0 或未全部记录，分母不适用/不完整"}
         else:
             unit[label] = {"value": round(numerator / defects, 4), "reason": None}
     return {
@@ -145,10 +178,22 @@ def _aggregate(rows, wall_ms=None):
         "tokens": {"total_measured": tokens_measured if tokens_kind == "measured" else None,
                    "total_estimated": tokens_est if tokens_kind == "estimated" else None,
                    "measurement_kind": tokens_kind,
+                   "completeness": tokens_completeness,
+                   "complete_scoped_total": tokens_measured if tokens_completeness == "complete" else None,
                    "detail": {f: metric(f) for f in MEASUREMENT_FIELDS}},
         "cost": {"actual_cost": cost["measured"], "estimated_cost": cost["estimated"],
-                 "measurement_kind": cost["measurement_kind"]},
-        "total_time": total, "counters": totals, "unit_cost": unit,
+                 "measurement_kind": cost["measurement_kind"],
+                 "completeness": cost["completeness"]},
+        "measurement_completeness": {
+            "fields": {f: metric(f)["completeness"] for f in MEASUREMENT_FIELDS},
+            "tokens": tokens_completeness,
+            "cost": cost["completeness"],
+            "counters": counter_completeness,
+            "note": ("complete=该指标所有记录均为实测且有值；partial=仅部分记录有实测值，不得冒充整体；"
+                     "estimated=仅估算且单列；unavailable=不可获取。实测与估算不直接相加。"),
+        },
+        "total_time": total, "counters": totals, "counter_completeness": counter_completeness,
+        "unit_cost": unit,
         "warnings": flagged, "measurement_sources": sorted({r["measurement_source"] for r in rows if r["measurement_source"]}),
     }
 

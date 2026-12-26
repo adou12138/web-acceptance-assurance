@@ -17,6 +17,17 @@ SOURCES = ("formal", "related", "exploration", "lead", "recovery", "gap_fill")
 # 授权语义分档：只读 / 已授权且可恢复的写 / 不可逆或高影响写 / 属性或授权不明。
 AUTH_TIERS = ("readonly", "write_recoverable", "write_irreversible", "unknown")
 AUTH_DECISIONS = ("allowed", "approval_required", "denied")
+# 执行许可状态（与授权判断分离）：未评估 / 允许规划 / 授权满足 / 可执行 / 明确禁止 / 状态未知。
+# 任务池只派生待办，不签发执行许可；`executable` 仍由闭环登记结合阶段凭据决定。
+PERMIT_STATES = ("not_assessed", "planning_only", "authorized", "executable", "denied", "state_unknown")
+PERMIT_TEXT = {
+    "not_assessed": "未评估：缺少授权判断，不得执行，也不等同明确禁止",
+    "planning_only": "允许规划：可以形成执行意图，但授权尚未放行",
+    "authorized": "授权满足：授权在范围内，仍须阶段闸门与前置条件满足才可执行",
+    "executable": "可执行：授权、阶段闸门、前置条件与副作用条件均满足",
+    "denied": "明确禁止：超范围或存在明确禁止条件，任何来源不得覆盖",
+    "state_unknown": "状态未知：存在结果未知或未核副作用，须先核实当前状态",
+}
 # 恢复语义：已完成的旧任务不再排队；未完成先区分正在执行、结果未知与未执行。
 RECOVERY_STATES = ("done", "in_progress", "result_unknown", "not_executed")
 TRACE_FIELDS = ("source", "object", "entry", "operation", "expected", "authorization",
@@ -64,7 +75,20 @@ def classify_authorization(operation, policy):
         return result
 
     if tier == "unknown":
+        if operation.get("prohibited") is True:
+            result.update(decision="denied", reason="操作被明确禁止")
+            return result
         return need("动作属性不明（未声明是否写入或是否可恢复），需先分类")
+    if operation.get("prohibited") is True:
+        result.update(decision="denied", reason="操作被明确禁止")
+        return result
+    for deny in (policy.get("denies") or []):
+        if not isinstance(deny, dict):
+            continue
+        d_obj, d_action = _text(deny.get("object")), _text(deny.get("action"))
+        if (not d_obj or d_obj in ("*", obj)) and (not d_action or d_action in ("*", action)):
+            result.update(decision="denied", reason="授权声明明确禁止：" + (_text(deny.get("reason")) or "超出允许范围"))
+            return result
     if not obj or not action:
         return need("业务对象或动作未声明，无法核对授权范围")
     if not _scope_matches(operation, policy):
@@ -79,7 +103,8 @@ def classify_authorization(operation, policy):
             need("未声明只读授权")
         return result
     if policy.get('writes_allowed') is False:
-        return need('当前授权明确禁止写入')
+        result.update(decision="denied", reason="当前授权明确禁止写入")
+        return result
     if tier == "write_recoverable":
         if approval:
             result.update(decision="allowed", reason=f"逐次确认已提供：{_text(approval.get('approval_ref'))}")
@@ -98,6 +123,41 @@ def classify_authorization(operation, policy):
     else:
         need("不可逆或高影响写入必须逐次确认，授权声明不能替代")
     return result
+
+
+def classify_permit(task):
+    """把授权判断、结果状态与执行条件合成为单一许可状态；明确禁止不可被来源或后续转换覆盖。"""
+    if not isinstance(task, dict):
+        raise ValueError("task 必须是对象")
+    auth = task.get("authorization")
+    decision = auth.get("decision") if isinstance(auth, dict) else None
+    if decision == "denied" or task.get("prohibited") is True or task.get("execution_allowed") is False:
+        reason = (auth.get("reason") if isinstance(auth, dict) else None) or "存在明确禁止执行条件"
+        return {"state": "denied", "reason": reason, "source": "authorization"}
+    recovery = task.get("recovery")
+    if (task.get("result_unknown") is True
+            or (isinstance(recovery, dict) and recovery.get("state") == "result_unknown")
+            or task.get("side_effect_pending") is True):
+        return {"state": "state_unknown",
+                "reason": "存在结果未知或未核副作用，须先核对当前状态，不能直接执行或重放",
+                "source": "result_state"}
+    if not isinstance(auth, dict) or not decision:
+        return {"state": "not_assessed", "reason": "尚未完成授权判断（缺少 authorization.decision）",
+                "source": "authorization"}
+    if decision != "allowed":
+        return {"state": "planning_only",
+                "reason": _text(auth.get("reason")) or "授权未放行，只能规划不能执行",
+                "source": "authorization"}
+    gate = task.get("gate") if isinstance(task.get("gate"), dict) else None
+    precondition = task.get("precondition")
+    gate_ok = isinstance(gate, dict) and gate.get("passed") is True
+    precondition_ok = (isinstance(precondition, dict) and precondition.get("satisfied") is True) \
+        or task.get("precondition_satisfied") is True
+    if task.get("disposition") == "ready" and gate_ok and precondition_ok:
+        return {"state": "executable", "reason": "授权、阶段闸门与前置条件均满足",
+                "source": "combined"}
+    return {"state": "authorized", "reason": "授权在范围内；仍须阶段闸门与前置条件核实后才可执行",
+            "source": "authorization"}
 
 
 def classify_recovery(outcome=None, live_attempts=()):
@@ -179,6 +239,18 @@ def audit_tasks(tasks):
                     or not (task.get("precondition") or {}).get("satisfied"):
                 problems.append({"task_id": tid, "kind": "gate_or_auth_bypass",
                                  "detail": "executable=true 不满足 ready+授权+闸门+前置条件"})
+        # 审计同样重算，缓存 permit 与当前授权/结果冲突时以权威事实为准
+        permit = classify_permit(task)
+        state = permit.get("state")
+        if state not in PERMIT_STATES:
+            problems.append({"task_id": tid, "kind": "invalid_permit_state",
+                             "detail": f"执行许可状态非法：{state!r}"})
+        elif state == "denied" and (disposition == "ready" or task.get("executable") is True):
+            problems.append({"task_id": tid, "kind": "prohibited_task_ready",
+                             "detail": "明确禁止执行的任务仍标为 ready/executable；禁止条件不得被来源或后续转换覆盖"})
+        elif state in ("not_assessed", "planning_only", "state_unknown") and task.get("executable") is True:
+            problems.append({"task_id": tid, "kind": "gate_or_auth_bypass",
+                             "detail": f"许可状态为 {state} 却标 executable=true"})
     return {"schema": "task-pool-audit/1", "tool_version": TOOL_VERSION,
             "checked": len(_rows(tasks)), "problems": problems, "ok": not problems}
 
@@ -402,8 +474,20 @@ def plan_deterministic_batch(tasks, flags=None, max_batch=5):
             continue
         auth = task.get("authorization")
         decision = auth.get("decision") if isinstance(auth, dict) else (auth if isinstance(auth, str) else None)
+        # 许可状态是派生视图：每次规划都从当前任务事实重算，不信任缓存的旧 permit
+        permit = classify_permit(task)
+        pstate = permit.get("state")
+        if pstate == "denied":
+            skipped.append({"id": ident, "reason": "明确禁止执行，不得进入批量：" + _text(permit.get("reason"))})
+            continue
+        if pstate == "state_unknown":
+            skipped.append({"id": ident, "reason": "结果未知或副作用未核对，先核实状态再计划：" + _text(permit.get("reason"))})
+            continue
+        if pstate in ("not_assessed", "planning_only"):
+            skipped.append({"id": ident, "reason": "尚未评估执行许可或授权未放行（permit=" + str(pstate) + "），不进入批量"})
+            continue
         if decision != 'allowed' or not isinstance(auth, dict) or auth.get('tier') != 'readonly':
-            skipped.append({"id": ident, "reason": "授权未放行或需新增授权，不进入批量"})
+            skipped.append({"id": ident, "reason": "授权未放行或需新增授权，不进入批量（permit=" + str(pstate) + "）"})
             continue
         if task.get("anomaly") is True or task.get("investigating_anomaly") is True \
                 or task.get("anomaly_investigation") is True:
@@ -411,7 +495,7 @@ def plan_deterministic_batch(tasks, flags=None, max_batch=5):
             continue
         if (not ident or task.get('page_known') is not True or task.get('side_effect_pending') is not False
                 or task.get('risk') not in ('low', 'medium') or task.get('priority') in ('high', 'critical')
-                or (task.get('executable') is False and task.get('source') not in ('formal', 'exploration'))
+                or pstate not in ("authorized", "executable")
                 or task.get('new_entry') is True
                 or task.get("page_known") is False or task.get("needs_business_judgement") is True
                 or task.get("result_unknown") is True):
@@ -591,6 +675,8 @@ def build_task_pool(formal_cases=None, exploration_report=None, candidates=None,
         if task['source'] == 'recovery':
             original = by_id[task['id']]
             task.update(object=original.get('object'), authorization=classify_authorization(original, auth))
+        task['permit'] = classify_permit(task)
+        task['permit_text'] = PERMIT_TEXT[task['permit']['state']]
     ready = [t for t in tasks if t["disposition"] == "ready"]
     # 重复 id 不静默覆盖：保留每个候选的来源与去向。
     cand_rows = [t for t in tasks if t["source"] == "lead"]

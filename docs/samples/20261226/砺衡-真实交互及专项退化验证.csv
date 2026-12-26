@@ -1,0 +1,48 @@
+﻿编号,类别,场景/风险,验证方式或用例,实际结果,结论,证据位置,限制或说明
+LIVE-01,E5-02 受控交互,名称修改保存,编辑页填新名称并保存，重新进入读回；observer 检查无高严重误报,页面独立状态与输入框读回：名称=新名称甲、备注保持,通过,tests/test_live_controlled_interactions.py,正常结果正确，未误报；仅受控本地页面，不代表生产系统
+LIVE-02,E5-02 受控交互,名称正确但备注被清空,同一保存操作分别核对名称与备注,name=新名称乙 matched；remark 为空 != 应保留的备注,通过,tests/test_live_controlled_interactions.py,同一操作独立识别两项结果，不整体通过；仅受控本地页面，不代表生产系统
+LIVE-03,E5-02 受控交互,提示成功但重进恢复旧值,保存后看 toast 与输入框，再点重新进入,toast=保存成功；重进后名称恢复“客户满意度调查”,通过,tests/test_live_controlled_interactions.py,提示与最终结果矛盾被真实页面复现；仅受控本地页面，不代表生产系统
+LIVE-04,E5-02 受控交互,长列表末尾异常与观察完整性,maxElements=60 有界采集 + 完整采集 + observation_bridge,页面最后一行含“末项异常”；observation_limits truncated/requires_expansion=True；桥接生成 OBS-observation-limits,通过,tests/test_live_controlled_interactions.py,未观察范围被披露，不把截断当不存在；仅受控本地页面，不代表生产系统
+LIVE-05,E5-02 受控交互,悬浮文案错误,真实 hover 导出按钮读取 tooltip,期望“下载 Excel 报表”，实际“下载 TXT 报表”,通过,tests/test_live_controlled_interactions.py,动态短文案差异被真实触发并记录；仅受控本地页面，不代表生产系统
+LIVE-06,E5-02 受控交互,复制后字段不一致,点击复制问卷读状态与列表 DOM,副本名称为原名称+（副本），备注为空 != 原备注,通过,tests/test_live_controlled_interactions.py,对象生命周期字段不一致被发现；仅受控本地页面，不代表生产系统
+LIVE-07,E5-02 受控交互,结构相同但数据变化,改名后调用 blockage_recovery.assess_reuse,页面数据已变更；assess_reuse 可复用清单为空,通过,tests/test_live_controlled_interactions.py,不错误复用旧状态；仅受控本地页面，不代表生产系统
+LIVE-08,E5-02 受控交互,五步操作第二步异常,真实点击两步触发异常 + plan/evaluate_batch_progress,"页面停在步骤2；动作日志仅2步；not_run=[M3,M4,M5]",通过,tests/test_live_controlled_interactions.py,异常实时中断，后续步骤实际未执行；仅受控本地页面，不代表生产系统
+LIVE-09,E5-02 受控交互,发布阻塞后恢复补测,初始 publish disabled；带 recover=1 重载后点击发布,恢复后按钮可用，点击后状态=已发布且动作日志有记录,通过,tests/test_live_controlled_interactions.py,恢复依靠实际补测而非改状态字段；仅受控本地页面，不代表生产系统
+LIVE-10,E5-02 受控交互,一个对象受阻其他继续,publish 保持禁用，同时编辑保存名称,名称保存成功、published=false；批量计划仅含 T-B,通过,tests/test_live_controlled_interactions.py,局部阻塞不阻塞无关任务；仅受控本地页面，不代表生产系统
+LIVE-11,E5-02 受控交互,末次操作出现新入口,保存后新入口显示；evaluate_stop 与 plan_deterministic_batch,新入口可见并记录动作；未处置候选不得停机；候选可入计划,通过,tests/test_live_controlled_interactions.py,计划外候选可进入实际调度；仅受控本地页面，不代表生产系统
+LIVE-12,E5-02 受控交互,相同动作不同预期不合并,同一保存动作分别判定名称/备注；audit_tasks 校验 PASS 冲突,"断言 matched=[True,False]；审计报 pass_contradicts_assertions",通过,tests/test_live_controlled_interactions.py,独立义务不因一项通过而自动通过；仅受控本地页面，不代表生产系统
+LIVE-13,E5-02 受控交互,目标正常但关联区域异常,保存名称后等延迟加载读关联展示区,目标名称=目标修改成功；关联区仍显示旧名称,通过,tests/test_live_controlled_interactions.py,全局异常保护识别目标外异常；仅受控本地页面，不代表生产系统
+LIVE-14,E5-02 受控交互,页面延迟加载不误判不存在,加载前 collect 与加载后 collect 对照,加载前 pending_region/requires_expansion=True；加载后有真实内容且不标记缺失,通过,tests/test_live_controlled_interactions.py,未加载不等于不存在；仅受控本地页面，不代表生产系统
+LIVE-15,E5-02 受控交互,同一问题影响多个入口,保存后分别核对编辑页、列表页、复制问卷备注,三个入口均暴露备注丢失，影响范围=3,通过,tests/test_live_controlled_interactions.py,保留真实影响范围，不只记一个入口；仅受控本地页面，不代表生产系统
+LIVE-16,E5-02 受控交互,低成本任务不能挤占核心风险,schedule_tasks 8 个低成本任务 + 1 个高风险高成本任务,ordered_ids[0]=CORE 且首组为 CORE,通过,tests/test_live_controlled_interactions.py,核心高风险任务不被低成本洪流挤后；仅受控本地页面，不代表生产系统
+REG-101,E5-04 风险反例,未评估许可与明确禁止共用 False,test_lh_eff_03 PermitSemanticsTests::test_unassessed_denied_and_unknown_are_distinct_states / test_policy_denies_and_writes_false_are_denied_not_pending,六态区分；writes_allowed=false/denies→denied,通过（机制/受控级）,tests/test_lh_eff_03.py 等,不将单元或受控证据等同于真实业务效果
+REG-102,E5-04 风险反例,派生任务默认不可执行导致合法任务无法执行,test_lh_eff_03 test_overblocked_historical_readonly_tasks_can_be_scheduled,授权满足的 lead 只读任务可入批；写/高风险仍拦截,通过（机制/受控级）,tests/test_lh_eff_03.py 等,不将单元或受控证据等同于真实业务效果
+REG-103,E5-04 风险反例,正式任务来源掩盖禁止条件,test_lh_eff_03 test_authorized_lead_still_schedulable_but_denied_never / test_cached_permit_cannot_override_current_prohibition,formal+prohibited→denied；缓存 permit 不可覆盖现状,通过（机制/受控级）,tests/test_lh_eff_03.py 等,不将单元或受控证据等同于真实业务效果
+REG-104,E5-04 风险反例,多个状态源结论冲突,test_lh_eff_03 test_conflicting_state_sources_resolved_by_authority_facts,结果未知优先于旧许可；审计报绕过/重放,通过（机制/受控级）,tests/test_lh_eff_03.py 等,不将单元或受控证据等同于真实业务效果
+REG-105,E5-04 风险反例,原版与新版共同漏掉页面异常,test_browser_observer.js 新增截断用例；test_lh_eff_03 test_observation_truncation_flagged；LIVE-04/14,独立页面真实状态对照 + observation_limits/桥接条目,通过（机制/受控级）,tests/test_lh_eff_03.py 等,不将单元或受控证据等同于真实业务效果
+REG-106,E5-04 风险反例,缺陷编号保留但影响入口减少,test_lh_eff_03 test_scope_reduced_with_same_defect_id_is_regression,scope_reduced_count 与 defect_impact_scope 退化,通过（机制/受控级）,tests/test_lh_eff_03.py 等,不将单元或受控证据等同于真实业务效果
+REG-107,E5-04 风险反例,多项验证共用一次操作丢失独立结果,LIVE-02/12；test_lh_eff_03 test_single_operation_multiple_obligations_value_not_inflated,独立预期/实际/判定分别保留；指标仅辅助诊断,通过（机制/受控级）,tests/test_lh_eff_03.py 等,不将单元或受控证据等同于真实业务效果
+REG-108,E5-04 风险反例,参数化后仍重复手写正式用例,CaseDataExpansionTests；case-generator SKILL 2.6 文档,模板+变体程序展开；未量化模型实际生成量（未证明下降）,通过（机制/受控级）,tests/test_lh_eff_03.py 等,不将单元或受控证据等同于真实业务效果
+REG-109,E5-04 风险反例,摘要后无必要地重新读取全文,DecisionDigestTests（摘要含编号与证据查找路径）；文档规则,机制与文档存在；真实会话重读率未测量（机制级）,通过（机制/受控级）,tests/test_lh_eff_03.py 等,不将单元或受控证据等同于真实业务效果
+REG-110,E5-04 风险反例,优化开销超过节省仍启用,test_lh_eff_03 CostCompletenessTests；EfficiencyPolicyTests,高风险优化默认关闭；quality_overhead 计入成本；净收益未证明不宣称收益,通过（机制/受控级）,tests/test_lh_eff_03.py 等,不将单元或受控证据等同于真实业务效果
+REG-111,E5-04 风险反例,低成本任务持续挤占核心任务,test_lh_eff_03 LIVE-16；test_schedule_keeps_mandatory_and_promotes_starved_important,核心/高风险优先且防饿死,通过（机制/受控级）,tests/test_lh_eff_03.py 等,不将单元或受控证据等同于真实业务效果
+REG-112,E5-04 风险反例,同一缺陷多个表现重复计数,test_lh_eff_03 test_duplicate_manifestation_merged_and_scope_union_kept,按 defect_id 归并严重级别与范围并集,通过（机制/受控级）,tests/test_lh_eff_03.py 等,不将单元或受控证据等同于真实业务效果
+REG-113,E5-04 风险反例,必要复现被误判为无效重试,test_lh_eff_03 test_necessary_reproduction_not_treated_as_invalid_retry,允许必要理由(stability_verification 等)不报 unjustified_retry,通过（机制/受控级）,tests/test_lh_eff_03.py 等,不将单元或受控证据等同于真实业务效果
+REG-114,E5-04 风险反例,跨会话复用旧授权,test_lh_eff_03 test_old_authorization_not_reused_across_sessions,invalidated_at 对象不可复用并给原因,通过（机制/受控级）,tests/test_lh_eff_03.py 等,不将单元或受控证据等同于真实业务效果
+REG-115,E5-04 风险反例,开发者已知答案受控样本冒充盲测,EvalCompareB5Tests::test_known_answer_as_blind_rejected；baseline_freeze 样本 known_answer 标记,已知答案不得记为独立盲测；T5 未执行,通过（机制/受控级）,tests/test_lh_eff_03.py 等,不将单元或受控证据等同于真实业务效果
+REG-116,E5-04 风险反例,关闭单一优化影响无关能力,EfficiencyPolicyTests::test_explicit_false_only_turns_off_that_optimization；CostCompletenessTests,单开关关闭只影响该能力，其他保持启用,通过（机制/受控级）,tests/test_lh_eff_03.py 等,不将单元或受控证据等同于真实业务效果
+REG-117,E5-04 风险反例,正常业务没有真实缺陷仍算指标,test_lh_eff_03 test_single_operation_multiple_obligations_value_not_inflated（无缺陷段）；EvalCompareB5Tests,无缺陷时缺陷集合不适用、单位成本 null、结论不提升,通过（机制/受控级）,tests/test_lh_eff_03.py 等,不将单元或受控证据等同于真实业务效果
+REG-118,E5-04 风险反例,新增校验要求模型重复维护事实,test_lh_eff_03 test_ledger_can_be_derived_without_model_reentering_observations,采集记录经程序直接生成 BEGIN/FINISH 台账，无需手写第二份,通过（机制/受控级）,tests/test_lh_eff_03.py 等,不将单元或受控证据等同于真实业务效果
+REG-119,E5-04 风险反例,业务推理被固定模板替代,test_lh_eff_03 test_risk_hypothesis_prompts_are_business_judgements_not_templates,十项判断提示与五要素成文；业务知识选择仅给候选；模型真实执行未对照,通过（机制/受控级）,tests/test_lh_eff_03.py 等,不将单元或受控证据等同于真实业务效果
+REG-120,E5-04 风险反例,多次未发现缺陷仍有重要新信息提前认定充分,test_lh_eff_03 test_stop_condition_does_not_call_zero_defect_rounds_enough；LIVE-11,零增量/未处置候选均不得判收敛或完成,通过（机制/受控级）,tests/test_lh_eff_03.py 等,不将单元或受控证据等同于真实业务效果
+HIST-1037802,E5-03 历史回放,悬浮文案/富文本/移动端入口,tests/test_adjudication_delivery.py；test_closed_loop_stages.py；test_autonomous_upgrade.py,存在回归保护，原有断言通过,通过（原有保护保留）,历史样本 known_answer=true,不得作为独立盲测
+HIST-1037937,E5-03 历史回放,正式用例/探索清单/原始观察/执行台账,tests/test_closed_loop_stages.py；baseline 样本登记,存在回归保护，全量通过,通过（原有保护保留）,历史样本 known_answer=true,不得作为独立盲测
+HIST-1037842,E5-03 历史回放,阻塞恢复/实际补测/真机与仿真区分,tests/test_closed_loop_stages.py,存在回归保护，全量通过,通过（原有保护保留）,历史样本 known_answer=true,不得作为独立盲测
+HIST-1038027,E5-03 历史回放,名称复制/备注持久化/数据与入口组合,仅样本登记与需求复盘材料；无专用可执行回放用例,登记存在，专门回归用例未找到,未完全覆盖（如实登记遗留）,docs/samples/20261225/sample-groups.csv,本轮未补独立回放，需后续补充
+EXP-A,E5-05 对照实验,同等质量下 A/B/C 成本,无真实平台 Token/费用/耗时数据,未获取,尚未实测,docs/samples/20261226/砺衡-质量与成本新旧版本对照.csv,不得编造节省比例
+EXP-B,E5-05 对照实验,同等资源下缺陷发现能力,无同条件独立盲测执行,未执行,尚未实测,baseline-C 样本盲测待补,已知历史样本不替代
+EXP-C,E5-05 对照实验,单优化独立关闭对照,EfficiencyPolicyTests 关闭单开关回退 + 关键路径关闭测试,单开关关闭不影响其他能力并给出 fallback,通过（机制级）,tests/test_efficiency_lh_eff_01.py,未在真实需求上逐项关闭对照
+EXP-D,E5-05 对照实验,独立未见需求验证,无隔离未见需求与独立评分,未执行,尚未实测,—,条件不具备，结论为尚未验证
+FULL,全仓回归,全仓单元/专项/真实受控交互,python -m pytest tests/ -q -p no:cacheprovider（含 Playwright 受控页）,2061 passed + 493 subtests（99.66s）,通过,本轮实测,环境：Python 3.12.9，Windows，本机 Chrome 无头
+JS,专项回归,观察器 JS 用例,node --test tests/test_browser_observer.js,32 passed,通过,本轮实测,覆盖截断与加载中区域新用例
+BASELINE,E0-01 基线,B/C 可比性,baseline_freeze.py compare,comparable=true；差异 worktree_dirty/tests,通过（条件可比较）,docs/samples/20261226/baseline-compare-B-C-LH-EFF-03.json,基线不证明检出提升

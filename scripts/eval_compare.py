@@ -23,7 +23,9 @@ CONDITION_KEYS = bf.CONDITION_KEYS
 COUNTER_FIELDS = ("obligations_total", "obligations_missed", "valid_issues_total", "valid_issues_found",
                   "reported_issues", "false_positives", "tasks_total", "tasks_omitted",
                   "candidates_total", "candidates_unresolved", "duplicate_operations", "manual_interventions")
-OPTIONAL_SAMPLE_FIELDS = ("auto_detected_issues", "unnecessary_manual_interventions", "verified_obligations")
+OPTIONAL_SAMPLE_FIELDS = ("auto_detected_issues", "unnecessary_manual_interventions", "verified_obligations",
+                          "business_actions")
+SCOPE_FIELDS = ("affected_objects", "affected_entries", "verified_scope")
 SEVERE_LEVELS = {"critical", "high", "severe", "严重", "致命", "高"}
 DEFECT_CAUSE_CHECKS = ("原版是否真实发现", "新旧环境是否等价", "新版是否存在发现机会", "是否由信息过滤造成",
                        "是否由批量操作覆盖现场造成", "是否因错误的数据复用造成", "是否因排序或停止机制造成",
@@ -100,8 +102,16 @@ def _validate_run(run, label):
                     if not isinstance(defect, dict) or not _text(defect.get("defect_id")):
                         problems.append(f"{label} 样本 {sid} defects[{j}] 缺少 defect_id")
                         continue
-                    parsed.append({"defect_id": _text(defect.get("defect_id")),
-                                   "severity": _text(defect.get("severity")).lower() or None})
+                    parsed_defect = {"defect_id": _text(defect.get("defect_id")),
+                                     "severity": _text(defect.get("severity")).lower() or None}
+                    for field in SCOPE_FIELDS:
+                        raw_scope = defect.get(field)
+                        if raw_scope is not None:
+                            if not isinstance(raw_scope, list):
+                                problems.append(f"{label} 样本 {sid} 缺陷 {parsed_defect['defect_id']} 的 {field} 必须是数组")
+                            else:
+                                parsed_defect[field] = sorted({str(v).strip() for v in raw_scope if _text(v)})
+                    parsed.append(parsed_defect)
         item["defects"] = parsed
         rows.append(item)
     return rows, problems
@@ -117,19 +127,57 @@ def _defect_comparison(old_rows, new_rows):
                 "retained": [], "added": [], "lost": [], "severe_lost": [],
                 "retention_rate": None, "severe_retention_rate": None,
                 "lost_review_checklist": []}
-    old_index, new_index = {}, {}
-    for row in old_lists:
-        for defect in row["defects"]:
-            old_index[defect["defect_id"]] = defect.get("severity")
-    for row in new_lists:
-        for defect in row["defects"]:
-            new_index[defect["defect_id"]] = defect.get("severity")
+    def index_defects(rows):
+        """同一缺陷多个表现按 defect_id 归并：保留严重级别并集范围，避免重复计数或覆盖影响范围。"""
+        index = {}
+        for row in rows:
+            for defect in row["defects"]:
+                did = defect["defect_id"]
+                current = index.get(did)
+                if current is None:
+                    index[did] = defect
+                    continue
+                merged = dict(current)
+                if defect.get("severity") in SEVERE_LEVELS and merged.get("severity") not in SEVERE_LEVELS:
+                    merged["severity"] = defect.get("severity")
+                for field in SCOPE_FIELDS:
+                    left, right = current.get(field), defect.get(field)
+                    if left is not None or right is not None:
+                        merged[field] = sorted(set(left or []) | set(right or []))
+                index[did] = merged
+        return index
+
+    old_index, new_index = index_defects(old_lists), index_defects(new_lists)
     old_ids, new_ids = set(old_index), set(new_index)
     retained = sorted(old_ids & new_ids)
     added = sorted(new_ids - old_ids)
     lost = sorted(old_ids - new_ids)
-    old_severe = sorted(d for d in old_ids if old_index.get(d) in SEVERE_LEVELS)
-    lost_severe = sorted(d for d in lost if old_index.get(d) in SEVERE_LEVELS)
+    old_severe = sorted(d for d in old_ids if old_index[d].get("severity") in SEVERE_LEVELS)
+    lost_severe = sorted(d for d in lost if old_index[d].get("severity") in SEVERE_LEVELS)
+    # 影响范围独立比较：缺陷编号保留不代表受影响对象/入口/验证范围未缩水。
+    scope_reduced, scope_total, scope_kept = [], 0, 0
+    for defect_id in retained:
+        old_defect, new_defect = old_index[defect_id], new_index[defect_id]
+        for field in SCOPE_FIELDS:
+            old_scope = old_defect.get(field)
+            if not old_scope:
+                continue
+            scope_total += len(old_scope)
+            new_scope = new_defect.get(field)
+            if isinstance(new_scope, list):
+                kept = sorted(set(old_scope) & set(new_scope))
+                scope_kept += len(kept)
+                missing = sorted(set(old_scope) - set(new_scope))
+                if missing:
+                    scope_reduced.append({"defect_id": defect_id, "scope_field": field,
+                                          "old_scope": old_scope, "new_scope": new_scope,
+                                          "lost_scope": missing,
+                                          "reason": "新版未再验证原版已覆盖的影响对象/入口"})
+            else:
+                scope_reduced.append({"defect_id": defect_id, "scope_field": field,
+                                      "old_scope": old_scope, "new_scope": None,
+                                      "lost_scope": old_scope,
+                                      "reason": "新版未提供该影响范围字段，不能按保留计"})
     return {
         "status": "computed",
         "reason": None,
@@ -140,6 +188,10 @@ def _defect_comparison(old_rows, new_rows):
         "severe_retention_rate": (round((len(old_severe) - len(lost_severe)) / len(old_severe), 4)
                                   if old_severe else None),
         "severe_retention_reason": None if old_severe else "旧版无严重缺陷，严重缺陷保留率不适用",
+        "scope_reduced": scope_reduced,
+        "scope_reduced_count": len(scope_reduced),
+        "impact_scope_retention_rate": (round(scope_kept / scope_total, 4) if scope_total else None),
+        "impact_scope_reason": (None if scope_total else "样本未提供 affected_objects/affected_entries/verified_scope：影响范围保留率不适用"),
         "lost_review_checklist": [{"defect_id": d, "checks": list(DEFECT_CAUSE_CHECKS)} for d in lost],
     }
 
@@ -200,6 +252,17 @@ def _additional_metrics(old_run, new_run, old_rows, new_rows, defect_sets):
         out["defects_per_effective_hour"] = _usage_metric(run, "effective_hours", defect_count)
         verified = [r.get("verified_obligations") for r in rows]
         verified_total = (sum(verified) if rows and all(v is not None for v in verified) else None)
+        business_actions = [r.get("business_actions") for r in rows]
+        if rows and all(v is not None for v in business_actions) and verified_total is not None:
+            actions_total = sum(business_actions)
+            out["verified_obligations_per_business_action"] = {
+                "value": round(verified_total / actions_total, 4) if actions_total else None,
+                "reason": None if actions_total else "实际业务操作为 0，分母不适用",
+                "note": "单次操作验证价值仅为辅助诊断，不得通过拆碎断言人为提高数字"}
+        else:
+            out["verified_obligations_per_business_action"] = {
+                "value": None,
+                "reason": "未提供全部 verified_obligations 与 business_actions：不适用/无法计算"}
         actual_cost = _measured_usage(run, "actual_cost")
         if actual_cost is not None and verified_total:
             out["cost_per_verified_obligation"] = {
@@ -439,6 +502,8 @@ def compare_runs(old, new, manifest_rows=None, scoring=None):
     if blind_defects.get("status") == "computed":
         if blind_defects["lost"]:
             worsened_metrics.append("existing_defect_retention")
+        if blind_defects.get("scope_reduced"):
+            worsened_metrics.append("defect_impact_scope")
         if blind_defects["added"]:
             improved_metrics.append("new_valid_defects")
 

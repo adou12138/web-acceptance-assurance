@@ -35,7 +35,7 @@ def _cases():
 
 class BusinessKnowledgeTests(unittest.TestCase):
     def test_selects_only_relevant_questionnaire_domains(self):
-        model = bk.load_model(ROOT / "docs" / "问卷星-业务域模型-v1.md")
+        model = bk.load_model(ROOT / "references" / "wenjuanxing-domain-model.md")
         self.assertIsNotNone(model)
         hits = bk.select(model, "问卷标题修改后在统计报告导出中显示的文案")
         self.assertTrue(hits)

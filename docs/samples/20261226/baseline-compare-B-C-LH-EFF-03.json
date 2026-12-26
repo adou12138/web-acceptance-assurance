@@ -1,0 +1,28 @@
+{
+  "schema": "baseline-compare/1",
+  "tool_version": "1.0",
+  "old_version": "2.12.0",
+  "new_version": "2.12.0",
+  "comparable": true,
+  "reasons": [],
+  "differences": [
+    "worktree_dirty",
+    "tests"
+  ],
+  "changed_files": {
+    "references": [
+      "references/autonomous-testing.md",
+      "references/methodology.md",
+      "references/wenjuanxing-domain-model.md"
+    ],
+    "scripts": [
+      "scripts/browser_observer.js",
+      "scripts/eval_compare.py",
+      "scripts/observation_bridge.py",
+      "scripts/run_cost.py",
+      "scripts/task_pool.py"
+    ]
+  },
+  "detection_claim": "not_established_by_baseline",
+  "note": "条件一致时可进入独立评测对照；基线本身不证明检出提升，也不得用单测通过替代盲测结论。"
+}

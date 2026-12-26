@@ -313,6 +313,33 @@ def build_items(payload, target_url, requirement_ids, role, source_path, perform
     if inventory and inventory.get("state") in {"truncated", "unknown"}:
         items.append(_inventory_item(inventory, requirement_ids, page, viewport, role,
                                       source_path, fixture_declared))
+    # 观察源头截断（文本/列表/选项/上限裁剪等）不能静默丢弃：必须带入清单与复核动作，
+    # 避免两版观察共同漏掉截断后的异常却被判为“不存在异常”。
+    limits = payload.get("observation_limits")
+    if isinstance(limits, dict) and limits.get("requires_expansion") is True:
+        summary = {key: limits.get(key) for key in
+                   ("truncated", "requires_expansion", "coverage", "observed_scope",
+                    "unobserved_scope", "reason", "items", "source_ref") if key in limits}
+        action = ("观察范围被截断或未完整：按 observed_scope/unobserved_scope 展开补采后再判断；"
+                  "未观察区域不得当作不存在异常")
+        if fixture_declared:
+            action = FIXTURE_MARKER + action
+        items.append({
+            "id": "OBS-observation-limits",
+            "requirement_ids": list(requirement_ids),
+            "page_url": page["url"],
+            "role": role,
+            "viewport": f"{int(viewport['width'])}x{int(viewport['height'])}",
+            "state": STATE_TEXT,
+            "action": action,
+            "risk": "medium",
+            "status": "NOT_RUN",
+            "observation": json.dumps({"observation_limits": summary}, ensure_ascii=False, sort_keys=True),
+            "evidence_paths": [str(source_path.resolve())],
+            "blocked_reason": "",
+            "side_effect_pending": False,
+            "attributes": ["functional"],
+        })
     return items
 
 
@@ -420,8 +447,14 @@ def main(argv=None):
         # 观察与模型输入分离：完整清单已写入输出文件；stdout 按 delta_observation 决定只回传
         # 增量变化（默认）还是完整观察项（关闭时回退），原始观察与证据始终保留。
         policy = _module("efficiency_policy", "efficiency_policy.py")
+        payload_limits = payload.get("observation_limits")
         summary = {"generated": len(items), "item_ids": [item["id"] for item in items],
                    "observation_status": payload["status"],
+                   "observation_limits": ({"truncated": bool(payload_limits.get("truncated")),
+                                           "requires_expansion": bool(payload_limits.get("requires_expansion")),
+                                           "reason": payload_limits.get("reason"),
+                                           "unobserved_scope": payload_limits.get("unobserved_scope")}
+                                          if isinstance(payload_limits, dict) else None),
                    "fixture_declared": _fixture_declared(payload.get("page")),
                    "fingerprint_status": fingerprint_status,
                    "history_files": history_files,

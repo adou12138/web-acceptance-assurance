@@ -464,3 +464,32 @@ test('fixture结构非法时拒绝求值', () => {
   assert.throws(() => observer.evaluateFacts(facts({ fixture: { declared: true, declaredBy: 'title', keywords: [] } })), /fixture/);
   assert.throws(() => observer.evaluateFacts(facts({ fixture: { declared: true, declaredBy: [], keywords: [1] } })), /fixture/);
 });
+
+test('截断与数量上限在观察源头记录为observation_limits', () => {
+  const longName = 'x'.repeat(130);
+  const result = observer.evaluateFacts(facts({
+    scan: { totalNodes: 10, scannedNodes: 4, truncated: true },
+    attackSurface: {
+      status: 'incomplete',
+      controls: Array.from({ length: 1001 }, (_, i) => ({ selector: '#c' + i, name: longName })),
+      list_params: [{ name: 'q', kind: 'filter', value: 'v',
+        options: Array.from({ length: 30 }, (_, i) => 'o' + i) }]
+    }
+  }));
+  assert.equal(result.observation_limits.truncated, true);
+  assert.equal(result.observation_limits.requires_expansion, true);
+  const kinds = result.observation_limits.items.map(item => item.kind);
+  assert.ok(kinds.includes('text'));
+  assert.ok(kinds.includes('list'));
+  assert.ok(kinds.includes('list_options'));
+  assert.equal(result.observation_limits.coverage.scannedNodes, 4);
+  assert.match(result.observation_limits.observed_scope, /4\/10/);
+  assert.match(result.observation_limits.unobserved_scope, /6/);
+  assert.ok(result.observation_limits.reason);
+  assert.ok(result.observation_limits.source_ref);
+
+  const clean = observer.evaluateFacts(facts());
+  assert.equal(clean.observation_limits.truncated, false);
+  assert.equal(clean.observation_limits.requires_expansion, false);
+  assert.deepEqual(clean.observation_limits.items, []);
+});

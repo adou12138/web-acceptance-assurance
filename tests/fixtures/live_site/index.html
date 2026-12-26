@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>问卷管理（受控功能验证页）</title>
+<style>
+  body { font-family: sans-serif; margin: 16px; }
+  section { border: 1px solid #ccc; padding: 10px; margin-bottom: 12px; }
+  .warn { color: #b00020; }
+  .pending { color: #777; }
+  #toast { min-height: 1.2em; color: #0a6b2d; }
+  #toast.err { color: #b00020; }
+  ul { list-style: none; padding-left: 0; }
+  li { padding: 2px 0; }
+</style>
+</head>
+<body data-fixture="受控夹具 非生产">
+<header>
+  <h1>问卷管理（受控功能验证页）</h1>
+  <p>场景编号：<span id="live-id"></span>（仅本地隔离数据，不连接生产环境）</p>
+</header>
+<main>
+  <section id="list-section">
+    <h2>问卷列表</h2>
+    <button id="new-q">新建问卷</button>
+    <ul id="qlist"></ul>
+    <div id="new-entry" hidden><button id="stats-entry">查看统计</button></div>
+  </section>
+
+  <section id="long-section" hidden>
+    <h2>长列表（长列表末尾观察）</h2>
+    <ul id="longlist"></ul>
+  </section>
+
+  <section id="editor" hidden>
+    <h2>编辑问卷</h2>
+    <label for="name">问卷名称</label>
+    <input id="name" name="name" maxlength="60">
+    <label for="remark">备注</label>
+    <textarea id="remark" name="remark" rows="2"></textarea>
+    <button id="save">保存</button>
+    <button id="copy-btn">复制问卷</button>
+    <div id="toast" role="status" aria-live="polite"></div>
+    <div id="tip-wrap" data-expected-tip="下载 Excel 报表">
+      <button id="tip-trigger">导出报表</button>
+      <span id="tip" role="tooltip" hidden></span>
+    </div>
+    <p><button id="reenter">重新进入编辑</button></p>
+  </section>
+
+  <section id="wizard" hidden>
+    <h2>五步操作（逐步中断验证）</h2>
+    <div id="step-reached">当前步骤：1</div>
+    <button id="step-btn">下一步</button>
+    <div id="step-msg" role="status"></div>
+  </section>
+
+  <section id="publish-section" hidden>
+    <h2>发布状态</h2>
+    <button id="publish">发布问卷</button>
+    <div id="publish-status"></div>
+  </section>
+
+  <section id="related" data-live-async="related" data-loading="true" aria-busy="true">
+    <h2>关联展示区</h2>
+    <div id="related-body" class="pending">加载中…</div>
+  </section>
+</main>
+<script>
+(function () {
+  'use strict';
+  var params = new URLSearchParams(location.search);
+  var live = params.get('live') || '01';
+  var recover = params.get('recover') === '1';
+  document.getElementById('live-id').textContent = live;
+
+  function storageKey() { return 'live_state_' + live; }
+  function defaultState() {
+    return {
+      items: [{ id: 'Q1', name: '客户满意度调查', remark: '季度调研原备注', status: '草稿' }],
+      actions: [], published: false, savedName: null, savedRemark: null, step: 1
+    };
+  }
+  function load() {
+    if (params.get('reset') === '1') { try { localStorage.removeItem(storageKey()); } catch (e) {} }
+    try {
+      var raw = localStorage.getItem(storageKey());
+      if (raw) return JSON.parse(raw);
+    } catch (e) {}
+    return defaultState();
+  }
+  function saveState() {
+    try { localStorage.setItem(storageKey(), JSON.stringify(state)); } catch (e) {}
+  }
+  function log(step, action, target, extra) {
+    state.actions.push(Object.assign({ step: step, action: action, target: target }, extra || {}));
+    saveState();
+  }
+  var state = load();
+  window.__liveState = function () { return JSON.parse(JSON.stringify(state)); };
+
+  // 场景差异只由 live 参数控制；其他行为是可对照的正常实现。
+  var defects = {
+    loseRemarkOnSave: ['02', '12', '15'].indexOf(live) >= 0,
+    liePersist: live === '03',
+    copyLoseRemark: live === '06',
+    staleRelated: live === '13',
+    publishNeedsRecover: live === '09' || live === '10',
+    wizardStep2Anomaly: live === '08',
+    longList: live === '04',
+    showNewEntryAfterSave: live === '11'
+  };
+  if (live === '08') document.getElementById('wizard').hidden = false;
+  if (live === '09' || live === '10') document.getElementById('publish-section').hidden = false;
+
+  function renderList() {
+    var ul = document.getElementById('qlist');
+    ul.innerHTML = '';
+    state.items.forEach(function (item) {
+      var li = document.createElement('li');
+      li.setAttribute('data-id', item.id);
+      li.textContent = item.name + ' | 备注：' + (item.remark || '（空）') + ' | 状态：' + item.status + ' ';
+      var edit = document.createElement('button');
+      edit.textContent = '编辑';
+      edit.className = 'edit-btn';
+      edit.setAttribute('data-id', item.id);
+      edit.addEventListener('click', function () { openEditor(item.id); });
+      li.appendChild(edit);
+      var copy = document.createElement('button');
+      copy.textContent = '复制';
+      copy.className = 'copy-btn';
+      copy.setAttribute('data-id', item.id);
+      copy.addEventListener('click', function () { copyItem(item.id); });
+      li.appendChild(copy);
+      ul.appendChild(li);
+    });
+  }
+
+  function currentEditorItem() {
+    var id = document.getElementById('editor').getAttribute('data-id');
+    return state.items.filter(function (i) { return i.id === id; })[0] || null;
+  }
+
+  function openEditor(id) {
+    var item = state.items.filter(function (i) { return i.id === id; })[0];
+    if (!item) return;
+    document.getElementById('editor').hidden = false;
+    document.getElementById('editor').setAttribute('data-id', id);
+    document.getElementById('name').value = item.name;
+    document.getElementById('remark').value = item.remark;
+    document.getElementById('toast').textContent = '';
+    log('open', '进入编辑页', id);
+  }
+  function reenterEditor() {
+    var item = currentEditorItem();
+    if (!item) return;
+    document.getElementById('name').value = item.name;
+    document.getElementById('remark').value = item.remark;
+    log('reenter', '重新进入编辑页', item.id);
+  }
+
+  document.getElementById('save').addEventListener('click', function () {
+    var item = currentEditorItem();
+    if (!item) return;
+    var typedName = document.getElementById('name').value;
+    var typedRemark = document.getElementById('remark').value;
+    var toast = document.getElementById('toast');
+    if (defects.liePersist) {
+      // 提示“保存成功”，但持久化仍是旧值：重新进入后恢复旧值。
+      toast.textContent = '保存成功';
+      state.savedName = typedName;
+      state.savedRemark = typedRemark;
+      log('save', '点击保存', item.id, { typedName: typedName, persistedName: item.name });
+    } else {
+      item.name = typedName;
+      item.remark = defects.loseRemarkOnSave ? '' : typedRemark;
+      toast.textContent = '保存成功';
+      // 目标页即时显示的是输入值（异常字段在重新读取时仍暴露）
+      document.getElementById('name').value = item.name;
+      document.getElementById('remark').value = item.remark;
+      state.savedName = item.name;
+      state.savedRemark = item.remark;
+      log('save', '点击保存', item.id, { name: item.name, remark: item.remark });
+    }
+    renderList();
+    if (defects.showNewEntryAfterSave) {
+      document.getElementById('new-entry').hidden = false;
+      log('appear', '新入口出现：查看统计', item.id);
+    }
+    refreshRelated();
+  });
+
+  document.getElementById('copy-btn').addEventListener('click', function () {
+    var src = currentEditorItem();
+    if (!src) return;
+    copyItem(src.id);
+  });
+  function copyItem(id) {
+    var src = state.items.filter(function (i) { return i.id === id; })[0];
+    if (!src) return;
+    var clone = { id: 'Q' + (state.items.length + 1), name: src.name + '（副本）', status: '草稿',
+      remark: defects.copyLoseRemark ? '' : src.remark };
+    state.items.push(clone);
+    log('copy', '复制问卷', id, { cloneId: clone.id, remark: clone.remark });
+    renderList();
+  }
+
+  document.getElementById('new-q').addEventListener('click', function () {
+    var item = { id: 'Q' + (state.items.length + 1), name: '未命名问卷', remark: '', status: '草稿' };
+    state.items.push(item);
+    renderList();
+    log('new', '新建问卷', item.id);
+  });
+  document.getElementById('stats-entry').addEventListener('click', function () {
+    log('stats', '进入查看统计', 'stats');
+  });
+
+  // 悬浮短文案：需求要求“下载 Excel 报表”，场景 05 显示错误文案。
+  var tip = document.getElementById('tip');
+  document.getElementById('tip-trigger').addEventListener('mouseenter', function () {
+    tip.textContent = live === '05' ? '下载 TXT 报表' : '下载 Excel 报表';
+    tip.hidden = false;
+    log('hover', '悬浮导出按钮', 'tip-trigger', { tip: tip.textContent });
+  });
+  document.getElementById('tip-trigger').addEventListener('mouseleave', function () {
+    tip.hidden = true;
+  });
+
+  // 重新进入：从持久状态重新读取并渲染
+  document.getElementById('reenter').addEventListener('click', function () {
+    renderList();
+    reenterEditor();
+  });
+
+  // 五步向导：场景 08 第二步出现异常并停止推进
+  var step = state.step || 1;
+  function renderWizard() {
+    document.getElementById('step-reached').textContent = '当前步骤：' + step;
+  }
+  document.getElementById('step-btn').addEventListener('click', function () {
+    var msg = document.getElementById('step-msg');
+    if (step >= 5) { msg.textContent = '已完成'; log('wizard', '完成第五步', 'step5'); return; }
+    if (defects.wizardStep2Anomaly && step === 2) {
+      msg.textContent = '步骤2异常：保存结果校验失败，后续步骤不得继续';
+      msg.className = 'warn';
+      log('wizard', '第二步出现异常', 'step2');
+      return;
+    }
+    step += 1;
+    state.step = step;
+    msg.textContent = '';
+    msg.className = '';
+    log('wizard', '执行第' + step + '步', 'step' + step);
+    renderWizard();
+  });
+
+  // 发布：场景 09 在 recover=1 之前受阻
+  function renderPublish() {
+    var btn = document.getElementById('publish');
+    var status = document.getElementById('publish-status');
+    if (state.published) { status.textContent = '已发布'; btn.disabled = true; return; }
+    if (defects.publishNeedsRecover && !recover) {
+      btn.disabled = true;
+      status.textContent = '发布受阻：等待外部审核恢复（未满足前置条件）';
+    } else {
+      btn.disabled = false;
+      status.textContent = '可发布';
+    }
+  }
+  document.getElementById('publish').addEventListener('click', function () {
+    state.published = true;
+    log('publish', '点击发布', 'Q1', { published: true });
+    renderPublish();
+  });
+
+  // 关联展示区延迟加载：未加载完成前 aria-busy=true，不应当作“不存在”。
+  function refreshRelated() {
+    var body = document.getElementById('related-body');
+    var item = state.items[0];
+    if (defects.staleRelated) {
+      // 目标保存成功，但关联展示仍是旧值
+      body.textContent = '关联展示：名称=客户满意度调查，备注=季度调研原备注';
+    } else if (state.savedName !== null) {
+      body.textContent = '关联展示：名称=' + state.savedName + '，备注=' + (state.savedRemark || '（空）');
+    } else {
+      body.textContent = '关联展示：名称=' + item.name + '，备注=' + (item.remark || '（空）');
+    }
+    body.className = '';
+  }
+  setTimeout(function () {
+    var panel = document.getElementById('related');
+    panel.removeAttribute('aria-busy');
+    panel.removeAttribute('data-loading');
+    refreshRelated();
+  }, 450);
+
+  // 长列表场景：渲染 120 行，最后一行是独立页面真实状态中的异常。
+  if (defects.longList) {
+    document.getElementById('long-section').hidden = false;
+    var longUl = document.getElementById('longlist');
+    for (var i = 1; i <= 120; i += 1) {
+      var li = document.createElement('li');
+      li.textContent = '记录' + i + '：名称正常，状态正常';
+      longUl.appendChild(li);
+    }
+    var last = longUl.lastElementChild;
+    last.textContent = '记录120：末项异常——状态缺失且金额单位错误';
+    last.setAttribute('data-anomaly', 'true');
+  }
+
+  renderList();
+  renderWizard();
+  renderPublish();
+})();
+</script>
+</body>
+</html>
