@@ -1,10 +1,10 @@
 {
   "schema": "baseline-freeze/1",
   "tool_version": "1.0",
-  "frozen_at": "2026-12-26T15:23:09+08:00",
+  "frozen_at": "2026-12-26T15:23:24+08:00",
   "version": "2.12.0",
-  "commit": "6ed0aa6bbcedd155cdb5a84a40d1a06b8d284c6c",
-  "worktree_dirty": true,
+  "commit": "97327e31fcb581cf97ab224c17879100bcbecaa1",
+  "worktree_dirty": false,
   "commit_note": "commit 为冻结时 HEAD；worktree_dirty=true 表示冻结的树含未提交改动，树内容以 trees/tree_files 哈希为准",
   "python": "3.12.9",
   "prompt_sha256": "c716f11ee01ca8b39ef82a371402ea36c7f76cc79558a30e2fba6d5e71371958",
@@ -155,7 +155,7 @@
   "scoring_rules_sha256": "7d2856ed27550ddf5fe6e39063e72a14c22451faf16387c53fb63549997d9bad",
   "tests": {
     "passed": 2062,
-    "note": "C：v2.12.0 整改后候选（LH-EFF-03 与复核修订，提交 6ed0aa6 干净树）；2062 passed + 493 subtests（含受控交互16场景与 REG-101~120）；提示词 25591 字节；不代表检出能力"
+    "note": "C：v2.12.0 整改后候选（LH-EFF-03 与复核修订，提交 97327e3 干净树）；2062 passed + 493 subtests（含受控交互16场景与 REG-101~120）；提示词 25591 字节；不代表检出能力"
   },
   "samples": {
     "counts": {

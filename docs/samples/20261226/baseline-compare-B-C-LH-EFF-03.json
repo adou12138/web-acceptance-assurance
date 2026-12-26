@@ -7,7 +7,6 @@
   "reasons": [],
   "differences": [
     "commit",
-    "worktree_dirty",
     "tests"
   ],
   "changed_files": {
