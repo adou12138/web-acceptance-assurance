@@ -25,7 +25,7 @@ import task_pool  # noqa: E402
 
 SCHEMA = "closed-loop/1"
 AUDIT_SCHEMA = "closed-loop-audit/1"
-TOOL_VERSION = "1.0"
+TOOL_VERSION = "1.1"
 FOLLOWUP_ACTIONS = ("close", "verify", "defer")
 TASK_FIELDS = ("id", "source", "candidate_id", "observation_id", "case_id", "object", "entry",
                "operation", "expected", "authorization", "precondition", "gate", "status")
@@ -249,15 +249,38 @@ def bind_attempt(state, task_id, workspace, attempt_id):
         evidence.append({"path": str(path), "sha256": actual})
     if not evidence and finish.get("status") in ("PASS", "FAIL"):
         raise ValueError("PASS/FAIL 结果缺少可核对证据")
+    raw_assertions = finish.get("assertions")
+    if raw_assertions is not None and not isinstance(raw_assertions, list):
+        raise ValueError("执行台账 assertions 必须是数组")
+    assertions = []
+    for assertion in raw_assertions or []:
+        if not isinstance(assertion, dict) or not _text(assertion.get("check")) \
+                or assertion.get("matched") is not True and assertion.get("matched") is not False:
+            raise ValueError("执行台账断言缺少 check 或 matched 布尔值，不能回写独立结论")
+        assertions.append({
+            "check": _text(assertion.get("check")),
+            "object": _text(assertion.get("object")) or _text(task.get("object")),
+            "actual": assertion.get("actual"),
+            "matched": assertion.get("matched"),
+            "verdict": "PASS" if assertion.get("matched") is True else "FAIL",
+        })
+    if finish.get("status") == "PASS" and not assertions:
+        raise ValueError("整体 PASS 缺少独立断言：多项验证必须分别判定，不得凭整体状态回写通过")
+    if finish.get("status") == "PASS" and any(a["verdict"] != "PASS" for a in assertions):
+        raise ValueError("整体 PASS 含未满足的独立断言：一个操作的多项验证必须分别判定")
     task.update({"status": "done", "attempt": attempt_id, "evidence": evidence,
                  "result": {"status": finish.get("status"), "actual": finish.get("actual"),
                             "cause": finish.get("cause"), "bug_ids": list(finish.get("bug_ids") or []),
-                            "case_id": finish.get("case_id"), "attempt_id": attempt_id}})
+                            "case_id": finish.get("case_id"), "attempt_id": attempt_id,
+                            "assertions": assertions}})
     observation = next((o for o in _rows(state, "observations") if o.get("id") == task["observation_id"]), None)
     if observation is not None:
         observation["attempts"].append(attempt_id)
-        observation["verdicts"].append({"task_id": task_id, "attempt_id": attempt_id,
-                                        "status": finish.get("status")})
+        # 一次操作的多项结论分别回写，不合并成一个整体 verdict。
+        for assertion in assertions or [{"check": None, "verdict": finish.get("status")}]:
+            observation["verdicts"].append({"task_id": task_id, "attempt_id": attempt_id,
+                                            "check": assertion.get("check"),
+                                            "status": assertion.get("verdict") if assertions else finish.get("status")})
     return task
 
 
@@ -323,9 +346,16 @@ def audit_chain(state):
             problems.append({"kind": "executable_mismatch", "id": tid,
                              "detail": f"executable={task.get('executable')} 与授权/前置/副作用/闸门条件不一致"})
         if task.get("status") == "done":
-            if not task.get("attempt") or not task.get("result"):
+            result = task.get("result") if isinstance(task.get("result"), dict) else {}
+            if not task.get("attempt") or not result:
                 problems.append({"kind": "done_without_attempt", "id": tid,
                                  "detail": "任务标完成但没有绑定台账尝试与结果"})
+            assertions = result.get("assertions")
+            if result.get("status") == "PASS" and (
+                    not isinstance(assertions, list) or not assertions
+                    or any(not isinstance(a, dict) or a.get("verdict") != "PASS" for a in assertions)):
+                problems.append({"kind": "pass_contradicts_assertions", "id": tid,
+                                 "detail": "整体 PASS 缺少独立断言或含未满足断言，多项验证必须分别成立"})
             for item in task.get("evidence") or []:
                 path = Path(str(item.get("path") or ""))
                 if not path.is_file() or _sha_file(path) != item.get("sha256"):

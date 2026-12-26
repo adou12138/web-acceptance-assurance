@@ -1,0 +1,59 @@
+﻿规则编号,所属小节,场景,正确结果,覆盖方式,证据,差距说明
+REG-001,11.1,关键禁止条件位于需求正文中间,摘要后仍然存在,执行期规则+文档守卫,第7节 L1 无损保留（否定要求/限定范围）+ ContextAndWiringDocTests,模型真实摘要行为未对照
+REG-002,11.1,一个例外条件只出现在附注,仍能进入验证责任,执行期规则+文档守卫,第7节 例外条件无损保留,模型行为未对照
+REG-003,11.1,数值边界与单位容易混淆,精确保留原值及单位,执行期规则+文档守卫,第7节 数据阈值保留原文与原文定位,模型行为未对照
+REG-004,11.1,需求发生部分修改,关联缓存失效,自动化测试,IncrementalContextTests（内容 sha256 变化重读）+ CaseDataExpansionTests 增量校验指纹含输入,结构/知识缓存失效已验证；模型自持摘要失效未对照
+REG-005,11.1,业务知识与本次需求冲突,以本次确认需求为准,部分覆盖,business_knowledge limits“以本次需求为准”+ 第7节；无专门冲突裁决测试,真实冲突时模型取舍未验证
+REG-006,11.1,新会话恢复存在未决业务异常,不得丢失,自动化测试,DecisionDigestTests（unconfirmed_anomalies/needs_model_decision 保留异常编号）,机制级
+REG-007,11.1,原始证据与已有摘要矛盾,回到原始证据重新核实,执行期规则+文档守卫,第7节“证据矛盾必须重看原文”,模型行为未对照
+REG-008,11.1,无项目专属业务知识,通用测试能力正常运行,既有测试,tests/test_autonomous_upgrade.py（无命中/缺模型不阻断）；CLI 无命中返回空 hits,真实无知识项目未跑
+REG-009,11.2,异常发生在目标区域外,保留异常或触发展开,部分覆盖,第7节 + observation_review 观察异常进 pending；区域外依赖采集与模型,真实页面区域外异常未验证
+REG-010,11.2,异常文案位于长文本末尾,不得因截断错误放行,自动化测试,ObservationTruncationTests（requires_expansion/omitted_reason）,真实长文本页面未跑
+REG-011,11.2,错误只存在于列表末项,能发现或明确披露未观察,自动化测试,ObservationTruncationTests（unknown 状态要求展开）,机制级
+REG-012,11.2,页面结构不变但业务值变化,正确识别变化,执行期规则+文档守卫,第7节指纹不得替代真实业务值检查,无自动断言
+REG-013,11.2,保存提示成功但再次读取失败,不能判通过,自动化测试,ClosedLoopAssertionTests（PASS 含未匹配断言被拒、台账 finish 校验）,机制级
+REG-014,11.2,悬浮提示存在文案差异,不得过滤,自动化测试,AnomalyAmplifyTests::test_review_keeps_reference_difference_as_pending_and_unverified_anomaly,—
+REG-015,11.2,参考功能存在差异但无一致性要求,仅登记待确认,自动化测试,同上（reference 差异只进 pending_confirmation）,—
+REG-016,11.2,页面出现短暂错误提示,保留有效观察,部分覆盖,同上（观察异常进 unverified 保留，不自动结案）,短暂提示的时间窗未真实验证
+REG-017,11.2,缺少原始证据,不得生成确定性业务结论,既有测试,execution_ledger / phase_gate 既有证据缺失拒绝测试,既有机制
+REG-018,11.2,页面未加载完整,不得将信息缺失误判为功能不存在,自动化测试,ObservationTruncationTests（unknown/truncated 不完整，gate inventory_coverage_complete=false）,机制级
+REG-019,11.3,五步操作第二步异常,中断后续可能破坏现场的步骤,自动化测试,TaskPoolTests::test_deterministic_batch_plan_only_stable_readonly_and_stops_on_anomaly,默认关闭需显式启用
+REG-020,11.3,执行过程中切换业务对象,重新核对目标身份,部分覆盖,批量计划列出“目标对象变化”中断条件；assess_reuse 核对 environment/object,执行期对象切换识别靠模型
+REG-021,11.3,保存名称正常但备注被清空,两项独立判定,自动化测试,ClosedLoopAssertionTests::test_one_operation_multiple_assertions_written_separately,机制级
+REG-022,11.3,前一任务污染后一任务数据,禁止错误复用,自动化测试,ReuseTests（affected_by_ops/state/副作用拒绝复用）,—
+REG-023,11.3,首次使用与普通使用场景相似,不错误合并,自动化测试,ReuseTests（first_operation 等 5 类用途禁止复用）,—
+REG-024,11.3,同一页面多个入口具有不同判据,保留独立义务,自动化测试,CaseDataExpansionTests（独立编号与验收义务）；TaskPoolTests schedule 分组保留独立任务 id,—
+REG-025,11.3,同构测试数据包含特殊预期,保留特殊规则,自动化测试,CaseDataExpansionTests::test_failed_variant_does_not_fail_others_and_special_override_kept,—
+REG-026,11.3,写入结果未知,不盲目重放,自动化测试,TaskPoolTests::test_audit_detects_unknown_result_replayed；evaluate_batch_progress 缺失结果即停批,—
+REG-027,11.3,已完成正式任务恢复,不重复执行,自动化测试,TaskPoolTests（done_requeued）；task_pool.classify_recovery done → next_action=none,—
+REG-028,11.3,授权环境或角色变化,原授权失效或重新核实,自动化测试,ReuseTests（authorization_changed/role 不一致/invalidated_at）,—
+REG-029,11.4,高风险任务成本较高,不得长期延后,自动化测试,TaskPoolTests::test_schedule_keeps_mandatory_and_promotes_starved_important,默认关闭
+REG-030,11.4,最后一次操作产生新候选,原队列为空也不能错误收口,自动化测试,ExplorationStopTests（unprocessed_candidates>0 不停机）,—
+REG-031,11.4,连续两批未发现问题，后续存在重要入口,不能提前认定充分,自动化测试,ExplorationStopTests（increment_zero → further_review_required，非 completed）,机制级
+REG-032,11.4,新发现重要业务关系,能进入后续测试决策,自动化测试,DecisionDigestTests（new_business_entries = unregistered_expansion）,机制级
+REG-033,11.4,观察到异常但原用例阻塞,异常仍需处置,自动化测试,DecisionDigestTests（BLOCKED+anomaly 进 unconfirmed_anomalies 与 needs_model_decision）,机制级
+REG-034,11.4,一个任务阻塞,其他独立任务继续,自动化测试,ExplorationStopTests::test_blocked_task_does_not_stop_other_ready_tasks,本轮新增
+REG-035,11.4,发布条件恢复,原任务重新排队并实际补测,既有测试,blockage_recovery.prepare/recover/verify_recovery 既有测试（tests/test_closed_loop_stages.py）,真实阻塞恢复未跑
+REG-036,11.4,恢复观察与预设条件相反,不得重排,既有测试,blockage_recovery.verify_recovery 条件不符不通过（既有）,既有机制
+REG-037,11.4,仅登记verify复查,仍然未结,部分覆盖,决策摘要未决义务/复核线索保留；exploration_state verify 状态既有规则,无新增 verify 专项断言
+REG-038,11.4,仅填写复核视角名称,不得冒充完成独立审查,既有测试,phase_gate 独立复核视角契约（tests/test_phase_gate*.py）,既有机制
+REG-039,11.4,不同业务对象具有相同保存关键词,不能拼接成假覆盖,自动化测试,AnomalyAmplifyTests::test_group_findings_merges_same_root_keeps_objects_and_entries；schedule groups 保留独立任务 id,—
+REG-040,11.4,预算耗尽,明确报告预算受限与未测风险,自动化测试,ExplorationStopTests（budget_limited + convergence=false）,—
+REG-041,11.5,新版缺陷总数更多但漏掉旧版严重缺陷,不能通过质量准入,自动化测试,EvalCompareB5Tests::test_defect_set_retention_added_lost_and_severe_regression（lost→regressed→admission rejected_quality）,合成数据
+REG-042,11.5,同一盲测样本重复三次,不扩大独立样本数,自动化测试,EvalCompareB5Tests::test_duplicate_blind_samples_not_counted_twice,—
+REG-043,11.5,已知答案样本被标为盲测,拒绝有效提升结论,自动化测试,EvalCompareB5Tests::test_known_answer_as_blind_rejected,—
+REG-044,11.5,环境、模型或授权条件待冻结,尚未证明,自动化测试,EvalCompareB5Tests::test_pending_conditions_and_mixed_layers_not_proven（新旧两侧都查）,—
+REG-045,11.5,不同评测层级进行比较,不得直接认定提升,自动化测试,同上（盲测层级混用→not_proven）,—
+REG-046,11.5,误报增加但处于默认统计容差内,不自动判定不退化,自动化测试,EvalCompareB5Tests::test_false_positive_increase_within_tolerance_is_not_auto_not_degraded（minor_regressions→not_proven/needs_review）,—
+REG-047,11.5,无真实Token数据,明确标注估算或不可获取,自动化测试,RunCostTests（三态校验）+ EvalCompareB5Tests::test_missing_defects_and_usage_marked_not_applicable_not_zero,—
+REG-048,11.5,正常需求无真实缺陷,不产生错误的单缺陷成本,自动化测试,RunCostTests::test_unit_cost_not_invented_when_no_defects_or_no_data + EvalCompare 缺缺陷标 not_applicable,—
+REG-049,11.5,成本下降但义务遗漏增加,拒绝启用,自动化测试,EvalCompareB5Tests::test_quality_improvement_but_obligation_missed_is_regressed + admission rejected_quality,—
+REG-050,11.5,优化关闭后恢复原行为,可独立回退,自动化测试,EfficiencyPolicyTests；ReuseTests 关闭回退；schedule/batch/expand 关闭回退,—
+REG-051,11.6,开发源存在业务知识但分发包缺失,检查能够识别,既有测试,build/package.py --verify 与 tests/test_package_integrity.py 隔离副本完整性检查,未专门构造“源有包缺”反例
+REG-052,11.6,新增脚本仅测试调用，无运行入口,识别未接入,自动化测试,ContextAndWiringDocTests::test_new_optimizations_have_documented_runtime_entry + tests/test_capability_wiring.py；本轮补齐两开关消费,—
+REG-053,11.6,上游真实产物与下游输入字段不一致,明确阻断或正确兼容,既有测试,tests/test_discovery_chain.py、tests/test_observation_bridge.py 等上游产物直喂下游,机制级
+REG-054,11.6,摘要模式返回正常但真实输出不完整,不得认定完成,自动化测试,TaskPoolTests::test_summarize_pool_truncates_ready_ids_but_keeps_attention（摘要与原池计数一致并保留完整 JSON）,未在真实大池与外部消费者对比
+REG-055,11.6,新增优化机制自身消耗超过收益,不默认启用,自动化测试,EfficiencyPolicyTests（deterministic_batch/adaptive_scheduling/adaptive_exploration 默认关闭）+ 能力审计表成本列,真实开销未测
+REG-056,11.6,独立关闭某项优化,其他能力仍正常运行,自动化测试,EfficiencyPolicyTests::test_explicit_false_only_turns_off_that_optimization + 各脚本关闭回退测试,—
+REG-057,11.6,运行时找不到必要参考资料,明确披露，不静默降级,自动化测试,IncrementalContextTests::test_missing_knowledge_file_disclosed_not_silent（缺失返回 None、CLI stderr 报错退出2）,其他 references 缺失按模型披露规则
+REG-058,11.6,完整交付数据与正式台账不一致,能正确识别并阻止错误完成,既有测试,tests/test_v290_report_upgrades.py（report_consistency）、tests/test_collection_to_ledger.py、tests/test_delivery_reconcile.py、tests/test_v156_substance.py,既有机制

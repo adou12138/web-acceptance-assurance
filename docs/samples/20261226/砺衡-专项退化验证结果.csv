@@ -1,0 +1,38 @@
+﻿序号,验证项,关联任务/规则,验证方式/位置,输入样本,预期行为,实际结果,结论,未覆盖或限制
+1,统一开关默认值与回退,B0统一开关 / EfficiencyPolicyTests,5项单测,默认配置、单项关闭、未知/坏类型、apply 关闭,关闭项不调用函数并返回 fallback,通过,机制通过,真实行为对照未做
+2,成本三态与不编造校验,B0-02 / RunCostTests,6项单测,measured/estimated/unavailable、重复 record_id、waiting>duration、负数,非法数据拒绝；unavailable 禁填 Token/耗时；estimated 必填来源,通过,机制通过,无真实 Token/费用数据
+3,台账派生成本计数,B0-02 / RunCostTests,test_derive_from_events_counts_real_records,真实 ledger 事件,按 FINISH 断言计验证义务、按失败产品原因计有效缺陷、重试不重复计新,通过,机制通过,未在真实需求台账上统计
+4,成本 CSV UTF-8-sig 与未知留空,B0-02 / RunCostTests,test_csv_is_utf8_sig_and_keeps_unknown_empty,含未知值报告,BOM 存在、未知不写 0,通过,机制通过,—
+5,一次操作多维断言独立回写,B2-01 / ClosedLoopAssertionTests,4项单测,多断言含 PASS/FAIL、mock 坏历史 PASS、ledger 坏断言,逐条写入 assertions/verdicts；坏 PASS 被拒,通过,机制通过,真实页面断言执行未验证
+6,任务追溯字段与重试理由审计,B2-01 B1-06 / TaskPoolTests,2项单测,正式设计用例、白名单理由、三要素重试说明、PASS 无断言,追溯字段齐全或留空说明；无理由重试与矛盾 PASS 被审计,通过,机制通过,审计依赖调用方消费
+7,调度必测优先、长期延后提权、不裁剪,B4-01 B4-04 / TaskPoolTests,test_schedule_keeps_mandatory_and_promotes_starved_important,LOW/HIGH-NEW/STARVED/NEXT 任务集,默认关闭原序；开启后必测优先、延后3次重要任务提权、任务不丢不重,通过,机制通过（默认关闭）,成本提示需真实数据
+8,任务池摘要截断保留阻塞与对账,B1-02 / TaskPoolTests,test_summarize_pool_truncates_ready_ids_but_keeps_attention,6个ready+blocked+approval_required,ready_ids 截断并给 omitted；attention/needs_reconcile 保留,通过,机制通过,真实 Token 节省未测
+9,确定性批量计划与异常中断,B2-03 / TaskPoolTests,test_deterministic_batch_plan_only_stable_readonly_and_stops_on_anomaly,写任务、未知页面、需判断任务、执行顺序异常,只排稳定只读；异常后余下 not_run、batch_complete=false,通过,机制通过（默认关闭）,真实页面批量未跑
+10,结果未知重放审计,B2 / TaskPoolTests,test_audit_detects_unknown_result_replayed,result_unknown 任务,标记 unknown_result_replay,通过,机制通过,—
+11,测试数据复用严格门槛与关闭回退,B2-04 / ReuseTests,3项单测,完整可复用对象、5类禁用用途、状态未知/副作用/授权变化/超时,满足全部事实才可复用；缺项或禁用即拒；开关关闭全部拒绝并 fallback,通过,机制通过,真实环境复用率未知
+12,决策摘要保留异常/阻塞/候选且重放不重复计新,B3-04 / DecisionDigestTests,3项单测,含异常/阻塞/待处理候选的报告、重放与阻塞事件,异常/阻塞/候选 id 全部保留；重放与阻塞不计新增；7方向为提示,通过,机制通过,模型消费效果未测
+13,停机状态与方向切换受开关控制,B4-05 B4-06 / ExplorationStopTests,test_statuses_and_switch_only_when_enabled,running/budget/risk/零增量/待复核场景,状态五值；开关关闭无方向切换有 fallback；开启给7方向且先切换不结束,通过,机制通过,真实探索行为未对照
+14,异常八维放大只作线索、不自动判缺陷,B4-03 / AnomalyAmplifyTests,3项单测,带异常观察、参考差异、同根因多表现,生成 AMP-01..08 且 lead_only/auto_execute=false；参考差异仅待确认；同根因合并保留对象/入口，相似不自动合并,通过,机制通过,真实根因合并准确率未测
+15,参数化展开唯一事实源与非法拒绝,B1-05 / CaseDataExpansionTests,5项单测,模板+zh/sym 变体、失败变体、覆盖 id/重复变体/缺参数/开关关闭,稳定独立编号、变体独立预期、非法拒绝、关闭回退,通过,机制通过,真实需求收益未测
+16,增量结构校验依赖一致才复用、变化重跑,B1-04 / CaseDataExpansionTests,test_incremental_validation_reuses_only_when_all_dependencies_match,相同输入、环境变化、规则变化、缓存篡改、关闭开关,仅全部一致且完整性通过才复用；任一变化或篡改重跑,通过,机制通过,仅结构校验；真实节省未测
+17,观察截断/总量未知必展开并附原始证据,B3-02 / ObservationTruncationTests,3项单测（含边界）,complete / truncated / unknown 观察,截断与未知要求展开并给原因；观察 JSON 含 raw_evidence_ref 绝对路径,通过,机制通过,真实浏览器截断页面未跑
+18,四级上下文与无损规则文档守卫,B3-01 / ContextAndWiringDocTests,3项单测,autonomous-testing.md 第7节与 README,L0-L3、无损保留项、必重看情形、19个入口/开关词、真实效果边界均在文档,通过,规则文本校验通过,不替代模型真实行为验证
+19,缺陷集合保留/新增/丢失与严重缺陷退化,B5-03 / EvalCompareB5Tests,11项单测（含边界）,合成盲测缺陷集合、控制组,正确算 retained/added/lost/severe_lost；丢失有效缺陷判退化，新增不抵消；旧新各用己侧缺陷数,通过,机制通过,合成数据，非真实盲测
+20,缺缺陷清单/缺 usage 标 not_applicable/unavailable 不填0,B5-04 / EvalCompareB5Tests,test_missing_defects_and_usage_marked_not_applicable_not_zero,无 defects/usage 样本,不填 0；说明原因,通过,机制通过,—
+21,单位指标仅实测且真实缺陷存在时计算,B5-04 / EvalCompareB5Tests,test_usage_metrics_only_when_measured_and_defects_present,measured 与未实测样本,仅在 measured 且缺陷>0 时计算，否则 null+原因,通过,机制通过,无真实 usage 数据
+22,重复盲测/已知答案/未冻结条件/层级混用拦截,B5-01 B5-05 / EvalCompareB5Tests,4项单测,重复样本、已知答案冒充盲测、新旧两侧待冻结、盲测层级混用,不重复计数；已知答案拒绝；任一未冻结/混用→not_proven,通过,机制通过,真实冻结条件未具备
+23,容差内误报上升不自动判不退化,B5-05 / EvalCompareB5Tests,test_false_positive_increase_within_tolerance_is_not_auto_not_degraded,误报率小幅上升在容差内,记 minor_regressions 且 not_proven，需人工复核,通过,机制通过,—
+24,质量提高但遗漏业务义务仍判退化,B5-05 / EvalCompareB5Tests,test_quality_improvement_but_obligation_missed_is_regressed,检出提升但义务遗漏增加,不判 improved/not_improved 为通过，判 regressed,通过,机制通过,—
+25,无真实 Token 数据不宣称节省,B5-04 / EvalCompareB5Tests,test_no_real_token_data_not_reported_as_savings,无 usage 数据运行,指标 unavailable，不得宣称节省,通过,机制通过,—
+26,既有闭环与阶段回归不退化,全仓 / tests/test_closed_loop_stages.py 等,python -m pytest tests/ -q -p no:cacheprovider,全部既有测试,既有测试全部通过,2025 passed + 493 subtests,通过,真实业务质量不退化未证明
+27,主提示词字节预算,守卫 / test_agent_prompt_budget.py,全仓测试,agents/web-acceptance-assurance.md,≤25600 字节且单行≤1500字符,通过（25591字节）,通过,—
+28,参考文件与脚本回链,守卫 / test_reference_links.py 等,全仓测试,README、references、scripts,脚本与参考文件全部登记,通过（65脚本/33参考项）,通过,—
+29,清单与分发包一致性,守卫 / test_manifest_guard.py、test_package_integrity.py；build脚本,generate_manifests --check；validate_manifest；package --verify,plugin.json、market清单、打包结构,逐字节一致、结构合法、隔离副本校验通过,通过（598文件打包verify ok）,通过,宿主端热重载未验证
+30,真实业务交互与独立盲测效果,B5 / 真实验证,未执行,无独立真实需求题目包/实际Token数据/可用环境,需独立对照证明,未执行,未获取,必须写明：相关基础机制已实施并通过对应本地验证，但真实效果尚未通过独立对照证明
+31,incremental_context / delta_observation 开关被运行期真实消费,复核-B1-01 / IncrementalContextTests、ObservationTruncationTests,4项 + 1项（subprocess stdout 形状）,模型缓存相同/变化/缺失/开关关闭；历史+新 item 观察,相同指纹复用 model_reused=true、变化重读、缺失披露；开启 delta 输出增量、关闭给 full_items+fallback,通过,机制通过,真实 Token 节省未实测
+32,旧版侧指标使用旧版缺陷数、每义务成本缺失标不适用,复核-B5-04 / EvalCompareB5Tests,test_old_side_usage_uses_old_defect_count,旧新缺陷数不同且无 usage,old 侧用 old_count、new 侧用 new_count；cost_per_verified_obligation 缺实测给 null+reason,通过,机制通过,无真实对照数据
+33,评测结论与发布准入分离 7 状态,复核-B5-05 / EvalCompareB5Tests,test_admission_separates_quality_from_cost,质量 regressed / not_proven、成本 down/up/same/unavailable,regressed→rejected_quality；not_proven→not_proven；unverified→needs_review；unchanged+cost up→rejected_cost,通过,机制通过,仅本地合成判定
+34,批量计划跳过授权未放行/追查异常任务,复核-B2-03 / TaskPoolTests,test_batch_plan_skips_authorization_pending_and_anomaly_tasks,授权 pending、anomaly=true、正常只读任务,仅正常只读被排入；跳过任务写原因,通过,机制通过（默认关闭）,—
+35,批量进度步骤结果缺失即停机,复核-B2-03 / TaskPoolTests,test_batch_progress_halts_when_step_result_missing,步骤 outcomes 缺当前步骤结果,anomaly reason=当前操作结果不明确，completed 项标 anomaly、余下 not_run、batch_complete=false,通过,机制通过,—
+36,复用判定要求 affected_by_ops 显式声明,复核-B2-04 / ReuseTests,test_missing_affected_declaration_rejected,缺 affected_by_ops 字段对象,拒绝并报缺少必需事实；有值报已受到其他操作影响,通过,机制通过,—
+37,外部阻塞停机状态 externally_blocked 与参数化单一编号,复核-B4-06 / ExplorationStopTests、CaseDataExpansionTests,test_blocked_task_does_not_stop_other_ready_tasks + 展开断言,ready 空且 blocked>0；验收只写 base_id,返回 externally_blocked 且 convergence=false；展开后 acceptance.case_ids 自动含变体编号,通过,机制通过,规则文本12项清单需真实会话核查

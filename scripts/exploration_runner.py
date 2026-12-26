@@ -60,6 +60,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import amendment_class as _AMD
 import design_fingerprint as _FP
+import efficiency_policy as _EFF
 import exploration_state as _EXP
 import iteration_delta as _DELTA
 
@@ -269,7 +270,7 @@ def queue_state(report, capabilities=None):
 
 
 def evaluate_stop(queue, increments, n_zero_rounds=2, budget=None,
-                  side_effect_pending=None):
+                  side_effect_pending=None, flags=None):
     """机械停机判定（只读入参，不读清单、不看 gate 结论）。
 
     优先级：安全联锁（副作用未决）> 预算耗尽 > 队列空 > 连续 N 轮增量归零。
@@ -283,26 +284,38 @@ def evaluate_stop(queue, increments, n_zero_rounds=2, budget=None,
     pending = list(side_effect_pending or [])
     if pending:
         return {"stop": True, "code": "side_effect_pending", "class": "safety",
-                "convergence": False, "pending": pending,
+                "convergence": False, "pending": pending, "status": "risk_paused",
                 "reason": "写操作状态未知：先核副作用再继续，不因排序自动重放"}
     budget = budget or {}
     if budget.get("exhausted"):
         return {"stop": True, "code": "budget_exhausted", "class": "convergence",
-                "convergence": False, "budget": budget,
+                "convergence": False, "budget": budget, "status": "budget_limited",
                 "reason": "预算三口径任一耗尽；停机记录须写已消耗量+剩余义务+影响"}
     queue = queue or {}
     if queue.get("ready", 0) == 0:
         if queue.get("unprocessed_candidates", 0) > 0:
             return {"stop": False, "code": None, "class": None, "convergence": False,
                     "queue": queue, "zero_rounds": 0, "ready_remaining": 0,
+                    "status": "further_review_required",
                     "reason": "仍有新产生但未处置去向的候选，不能按旧队列为空停机"}
         converged = (queue.get("acknowledged", 0) == 0
                      and queue.get("acknowledged_incomplete", 0) == 0
                      and queue.get("blocked", 0) == 0)
+        if converged:
+            status = "completed"
+            reason = "ready 队列为空"
+        elif queue.get("blocked", 0) > 0 and queue.get("acknowledged", 0) == 0 \
+                and queue.get("acknowledged_incomplete", 0) == 0:
+            status = "externally_blocked"
+            reason = ("ready 队列为空，剩余任务均因外部条件阻塞：需外部恢复后重新排队补测，"
+                      "不得当作已收敛")
+        else:
+            status = "further_review_required"
+            reason = "ready 队列为空，但仍有承认/阻塞/字段不全项，不得当作已收敛"
         return {"stop": True, "code": "queue_empty", "class": "convergence",
                 "convergence": converged, "queue": queue,
-                "reason": "ready 队列为空" if converged
-                          else "ready 队列为空，但仍有承认/阻塞/字段不全项，不得当作已收敛"}
+                "blocked_ids": list(queue.get("blocked_ids") or []),
+                "status": status, "reason": reason}
     trailing = 0
     for value in reversed(list(increments or [])):
         if value == 0:
@@ -310,13 +323,25 @@ def evaluate_stop(queue, increments, n_zero_rounds=2, budget=None,
         else:
             break
     if trailing >= int(n_zero_rounds):
-        return {"stop": True, "code": "increment_zero", "class": "convergence",
-                "convergence": False, "zero_rounds": trailing,
-                "ready_remaining": queue.get("ready"),
-                "reason": f"连续 {trailing} 轮新增执行数为 0；"
-                          f"ready 仍有 {queue.get('ready')} 项，按未收敛停机"}
+        result = {
+            "stop": True, "code": "increment_zero", "class": "convergence",
+            "convergence": False, "zero_rounds": trailing,
+            "ready_remaining": queue.get("ready"),
+            "status": "further_review_required",
+            "reason": (f"连续 {trailing} 轮新增执行数为 0；"
+                       f"ready 仍有 {queue.get('ready')} 项，按未收敛停机；"
+                       "先切换探索方向（不是直接结束需求测试），再按剩余义务判断是否再次启动"
+                       if _EFF.is_enabled(flags, "adaptive_exploration")
+                       else f"连续 {trailing} 轮新增执行数为 0；"
+                            f"ready 仍有 {queue.get('ready')} 项，按未收敛停机"),
+        }
+        if _EFF.is_enabled(flags, "adaptive_exploration"):
+            result["switch_directions"] = list(_DELTA.SWITCH_DIRECTIONS)
+        else:
+            result["fallback"] = "adaptive_exploration 未启用：保持原停机行为，不自动提示切换方向"
+        return result
     return {"stop": False, "code": None, "class": None, "convergence": None,
-            "zero_rounds": trailing, "ready_remaining": queue.get("ready")}
+            "zero_rounds": trailing, "ready_remaining": queue.get("ready"), "status": "running"}
 
 
 def _stop_conditions():
@@ -757,6 +782,8 @@ def loop_main(argv=None):
     parser.add_argument("--runtime-manifest", dest="runtime_manifest")
     parser.add_argument("--history-report", action="append", default=[],
                         help="显式历史摘要/gate/指纹 JSON，可重复；只影响排序，不裁剪 ready")
+    parser.add_argument("--feature-flags", dest="feature_flags",
+                        help="feature_flags JSON 字符串或文件（控制 adaptive_exploration/compact_output 等）")
     args = parser.parse_args(argv)
 
     n_zero = args.n_zero_rounds
@@ -764,6 +791,10 @@ def loop_main(argv=None):
         print(json.dumps({"error": "n_zero_rounds 必须 >= 1"}, ensure_ascii=False),
               file=sys.stderr)
         return 2
+    flags = None
+    if args.feature_flags:
+        fp = Path(args.feature_flags)
+        flags = json.loads(fp.read_text(encoding="utf-8-sig") if fp.is_file() else args.feature_flags)
     state_path = Path(args.state)
     state = _load_json(state_path)
     if state is None:
@@ -855,7 +886,7 @@ def loop_main(argv=None):
     if invalid:
         queue['unprocessed_candidates'] = max(1, queue['unprocessed_candidates'])
     stop = evaluate_stop(queue, increments, n_zero, budget,
-                         report.get("needs_reconcile"))
+                         report.get("needs_reconcile"), flags=flags)
 
     round_no = len(state.get("rounds") or []) + 1
     iteration_id = f"ITER-{round_no:03d}"
@@ -921,6 +952,13 @@ def loop_main(argv=None):
             "note": "仅按风险/异常跟进/历史指纹排序，不裁剪 ready"},
         "budget": budget,
         "stop": stop,
+        "digest": (_DELTA.decision_digest(
+            report, queue, delta, budget,
+            {"evidence_refs": {"exploration": str(args.exploration), "events": str(args.events),
+                               "loop_log": str(args.log)}})
+            if _EFF.is_enabled(flags, "compact_output") else None),
+        "digest_fallback": (None if _EFF.is_enabled(flags, "compact_output")
+                            else "compact_output 未启用：保留完整报告与队列，不生成决策摘要"),
         "since_seq": delta["since_seq"],
         "through_seq": delta["through_seq"],
     }

@@ -253,6 +253,90 @@ def round_delta(events, plan_surfaces=None, since_seq=0, plan_adv_ids=None):
     }
 
 
+DIGEST_SCHEMA = "decision-digest/1"
+# 低收益方向切换提示（业务方向提示，不是固定强制清单）。
+SWITCH_DIRECTIONS = ("当前页面 → 关联页面", "正常操作 → 状态变化", "当前对象 → 关联对象",
+                     "单字段 → 字段组合", "新数据 → 历史数据", "即时显示 → 持久化结果",
+                     "当前结论 → 独立反向质疑")
+
+
+def decision_digest(report=None, queue=None, delta=None, budget=None, context=None):
+    """面向模型决策的紧凑摘要：只给稳定事实计数、本批新增、异常与未决编号及回查方式。
+
+    不重复回传全部用例、历史台账与参考资料；所有异常/阻塞/未决候选保留可追溯编号，
+    不以数字掩盖对象；原始事实仍存于上游产物，按编号回查。
+    """
+    report = report if isinstance(report, dict) else {}
+    queue = queue if isinstance(queue, dict) else {}
+    delta = delta if isinstance(delta, dict) else {}
+    budget = budget if isinstance(budget, dict) else {}
+    context = context if isinstance(context, dict) else {}
+    items = [row for row in (report.get("items") or []) if isinstance(row, dict)]
+    counts = {}
+    for row in items:
+        status = str(row.get("status") or "NOT_RUN")
+        counts[status] = counts.get(status, 0) + 1
+    anomalies = []
+    for row in items:
+        anomaly = row.get("anomaly") or row.get("observed_anomaly") or row.get("unverified_anomaly")
+        if anomaly or row.get("status") == "BLOCKED":
+            anomalies.append({"id": row.get("id"), "status": row.get("status"),
+                              "anomaly": anomaly or None,
+                              "reason": row.get("blocked_reason") or "已观察异常/阻塞未结案"})
+    for obs in report.get("observations") or []:
+        if isinstance(obs, dict) and (obs.get("anomaly") or obs.get("unverified_anomaly")) \
+                and not any(a["id"] == obs.get("id") for a in anomalies):
+            anomalies.append({"id": obs.get("id"), "status": obs.get("status"),
+                              "anomaly": obs.get("anomaly") or obs.get("unverified_anomaly"),
+                              "reason": "已观察异常未结案"})
+    decisions = []
+    for ident in queue.get("blocked_ids") or []:
+        decisions.append({"id": ident, "reason": "阻塞或未执行，需判断恢复/替代/披露"})
+    for ident in report.get("needs_reconcile") or []:
+        decisions.append({"id": ident, "reason": "写入结果未知，先核对状态"})
+    for ident in report.get("repair_needed") or report.get("review_ids") or []:
+        decisions.append({"id": ident, "reason": "待复核线索"})
+    if queue.get("unprocessed_candidates"):
+        decisions.append({"id": None, "reason": f"仍有 {queue['unprocessed_candidates']} 条候选未处置去向"})
+    ctx = report.get("context") if isinstance(report.get("context"), dict) else {}
+    return {
+        "schema": DIGEST_SCHEMA,
+        "task_goal": context.get("goal") or report.get("goal") or report.get("requirement")
+                     or ctx.get("requirement") or ctx.get("goal"),
+        "current_object": context.get("object") or report.get("object") or ctx.get("object"),
+        "role_environment": {
+            "role": context.get("role") or ctx.get("role"),
+            "environment": context.get("environment") or ctx.get("environment"),
+        },
+        "confirmed_stable_facts": {"items_total": len(items), "by_status": counts},
+        "new_facts": {
+            "new_executions": delta.get("new_executions"),
+            "new_fail_count": delta.get("new_fail_count"),
+            "fail_attempt_ids": list(delta.get("fail_attempt_ids") or []),
+            "new_case_ids": list(delta.get("new_case_ids") or []),
+            "new_surf_ids": list(delta.get("new_surf_ids") or []),
+            "oracle_executions": delta.get("oracle_executions"),
+            "replay_not_counted": delta.get("replay_not_counted"),
+            "blocked_not_counted": delta.get("blocked_not_counted"),
+            "input_variant_retries": delta.get("input_variant_retries"),
+        },
+        "changed_business_state": list(context.get("changed_states") or report.get("changed_states") or []),
+        "unconfirmed_anomalies": anomalies,
+        "new_business_entries": list(delta.get("unregistered_expansion") or context.get("new_entries") or []),
+        "unfinished_obligations": list(report.get("unfinished_obligations") or context.get("unfinished_obligations")
+                                       or queue.get("ready_ids") or []),
+        "needs_model_decision": decisions,
+        "budget": {"declared": budget.get("declared"), "exhausted": budget.get("exhausted")},
+        "evidence_lookup": {
+            "items": "按 item id 从 exploration_state summarize 报告/清单回查原始观察",
+            "events": "按 attempt_id 从 events.jsonl 回查 BEGIN/FINISH 与证据路径",
+            "paths": context.get("evidence_refs") or {},
+        },
+        "note": ("摘要只压缩传输，不替代原始事实；所有异常、阻塞与未决候选保留编号，"
+                 "模型只补充必要业务判断，不重写完整过程。"),
+    }
+
+
 def scan_loop_products(records):
     """循环产物合规检查：顶层与任意嵌套层出现判定字段即违规（含 accepted）。"""
     violations = []

@@ -1,0 +1,24 @@
+﻿指标,修改前,修改后,变化,数据来源,结论
+实际Token,未获取,未获取,未获取,无真实运行 Token 数据,待实测，不得宣称节省
+实际费用,未获取,未获取,未获取,无真实运行费用数据,待实测
+有效测试耗时,未获取,未获取,未获取,无真实运行耗时数据,待实测
+模型交互次数,未获取,未获取,未获取,无真实运行记录,待实测
+页面操作次数,未获取,未获取,未获取,无真实运行记录,待实测
+重复读取量,未获取,未获取,未获取,无真实运行统计,待实测
+有效缺陷数,未获取,未获取,未获取,无独立真实对照运行,未获取，不得宣称提升
+严重缺陷数,未获取,未获取,未获取,无独立真实对照运行,未获取
+原有缺陷保留率,未获取,未获取,未获取,无缺陷集合真实对照样本,待实测
+新增有效缺陷,未获取,未获取,未获取,无独立真实对照运行,待实测
+遗漏业务义务,未获取,未获取,未获取,无独立真实对照运行,待实测
+误报占比,未获取,未获取,未获取,无独立真实对照运行,待实测
+不必要人工介入,未获取,未获取,未获取,无真实运行统计,待实测
+全仓单测通过情况,1965 passed + 493 subtests,2025 passed + 493 subtests,+60 passed（新增专项测试，其中复核轮 +10）,本轮实际运行 python -m pytest tests/ -q -p no:cacheprovider,本地测试覆盖增强，不代表业务检出提升
+顶层脚本数 / scripts目录文件数,63 / 77,65 / 79,+2 / +2,baseline-before/after tree计数与 README,已登记并校验回链
+主提示词字节,25591,25591,0,baseline-before/after prompt_sha256 一致,满足≤25600字节预算
+基线可比性,未比较,"comparable=true（条件同草案；differences=version,worktree_dirty,tests）",—,docs/samples/20261226/baseline-compare-v2.12.0.json,仅条件可比，检出能力未建立（detection_claim=not_established_by_baseline）
+盲测条件冻结状态,草案（pending）,草案（pending）,无,baseline-before/after conditions,不得据此比较检出能力
+优化开关数量,无统一开关,9项（3项高风险默认关闭）,+9,scripts/efficiency_policy.py 与 EfficiencyPolicyTests,高风险可独立关闭回退
+参数化展开与增量校验,未提供,已提供本地机制,—,tests/test_efficiency_lh_eff_01.py::CaseDataExpansionTests,本地验证通过；真实效率提升待测
+缺陷集合对照与补充指标,未提供,已提供本地机制,—,tests/test_efficiency_lh_eff_01.py::EvalCompareB5Tests,本地合成数据验证通过；真实对照未执行
+能力消费链审计 / 方案完成度 / REG覆盖（三份审计CSV）,未提供,已提供（C01–C23 23条 / B0-01..B5-05 30条 / REG-001..058 58条）,新增3份审计表,docs/samples/20261226/砺衡-能力消费链审计.csv 等；references/autonomous-testing.md 第7节引用,用于逐项核对机制是否有运行期消费方；真实效果仍待对照
+本轮复核发现并修复的结论性缺陷,10类机制缺口未接入或判定不严,全部当场修复并补回归测试（专项50→60项）,+10项专项,本轮修改工作树（未提交）；详见改造明细表复核行,相关基础机制已实施并通过对应本地验证，但真实效果尚未通过独立对照证明

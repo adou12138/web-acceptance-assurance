@@ -112,6 +112,70 @@ def challenge_views(observations=None, existing_conclusions=None):
             "note": "视角未覆盖是审查输入，需转成任务池任务，不直接判缺陷。"}
 
 
+AMPLIFY_DIMENSIONS = (
+    ("reproduce", "同条件重复操作是否仍出现同一异常？"),
+    ("input", "是否与特定输入有关：换长度/字符/空值/特殊格式是否仍异常？"),
+    ("state", "是否与业务状态有关：换记录状态、步骤顺序或重复提交是否仍异常？"),
+    ("entry", "是否只影响当前入口：同一对象在列表、详情或下游页面是否也异常？"),
+    ("historical", "是否影响历史对象：旧数据或此前创建的对象是否同样异常？"),
+    ("related_fields", "是否同时影响关联字段：备注、状态、归属等未操作字段是否被改变？"),
+    ("upstream_downstream", "是否上游显示正常、下游结果异常：保存/提示与重新读取/导出是否不一致？"),
+    ("severity", "后果是否放大：是否影响其他角色、共享入口、导出或统计结果？"),
+)
+
+
+def amplify_anomaly(anomaly, context=None):
+    """从一个已观察异常提出关联追查候选（只读线索，不自动执行、不判缺陷）。"""
+    if not isinstance(anomaly, dict):
+        raise ValueError("anomaly 必须是对象")
+    ident = str(anomaly.get("id") or "ANOMALY").strip()
+    context = context if isinstance(context, dict) else {}
+    candidates = []
+    for index, (dimension, question) in enumerate(AMPLIFY_DIMENSIONS, 1):
+        candidates.append({
+            "id": f"AMP-{index:02d}", "dimension": dimension, "question": question,
+            "anomaly_id": ident,
+            "object": anomaly.get("object") or context.get("object"),
+            "entry": anomaly.get("entry") or context.get("entry"),
+            "expected_basis_required": True, "auto_execute": False,
+            "verdict": "lead_only",
+            "root_key": str(anomaly.get("root_key") or ident),
+        })
+    return {"schema": SCHEMA, "tool_version": TOOL_VERSION, "anomaly_id": ident,
+            "candidates": candidates, "candidate_count": len(candidates),
+            "note": ("候选只提示下一步追查方向，是否执行需核对授权与前置条件；"
+                     "同一根因的多个表现不得直接计为多个独立缺陷，影响范围以实际验证为准。")}
+
+
+def group_findings(findings):
+    """按显式 root_key 合并同一根因的表现，同时保留全部受影响对象与入口。"""
+    if not isinstance(findings, list):
+        raise ValueError("findings 必须是数组")
+    groups = {}
+    for i, row in enumerate(findings):
+        if not isinstance(row, dict):
+            raise ValueError(f"findings[{i}] 必须是对象")
+        fid = str(row.get("id") or "").strip()
+        if not fid:
+            raise ValueError(f"findings[{i}] 缺少 id")
+        root = str(row.get("root_key") or row.get("defect_ref") or fid).strip()
+        merged = groups.setdefault(root, {"root_key": root, "finding_ids": [], "affected_objects": set(),
+                                          "affected_entries": set()})
+        merged["finding_ids"].append(fid)
+        if row.get("object"):
+            merged["affected_objects"].add(str(row["object"]))
+        if row.get("entry"):
+            merged["affected_entries"].add(str(row["entry"]))
+    rows = [{"root_key": g["root_key"], "finding_ids": g["finding_ids"],
+             "manifestations": len(g["finding_ids"]),
+             "affected_objects": sorted(g["affected_objects"]),
+             "affected_entries": sorted(g["affected_entries"])} for g in groups.values()]
+    return {"schema": SCHEMA, "tool_version": TOOL_VERSION, "groups": rows,
+            "independent_defect_count": len(rows),
+            "manifestation_count": sum(r["manifestations"] for r in rows),
+            "note": "只合并显式声明同一根因的条目；对象与入口全部保留，不按文案相似自动合并。"}
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="多来源业务对照与独立遗漏挑战（只读派生）")
     sub = ap.add_subparsers(dest="cmd")
@@ -123,11 +187,26 @@ def main(argv=None):
     b.add_argument("--observations")
     b.add_argument("--conclusions")
     b.add_argument("--out")
+    c = sub.add_parser("amplify")
+    c.add_argument("--anomaly", required=True)
+    c.add_argument("--context")
+    c.add_argument("--out")
+    d = sub.add_parser("group")
+    d.add_argument("--findings", required=True)
+    d.add_argument("--out")
     args = ap.parse_args(argv)
     try:
         load = lambda p: json.loads(Path(p).read_text(encoding="utf-8-sig")) if p else None
-        res = review(load(args.observations), load(args.comparisons)) if args.cmd == "review" else \
-            challenge_views(load(args.observations), load(args.conclusions)) if args.cmd == "challenge" else None
+        if args.cmd == "review":
+            res = review(load(args.observations), load(args.comparisons))
+        elif args.cmd == "challenge":
+            res = challenge_views(load(args.observations), load(args.conclusions))
+        elif args.cmd == "amplify":
+            res = amplify_anomaly(load(args.anomaly), load(args.context))
+        elif args.cmd == "group":
+            res = group_findings(load(args.findings))
+        else:
+            res = None
         if res is None:
             ap.print_help()
             return 2

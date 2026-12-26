@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import task_pool  # noqa: E402
 
 SCHEMA = "blockage-recovery/1"
-TOOL_VERSION = "1.0"
+TOOL_VERSION = "1.1"
 PREP_DECISIONS = ("satisfied", "use_existing_isolated", "equivalent_object", "prepare_in_scope",
                   "reorder", "approval_required", "blocked")
 
@@ -206,6 +206,71 @@ def cleanup_check(items):
             "note": "清理完成需要每项恢复证据；无法验证时如实报告限制，不写“已清理”。"}
 
 
+def assess_reuse(objects, context=None, flags=None):
+    """判断已有隔离测试对象/数据能否复用；任一必需事实未知或已变化即不可复用。"""
+    from efficiency_policy import is_enabled
+    if not isinstance(objects, list):
+        raise ValueError("objects 必须是数组")
+    context = context if isinstance(context, dict) else {}
+    purpose = _text(context.get("purpose")) or "normal"
+    blocked_purposes = {"first_operation", "clean_state", "history_compat",
+                        "independent_control", "initial_state"}
+    rows, reusable_ids, rejected_ids = [], [], []
+    if not is_enabled(flags, "verified_state_reuse"):
+        for i, obj in enumerate(objects):
+            if not isinstance(obj, dict):
+                raise ValueError(f"objects[{i}] 必须是对象")
+            ident = _text(obj.get("id")) or f"REUSE-{i + 1:02d}"
+            rows.append({"id": ident, "reusable": False,
+                         "reasons": ["verified_state_reuse 未启用：回退为每次重新准备并核对测试数据"],
+                         "cleanup_responsibility": obj.get("cleanup_responsibility")})
+            rejected_ids.append(ident)
+        return {"schema": SCHEMA, "tool_version": TOOL_VERSION, "purpose": purpose, "enabled": False,
+                "objects": rows, "reusable_ids": [], "rejected_ids": rejected_ids,
+                "counts": {"reusable": 0, "rejected": len(rows)},
+                "fallback": "每次重新准备并核对测试数据",
+                "note": "优化关闭时按回退行为处理，不复用任何既有对象，也不影响其他能力。"}
+    for i, obj in enumerate(objects):
+        if not isinstance(obj, dict):
+            raise ValueError(f"objects[{i}] 必须是对象")
+        ident = _text(obj.get("id")) or f"REUSE-{i + 1:02d}"
+        reasons = []
+        if purpose in blocked_purposes:
+            reasons.append(f"目标用途 {purpose} 要求未使用过的初始状态，禁止复用既有对象")
+        for field in ("environment", "object", "account", "role", "state", "prepared_source",
+                      "last_verified", "scope", "cleanup_responsibility"):
+            if not _text(obj.get(field)):
+                reasons.append(f"缺少必需事实：{field}")
+        for field in ("environment", "account", "role"):
+            if _text(context.get(field)) and _text(obj.get(field)) and _text(context.get(field)) != _text(obj.get(field)):
+                reasons.append(f"{field} 已变化（对象 {obj.get(field)}，当前 {context.get(field)}）")
+        state = _text(obj.get("state")).lower()
+        if state in ("unknown", "pending", "unverified", "不确定", "待核对", "待确认"):
+            reasons.append("当前业务状态未知，不能当作可复用")
+        if "affected_by_ops" not in obj:
+            reasons.append("缺少必需事实：affected_by_ops（未声明是否受其他操作影响）")
+        elif obj.get("affected_by_ops"):
+            reasons.append(f"已受到其他操作影响：{obj.get('affected_by_ops')}")
+        if obj.get("side_effect_pending") is not False:
+            reasons.append("存在未核实副作用，不能复用")
+        if obj.get("authorization_changed") is True or obj.get("authorization_valid") is False:
+            reasons.append("相关授权已改变或失效")
+        if _text(obj.get("invalidated_at")) and _text(obj.get("last_verified")) \
+                and _text(obj.get("invalidated_at")) > _text(obj.get("last_verified")):
+            reasons.append("对象在最近一次真实核对之后已被标记失效")
+        if not isinstance(obj.get("last_verified_evidence"), str) or not obj.get("last_verified_evidence").strip():
+            reasons.append("缺少最近一次真实核对的证据")
+        row = {"id": ident, "reusable": not reasons, "reasons": reasons,
+               "cleanup_responsibility": obj.get("cleanup_responsibility")}
+        rows.append(row)
+        (reusable_ids if row["reusable"] else rejected_ids).append(ident)
+    return {"schema": SCHEMA, "tool_version": TOOL_VERSION, "purpose": purpose, "enabled": True,
+            "objects": rows, "reusable_ids": reusable_ids, "rejected_ids": rejected_ids,
+            "counts": {"reusable": len(reusable_ids), "rejected": len(rejected_ids)},
+            "note": ("复用只减少重复准备；首次操作、干净初始状态、历史兼容与独立对照不得复用。"
+                     "对象状态、账号角色、授权、副作用任一变化或未知即失效。")}
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="阶段 4 前置数据处置与阻塞恢复判定")
     sub = ap.add_subparsers(dest="cmd")
@@ -222,6 +287,11 @@ def main(argv=None):
     c = sub.add_parser("cleanup")
     c.add_argument("--items", required=True)
     c.add_argument("--out")
+    d = sub.add_parser("reuse")
+    d.add_argument("--objects", required=True)
+    d.add_argument("--context")
+    d.add_argument("--feature-flags", dest="feature_flags")
+    d.add_argument("--out")
     args = ap.parse_args(argv)
     try:
         load = lambda p: json.loads(Path(p).read_text(encoding="utf-8-sig")) if p else None
@@ -231,6 +301,13 @@ def main(argv=None):
             res = verify_recovery(load(args.block), load(args.evidence), load(args.policy))
         elif args.cmd == "cleanup":
             res = cleanup_check(load(args.items))
+        elif args.cmd == "reuse":
+            flags = None
+            if args.feature_flags:
+                fp = Path(args.feature_flags)
+                flags = json.loads(fp.read_text(encoding="utf-8-sig") if fp.is_file()
+                                   else args.feature_flags)
+            res = assess_reuse(load(args.objects), load(args.context), flags)
         else:
             ap.print_help()
             return 2

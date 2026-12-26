@@ -18,11 +18,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import baseline_freeze as bf  # noqa: E402
 
 SCHEMA = "eval-compare/1"
-TOOL_VERSION = "1.0"
+TOOL_VERSION = "1.1"
 CONDITION_KEYS = bf.CONDITION_KEYS
 COUNTER_FIELDS = ("obligations_total", "obligations_missed", "valid_issues_total", "valid_issues_found",
                   "reported_issues", "false_positives", "tasks_total", "tasks_omitted",
                   "candidates_total", "candidates_unresolved", "duplicate_operations", "manual_interventions")
+OPTIONAL_SAMPLE_FIELDS = ("auto_detected_issues", "unnecessary_manual_interventions", "verified_obligations")
+SEVERE_LEVELS = {"critical", "high", "severe", "严重", "致命", "高"}
+DEFECT_CAUSE_CHECKS = ("原版是否真实发现", "新旧环境是否等价", "新版是否存在发现机会", "是否由信息过滤造成",
+                       "是否由批量操作覆盖现场造成", "是否因错误的数据复用造成", "是否因排序或停止机制造成",
+                       "是否只是缺陷合并方式不同", "是否属于模型自然运行波动")
 # 指标定义：合计口径相除；None 表示分母为 0（披露为不可计算，不当作 0）。
 METRICS = ("obligation_recall", "valid_issue_detection", "false_positive_rate", "task_omission_rate",
            "candidate_unresolved_rate", "duplicate_operation_rate", "manual_interventions_per_sample")
@@ -75,8 +80,215 @@ def _validate_run(run, label):
                             ("candidates_unresolved", "candidates_total")):
             if item[left] > item[right]:
                 problems.append(f"{label} 样本 {sid}：{left} 大于 {right}")
+        for field in OPTIONAL_SAMPLE_FIELDS:
+            value = row.get(field)
+            if value is not None:
+                try:
+                    item[field] = _num(value, field, sid)
+                except ValueError as exc:
+                    problems.append(str(exc))
+                    item[field] = None
+            else:
+                item[field] = None
+        raw_defects = row.get("defects")
+        parsed = []
+        if raw_defects is not None:
+            if not isinstance(raw_defects, list):
+                problems.append(f"{label} 样本 {sid} 的 defects 必须是数组")
+            else:
+                for j, defect in enumerate(raw_defects):
+                    if not isinstance(defect, dict) or not _text(defect.get("defect_id")):
+                        problems.append(f"{label} 样本 {sid} defects[{j}] 缺少 defect_id")
+                        continue
+                    parsed.append({"defect_id": _text(defect.get("defect_id")),
+                                   "severity": _text(defect.get("severity")).lower() or None})
+        item["defects"] = parsed
         rows.append(item)
     return rows, problems
+
+
+def _defect_comparison(old_rows, new_rows):
+    """B5-03 缺陷集合对照：保留=A∩B，新增=B-A，丢失=A-B；缺缺陷清单时标不适用不填 0。"""
+    old_lists = [r for r in old_rows if r.get("defects")]
+    new_lists = [r for r in new_rows if r.get("defects")]
+    if not old_lists and not new_lists:
+        return {"status": "not_applicable",
+                "reason": "样本未提供缺陷集合（defects 数组），保留/新增/丢失缺陷与保留率不适用",
+                "retained": [], "added": [], "lost": [], "severe_lost": [],
+                "retention_rate": None, "severe_retention_rate": None,
+                "lost_review_checklist": []}
+    old_index, new_index = {}, {}
+    for row in old_lists:
+        for defect in row["defects"]:
+            old_index[defect["defect_id"]] = defect.get("severity")
+    for row in new_lists:
+        for defect in row["defects"]:
+            new_index[defect["defect_id"]] = defect.get("severity")
+    old_ids, new_ids = set(old_index), set(new_index)
+    retained = sorted(old_ids & new_ids)
+    added = sorted(new_ids - old_ids)
+    lost = sorted(old_ids - new_ids)
+    old_severe = sorted(d for d in old_ids if old_index.get(d) in SEVERE_LEVELS)
+    lost_severe = sorted(d for d in lost if old_index.get(d) in SEVERE_LEVELS)
+    return {
+        "status": "computed",
+        "reason": None,
+        "retained": retained, "added": added, "lost": lost, "severe_lost": lost_severe,
+        "old_count": len(old_ids), "new_count": len(new_ids),
+        "retention_rate": (round(len(retained) / len(old_ids), 4) if old_ids else None),
+        "retention_reason": None if old_ids else "旧版无有效缺陷，保留率不适用",
+        "severe_retention_rate": (round((len(old_severe) - len(lost_severe)) / len(old_severe), 4)
+                                  if old_severe else None),
+        "severe_retention_reason": None if old_severe else "旧版无严重缺陷，严重缺陷保留率不适用",
+        "lost_review_checklist": [{"defect_id": d, "checks": list(DEFECT_CAUSE_CHECKS)} for d in lost],
+    }
+
+
+def _usage_metric(run, field, defect_count):
+    usage = run.get("usage") if isinstance(run, dict) else None
+    if not isinstance(usage, dict):
+        return {"value": None, "measurement_kind": "unavailable",
+                "reason": "未提供 usage 数据，指标不适用/无法计算"}
+    kind = _text(usage.get("measurement_kind"))
+    value = usage.get(field)
+    if kind not in ("measured", "estimated") or isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+        return {"value": None, "measurement_kind": kind or "unavailable",
+                "reason": "实际 Token/费用/耗时未实测或不可获取，不估算冒充"}
+    if not defect_count:
+        return {"value": None, "measurement_kind": kind,
+                "reason": "有效缺陷为 0，分母不适用，不计算单缺陷/单位成本"}
+    if field == "total_tokens":
+        return {"value": round(defect_count / value * 100000, 4) if value else None,
+                "measurement_kind": kind,
+                "reason": None if value else "总 Token 为 0，分母不适用",
+                "metric": "defects_per_100k_tokens"}
+    if field == "actual_cost":
+        return {"value": round(value / defect_count, 4), "measurement_kind": kind,
+                "reason": None, "metric": "cost_per_valid_defect"}
+    if field == "effective_hours":
+        return {"value": round(defect_count / value, 4) if value else None,
+                "measurement_kind": kind,
+                "reason": None if value else "有效测试小时为 0，分母不适用",
+                "metric": "defects_per_effective_hour"}
+    return {"value": None, "measurement_kind": kind, "reason": f"未知 usage 字段 {field}"}
+
+
+def _additional_metrics(old_run, new_run, old_rows, new_rows, defect_sets):
+    """B5-04 补充指标：缺字段/分母为 0 明确标不适用或不可获取，不填 0 冒充。"""
+    def one(run, rows, defect_set, side):
+        # 旧版与新版各自用自己的有效缺陷数作分子，不能拿新版缺陷数算旧版指标
+        count_key = "old_count" if side == "old" else "new_count"
+        defect_count = defect_set.get(count_key) if defect_set.get("status") == "computed" else None
+        out = {}
+        auto_vals = [r.get("auto_detected_issues") for r in rows]
+        found_total = sum(r.get("valid_issues_found") or 0 for r in rows)
+        if rows and all(v is not None for v in auto_vals):
+            out["auto_detection_share"] = {
+                "value": round(sum(auto_vals) / found_total, 4) if found_total else None,
+                "reason": None if found_total else "有效检出问题为 0，分母不适用"}
+        else:
+            out["auto_detection_share"] = {"value": None,
+                                           "reason": "样本未提供全部 auto_detected_issues：不适用/无法计算"}
+        unnecessary = [r.get("unnecessary_manual_interventions") for r in rows]
+        if rows and all(v is not None for v in unnecessary):
+            out["unnecessary_manual_interventions"] = {"value": sum(unnecessary), "reason": None}
+        else:
+            out["unnecessary_manual_interventions"] = {
+                "value": None, "reason": "样本未提供全部 unnecessary_manual_interventions：不适用/无法计算"}
+        out["defects_per_100k_tokens"] = _usage_metric(run, "total_tokens", defect_count)
+        out["cost_per_valid_defect"] = _usage_metric(run, "actual_cost", defect_count)
+        out["defects_per_effective_hour"] = _usage_metric(run, "effective_hours", defect_count)
+        verified = [r.get("verified_obligations") for r in rows]
+        verified_total = (sum(verified) if rows and all(v is not None for v in verified) else None)
+        actual_cost = _measured_usage(run, "actual_cost")
+        if actual_cost is not None and verified_total:
+            out["cost_per_verified_obligation"] = {
+                "value": round(actual_cost / verified_total, 4), "measurement_kind": "measured",
+                "reason": None, "metric": "cost_per_verified_obligation"}
+        else:
+            out["cost_per_verified_obligation"] = {
+                "value": None,
+                "measurement_kind": "measured" if actual_cost is not None else "unavailable",
+                "reason": ("实际费用未实测，不可获取" if actual_cost is None
+                           else "未提供全部 verified_obligations 或有效验证义务为 0，分母不适用"),
+                "metric": "cost_per_verified_obligation"}
+        return out
+    return {"old": one(old_run, old_rows, defect_sets.get("blind", {}), "old"),
+            "new": one(new_run, new_rows, defect_sets.get("blind", {}), "new")}
+
+
+COST_FIELDS = ("total_tokens", "actual_cost", "effective_hours")
+ADMISSION_TEXT = {
+    "candidate": "质量不退化且成本下降，可以进入正式候选",
+    "separate_analysis": "质量提高但成本未下降或成本未实测，单独分析价值，不自动启用",
+    "rejected_quality": "质量退化，拒绝启用（成本下降也不能抵消）",
+    "rejected_cost": "质量无改善且成本上升，拒绝启用",
+    "no_value": "质量和成本均无改善，不引入无价值复杂度",
+    "not_proven": "样本/条件/证据或成本数据不足，尚未证明，保持原行为",
+    "needs_review": "存在容差内质量回归或指标互有升降，逐项复核，不自动启用",
+}
+
+
+def _measured_usage(run, field):
+    """只有 measurement_kind=measured 的实测字段才可用于成本结论；估算/缺失返回 None。"""
+    usage = run.get("usage") if isinstance(run, dict) else None
+    if not isinstance(usage, dict) or _text(usage.get("measurement_kind")) != "measured":
+        return None
+    value = usage.get(field)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+        return None
+    return value
+
+
+def _cost_comparison(old_run, new_run):
+    """B5-05 成本方向：只比较两侧实测字段；任一字段上升即按成本未下降，缺失不宣布节省。"""
+    fields = {}
+    for field in COST_FIELDS:
+        old_value, new_value = _measured_usage(old_run, field), _measured_usage(new_run, field)
+        if old_value is None or new_value is None:
+            direction = "unavailable"
+        elif new_value < old_value:
+            direction = "down"
+        elif new_value > old_value:
+            direction = "up"
+        else:
+            direction = "same"
+        fields[field] = {"old": old_value, "new": new_value, "direction": direction}
+    directions = {item["direction"] for item in fields.values()}
+    if "up" in directions:
+        status = "up"
+    elif "down" in directions:
+        status = "down"
+    elif directions == {"same"}:
+        status = "same"
+    else:
+        status = "unavailable"
+    return {"status": status, "fields": fields,
+            "note": "只比较 measurement_kind=measured 的实测字段；估算或不可获取不参与成本节省结论。"}
+
+
+def _admission(quality, cost_status):
+    """B5-05 评测结论与发布准入分离：按质量状态与实测成本方向给出准入建议，不用综合分抵消退化。"""
+    if quality["status"] == "not_proven":
+        state = "not_proven"
+    elif quality["status"] == "unverified":
+        state = "needs_review"
+    elif quality["status"] == "regressed":
+        state = "rejected_quality"
+    elif quality["status"] == "improved":
+        state = "candidate" if cost_status == "down" else "separate_analysis"
+    else:  # unchanged
+        if cost_status == "down":
+            state = "candidate"
+        elif cost_status == "up":
+            state = "rejected_cost"
+        elif cost_status == "same":
+            state = "no_value"
+        else:
+            state = "not_proven"
+    return {"state": state, "decision": ADMISSION_TEXT[state],
+            "quality_status": quality["status"], "cost_status": cost_status,
+            "basis": "准入由质量集合/回归判定与实测成本方向共同决定；缺数据不得宣布节省或通过"}
 
 
 def aggregate(rows):
@@ -124,8 +336,10 @@ def compare_runs(old, new, manifest_rows=None, scoring=None):
         reasons.append("缺少题面/环境/授权/评分口径条件")
     else:
         for key in CONDITION_KEYS:
-            if not _text(old_c.get(key)) or _text(old_c.get(key)).lower().startswith(('pending', 'unknown', '待定', '待冻结')):
-                reasons.append(f"比较条件未冻结：{key}")
+            for label, conditions in (("旧版", old_c), ("新版", new_c)):
+                value = _text(conditions.get(key))
+                if not value or value.lower().startswith(('pending', 'unknown', '待定', '待冻结')):
+                    reasons.append(f"{label}比较条件未冻结：{key}")
             if old_c.get(key) != new_c.get(key):
                 reasons.append(f"比较条件不一致：{key}")
     old_pairs = {(r["sample_id"], r["group"]) for r in old_rows}
@@ -162,6 +376,11 @@ def compare_runs(old, new, manifest_rows=None, scoring=None):
         reasons.append(f"独立盲测样本不足（就绪 {len(blind_new)} 条，最低要求 {min_blind} 条）")
     if require_control and (not control_old or not control_new):
         reasons.append("缺正常对照样本")
+    for label, rows in (("旧版", old_rows), ("新版", new_rows)):
+        layers = {r["layer"] for r in rows if r["group"] == "blind"}
+        if len(layers) > 1:
+            problems.append(f"{label} 盲测样本层级混用：{sorted(str(x or 'unknown') for x in layers)}，"
+                            "不得把不同评测层级混在一起计算")
     if problems:
         reasons.append("样本/隔离校验未通过")
 
@@ -175,16 +394,25 @@ def compare_runs(old, new, manifest_rows=None, scoring=None):
                                     by_group.get("control", {}).get("new", {}).get("metrics", {})) \
         if "control" in by_group else []
 
-    improved_metrics, worsened_metrics = [], []
+    defect_sets = {g: _defect_comparison([r for r in old_rows if r["group"] == g],
+                                          [r for r in new_rows if r["group"] == g]) for g in groups}
+
+    improved_metrics, worsened_metrics, minor_regressions = [], [], []
     for row in blind_rows:
         metric, delta = row["metric"], row["delta"]
         if delta is None:
             continue
         if metric == "false_positive_rate":
             if row["old"] is not None and row["new"] is not None:
-                if row["new"] - row["old"] > fp_tolerance:
+                diff = row["new"] - row["old"]
+                if diff > fp_tolerance:
                     worsened_metrics.append(metric)
-                elif row["old"] - row["new"] > fp_tolerance:
+                elif diff > 0:
+                    minor_regressions.append({
+                        "group": "blind", "metric": metric, "old": row["old"], "new": row["new"],
+                        "delta": diff, "tolerance": fp_tolerance,
+                        "note": "误报上升但处于统计容差内：不自动判定质量不退化，需人工复核"})
+                elif -diff > fp_tolerance:
                     improved_metrics.append(metric)
             continue
         if HIGHER_BETTER[metric]:
@@ -198,12 +426,56 @@ def compare_runs(old, new, manifest_rows=None, scoring=None):
             elif delta > 0:
                 worsened_metrics.append(metric)
     for row in control_rows:
-        if row["metric"] == "false_positive_rate" and row["old"] is not None and row["new"] is not None \
-                and row["new"] - row["old"] > fp_tolerance:
-            worsened_metrics.append("control_false_positive_rate")
+        if row["metric"] == "false_positive_rate" and row["old"] is not None and row["new"] is not None:
+            diff = row["new"] - row["old"]
+            if diff > fp_tolerance:
+                worsened_metrics.append("control_false_positive_rate")
+            elif diff > 0:
+                minor_regressions.append({
+                    "group": "control", "metric": row["metric"], "old": row["old"], "new": row["new"],
+                    "delta": diff, "tolerance": fp_tolerance,
+                    "note": "正常对照误报上升但处于统计容差内：不自动判定不退化，需人工复核"})
+    blind_defects = defect_sets.get("blind", {})
+    if blind_defects.get("status") == "computed":
+        if blind_defects["lost"]:
+            worsened_metrics.append("existing_defect_retention")
+        if blind_defects["added"]:
+            improved_metrics.append("new_valid_defects")
 
+    insufficient = bool(reasons)
+    quality = {
+        "status": ("not_proven" if insufficient else
+                   "regressed" if worsened_metrics else
+                   "unverified" if minor_regressions else
+                   "improved" if improved_metrics else "unchanged"),
+        "improved_metrics": list(improved_metrics),
+        "worsened_metrics": list(worsened_metrics),
+        "minor_regressions": len(minor_regressions),
+    }
+    cost = _cost_comparison(old, new)
+    admission = _admission(quality, cost["status"])
+    if admission['state'] == 'candidate':
+        gaps = []
+        for group in ('blind', 'regression'):
+            before = {r['sample_id']: r for r in old_rows if r['group'] == group}
+            for row in new_rows:
+                if row['group'] != group:
+                    continue
+                previous = before[row['sample_id']]
+                ids = lambda r: {d['defect_id'] for d in r.get('defects') or []}
+                if ids(previous) - ids(row):
+                    gaps.append(f"{row['sample_id']} 丢失旧版缺陷")
+                if any(len(ids(r)) != r['valid_issues_found'] for r in (previous, row)):
+                    gaps.append(f"{row['sample_id']} 缺陷集合与检出数未对齐")
+        if any(v['direction'] == 'unavailable' for v in cost['fields'].values()):
+            gaps.append('成本对照缺少完整实测')
+        if gaps:
+            admission.update(state='needs_review', decision=ADMISSION_TEXT['needs_review'], review_reasons=gaps)
     if reasons:
         conclusion = "not_proven"
+    elif minor_regressions and not worsened_metrics:
+        conclusion = "not_proven"
+        reasons.append("存在质量指标恶化但处于统计容差内（不自动判定不退化），需人工复核后再下结论")
     elif worsened_metrics:
         conclusion = "regressed"
     elif improved_metrics:
@@ -215,13 +487,20 @@ def compare_runs(old, new, manifest_rows=None, scoring=None):
         "schema": SCHEMA, "tool_version": TOOL_VERSION,
         "old_version": old.get("version"), "new_version": new.get("version"),
         "conclusion": conclusion, "conclusion_zh": ZH_CONCLUSION[conclusion],
+        "quality": quality, "cost_comparison": cost, "admission": admission,
         "reasons": reasons, "problems": problems,
         "blind_samples": {"old": len(blind_old), "new": len(blind_new), "min_required": min_blind},
         "improved_metrics": improved_metrics, "worsened_metrics": worsened_metrics,
+        "minor_regressions": minor_regressions,
+        "defect_sets": defect_sets,
+        "additional_metrics": _additional_metrics(old, new, blind_old, blind_new, defect_sets),
         "blind_comparison": blind_rows, "control_comparison": control_rows,
         "groups": by_group,
         "note": ("结论只在同条件、样本就绪且盲测隔离成立时给出；"
-                 "样本不足或隔离失效固定写“尚未证明”，历史已知答案样本与回归测试不能替代盲测。"),
+                 "样本不足或隔离失效固定写“尚未证明”，历史已知答案样本与回归测试不能替代盲测。"
+                 "缺缺陷集合/实际Token/费用/耗时字段的指标标不适用或不可获取，禁止填 0 冒充；"
+                 "误报在容差内上升不自动判为不退化。准入 `admission` 与结论分离：质量退化一律拒绝，"
+                 "质量提高但成本未下降只做单独分析，成本方向只取实测字段。"),
     }
 
 

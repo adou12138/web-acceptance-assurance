@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 
 SCHEMA = "task-pool/1"
-TOOL_VERSION = "1.1"
+TOOL_VERSION = "1.2"
 DISPOSITIONS = ("ready", "merged", "prepare", "blocked", "approval_required", "not_applicable", "deferred")
 SOURCES = ("formal", "related", "exploration", "lead", "recovery", "gap_fill")
 # 授权语义分档：只读 / 已授权且可恢复的写 / 不可逆或高影响写 / 属性或授权不明。
@@ -158,6 +158,22 @@ def audit_tasks(tasks):
             if disposition == "ready" or task.get("replayed"):
                 problems.append({"task_id": tid, "kind": "unknown_result_replay",
                                  "detail": "结果未知的任务未核对状态即重新排队/重放"})
+        retry = task.get("retry")
+        if isinstance(retry, dict):
+            allowed = retry.get("allowed_reason") in (
+                "flaky_repro", "stability_verification", "user_requested",
+                "condition_recovered", "isolated_data", "unknown_result_readonly")
+            explained = all(_text(retry.get(k)) for k in ("last_failure", "changed_conditions", "new_information"))
+            if not allowed and not explained:
+                problems.append({"task_id": tid, "kind": "unjustified_retry",
+                                 "detail": "重复执行未说明上次失败、条件变化与新信息，也无必要重试的允许理由"})
+        if isinstance(raw_result, dict) and raw_result.get("status") == "PASS":
+            assertions = raw_result.get("assertions")
+            if isinstance(assertions, list) and (not assertions
+                                                 or any(not isinstance(a, dict) or a.get("matched") is not True
+                                                        for a in assertions)):
+                problems.append({"task_id": tid, "kind": "pass_contradicts_assertions",
+                                 "detail": "整体 PASS 但存在未满足的独立断言；多项验证须分别判定，不得以一项成功代表全部通过"})
         if task.get("executable") is True:
             if disposition != "ready" or decision != "allowed" or not (task.get("gate") or {}).get("passed") \
                     or not (task.get("precondition") or {}).get("satisfied"):
@@ -178,6 +194,278 @@ def _load(path, default=None):
 
 def _rows(value):
     return [r for r in (value or []) if isinstance(r, dict)]
+
+
+def _join(values, sep="；"):
+    parts = [str(v).strip() for v in (values or []) if str(v or "").strip()]
+    return sep.join(parts) if parts else None
+
+
+def _case_trace_index(cases):
+    """从正式用例文档派生业务对象/入口/动作/预期/前置的追溯索引（只读已有字段）。"""
+    acs = {r.get("id"): r for r in _rows((cases or {}).get("acceptance"))}
+    scenes = {r.get("id"): r for r in _rows((cases or {}).get("scenarios"))}
+    top_of = {}
+    for top in _rows((cases or {}).get("features")):
+        for leaf in _rows(top.get("children")):
+            if leaf.get("id"):
+                top_of[leaf["id"]] = top
+    return acs, scenes, top_of
+
+
+def case_trace_fields(cases, case, index=None):
+    """把正式用例已有字段转成可追溯任务字段；源用例未声明时保持 None，不凭空编造。"""
+    acs, scenes, top_of = index or _case_trace_index(cases)
+    elements = {}
+    for ac_id in case.get("acceptance_ids") or []:
+        ac = acs.get(ac_id) if isinstance(ac_id, str) else None
+        if isinstance(ac, dict) and isinstance(ac.get("elements"), dict):
+            elements = ac["elements"]
+            break
+    scene = scenes.get(case.get("scenario_id")) if case.get("scenario_id") else None
+    feature_name = None
+    for fid in case.get("feature_ids") or []:
+        top = top_of.get(fid)
+        if top and top.get("name"):
+            feature_name = top["name"]
+            break
+    steps = _rows(case.get("steps"))
+    assertions = _rows(case.get("assertions"))
+    preconditions = [str(p).strip() for p in (case.get("preconditions") or []) if str(p or "").strip()]
+    return {
+        "object": case.get("object") or elements.get("object"),
+        "entry": case.get("entry") or (scene or {}).get("name") or feature_name,
+        "operation": case.get("operation") or case.get("action") or _join([s.get("action") for s in steps]),
+        "expected": case.get("expected") or _join([
+            f"{str(a.get('check') or '').strip()}：{a.get('expect')}" for a in assertions
+            if str(a.get("check") or "").strip() and "expect" in a
+        ]) or _join([s.get("expected") for s in steps]),
+        "precondition": case.get("precondition") or _join(preconditions),
+    }
+
+
+def summarize_pool(pool, ready_limit=20):
+    """模型决策摘要：只给计数、重要异常/阻塞编号和按需展开指引；完整结果仍在任务池 JSON。"""
+    if not isinstance(pool, dict):
+        raise ValueError("pool 必须是任务池对象")
+    limit = max(0, int(ready_limit))
+    tasks = _rows(pool.get("tasks"))
+    dispositions = {}
+    for task in tasks:
+        key = str(task.get("disposition") or "unknown")
+        dispositions[key] = dispositions.get(key, 0) + 1
+    ready_ids = [str(t.get("id")) for t in tasks if t.get("disposition") == "ready"]
+    attention = [{"id": t.get("id"), "disposition": t.get("disposition"), "reason": t.get("reason")}
+                 for t in tasks
+                 if t.get("disposition") in ("blocked", "prepare", "approval_required", "review")
+                 or t.get("needs_reconcile") is True]
+    shown = ready_ids[:limit]
+    audit = pool.get("audit") if isinstance(pool.get("audit"), dict) else None
+    return {
+        "schema": "task-pool-summary/1", "tool_version": TOOL_VERSION,
+        "total": len(tasks), "dispositions": dispositions,
+        "ready_count": len(ready_ids), "ready_ids": shown,
+        "ready_ids_truncated": len(ready_ids) > len(shown),
+        "ready_ids_omitted": max(0, len(ready_ids) - len(shown)),
+        "attention_ids": attention,
+        "attention_count": len(attention),
+        "audit_ok": None if audit is None else audit.get("ok"),
+        "audit_problem_count": None if audit is None else len(audit.get("problems") or []),
+        "needs_reconcile": list(pool.get("needs_reconcile") or []),
+        "evidence_hint": "完整任务、证据与字段按任务 id 从任务池 JSON / 执行台账查询，摘要不替代原始事实。",
+    }
+
+
+def _schedule_value_tier(task):
+    """信息价值分层（规则化，不用加权综合分）：有明确线索/缺口者优先。"""
+    signals = ("anomaly", "anomaly_signal", "uncertainty", "new_relation", "historical_risk",
+               "historical_omission", "verify_count")
+    for key in signals:
+        value = task.get(key)
+        if value not in (None, "", False, 0, [], {}):
+            return 0
+    if str(task.get("source") or "") in ("lead", "observation", "gap_fill"):
+        return 0
+    return 1
+
+
+def schedule_tasks(tasks, flags=None, cost_hints=None, deferrals=None, max_defer=3):
+    """计划外调度候选：必测责任 > 业务价值 > 成本/页面复用；高成本重要任务不得饿死。
+
+    受统一优化开关 `adaptive_scheduling` 控制（默认关闭）：关闭时保持输入顺序并返回回退说明。
+    """
+    from efficiency_policy import is_enabled
+    tasks = _rows(tasks)
+    if not is_enabled(flags, "adaptive_scheduling"):
+        return {"schema": "task-schedule/1", "tool_version": TOOL_VERSION, "enabled": False,
+                "ordered_ids": [str(t.get("id") or "") for t in tasks],
+                "fallback": "adaptive_scheduling 未启用：保持原队列顺序",
+                "starvation_promoted": [], "groups": []}
+    cost_hints = cost_hints if isinstance(cost_hints, dict) else {}
+    deferrals = deferrals if isinstance(deferrals, dict) else {}
+    risk_rank = {"high": 0, "medium": 1, "low": 2}
+    rows = []
+    for index, task in enumerate(tasks):
+        ident = str(task.get("id") or "")
+        if task.get("disposition") != "ready":
+            rows.append((task, index, False, False, 9))
+            continue
+        mandatory = bool(task.get("mandatory") is True or task.get("priority") in ("P0", "high", "critical")
+                         or task.get("risk") == "high")
+        deferred = deferrals.get(ident, task.get("defer_count", 0))
+        deferred = deferred if isinstance(deferred, int) and not isinstance(deferred, bool) else 0
+        important = mandatory or task.get("risk") in ("high", "medium") or _schedule_value_tier(task) == 0
+        starved = important and deferred >= max(0, int(max_defer))
+        cost = cost_hints.get(ident, task.get("cost", 1))
+        cost_bucket = cost if isinstance(cost, (int, float)) and not isinstance(cost, bool) else 1
+        rows.append((task, index, mandatory, starved, cost_bucket))
+
+    ready_rows = [r for r in rows if r[0].get("disposition") == "ready"]
+    blocked_rows = [r for r in rows if r[0].get("disposition") != "ready"]
+
+    def tier_of(row):
+        task, _, mandatory, starved, _cost_bucket = row
+        if mandatory:
+            return 0
+        if starved:
+            return 1
+        return 2 + _schedule_value_tier(task)
+
+    ordered = sorted(ready_rows, key=lambda row: (
+        tier_of(row),
+        risk_rank.get(str(row[0].get("risk") or "medium"), 1),
+        row[4],
+        row[1],
+    ))
+    # 同层、同风险、同成本档内按页面/对象聚合，减少重复导航；不跨层、不合并独立任务。
+    buckets, groups, seen = {}, [], {}
+    for row in ordered:
+        task = row[0]
+        base = (tier_of(row), risk_rank.get(str(task.get("risk") or "medium"), 1), row[4])
+        anchor = str(task.get("page") or task.get("object") or task.get("entry") or "")
+        key = base + (anchor,)
+        if key not in seen:
+            seen[key] = []
+            groups.append({"tier": base[0], "risk": task.get("risk") or "medium",
+                           "cost_bucket": base[2], "anchor": anchor or None, "ids": seen[key]})
+            buckets.setdefault(base, []).append(key)
+        seen[key].append(str(task.get("id") or ""))
+    final = [ident for base in sorted(buckets) for key in buckets[base] for ident in seen[key]]
+    not_ready_ids = [str(r[0].get("id") or "") for r in blocked_rows]
+    result = {
+        "schema": "task-schedule/1", "tool_version": TOOL_VERSION, "enabled": True,
+        "ordered_ids": final + not_ready_ids,
+        "tiers": [{"id": str(r[0].get("id") or ""), "tier": tier_of(r),
+                   "mandatory": r[2], "starvation_promoted": r[3],
+                   "reason": ("必测责任" if r[2] else "长期延后重要任务提权" if r[3]
+                              else "价值分层+成本/复用排序")} for r in ordered],
+        "starvation_promoted": [str(r[0].get("id") or "") for r in ordered if r[3]],
+        "not_ready_ids": not_ready_ids,
+        "groups": groups,
+        "note": "必测责任不因成本被跳过；长期延后的重要任务提权；同层同成本档内按页面/对象聚合但保留独立任务身份。",
+    }
+    return result
+
+
+BATCH_STOP_CONDITIONS = (
+    "目标对象变化", "账号角色或环境变化", "页面结构发生重要改变", "预期未满足",
+    "出现未预期提示", "出现重要的新业务入口", "数据发生未预料的变化", "当前操作结果不明确",
+    "继续操作可能破坏证据", "出现需要重新判断的业务信息",
+)
+
+
+def plan_deterministic_batch(tasks, flags=None, max_batch=5):
+    """确定性只读步骤的批量计划（受 deterministic_batch 开关控制，默认关闭回退逐步执行）。
+
+    只排列 known-stable 的只读任务；写操作、高风险、未知页面、新入口、结果未知或需业务
+    判断的任务一律不进批量。任一中断条件出现即停止后续步骤，未执行步骤留在待办。
+    """
+    from efficiency_policy import is_enabled
+    tasks = _rows(tasks)
+    if not is_enabled(flags, "deterministic_batch"):
+        return {"schema": "task-batch-plan/1", "tool_version": TOOL_VERSION, "enabled": False,
+                "steps": [], "step_ids": [], "skipped": [],
+                "stop_conditions": list(BATCH_STOP_CONDITIONS),
+                "planning_only": True, "fallback": "deterministic_batch 未启用：逐步执行并逐次确认下一步"}
+    limit = max(1, int(max_batch))
+    steps, skipped = [], []
+    for task in tasks:
+        if len(steps) >= limit:
+            break
+        if task.get("disposition") != "ready":
+            continue
+        ident = str(task.get("id") or "")
+        operation = task.get('operation')
+        nested_write = operation.get('requires_write', False) if isinstance(operation, dict) else False
+        if task.get('requires_write') is not False or nested_write is not False:
+            skipped.append({"id": ident, "reason": "写操作必须逐次记录与确认，不进入批量"})
+            continue
+        auth = task.get("authorization")
+        decision = auth.get("decision") if isinstance(auth, dict) else (auth if isinstance(auth, str) else None)
+        if decision != 'allowed' or not isinstance(auth, dict) or auth.get('tier') != 'readonly':
+            skipped.append({"id": ident, "reason": "授权未放行或需新增授权，不进入批量"})
+            continue
+        if task.get("anomaly") is True or task.get("investigating_anomaly") is True \
+                or task.get("anomaly_investigation") is True:
+            skipped.append({"id": ident, "reason": "正在深入调查异常，不进入批量（避免覆盖异常现场）"})
+            continue
+        if (not ident or task.get('page_known') is not True or task.get('side_effect_pending') is not False
+                or task.get('risk') not in ('low', 'medium') or task.get('priority') in ('high', 'critical')
+                or (task.get('executable') is False and task.get('source') not in ('formal', 'exploration'))
+                or task.get('new_entry') is True
+                or task.get("page_known") is False or task.get("needs_business_judgement") is True
+                or task.get("result_unknown") is True):
+            skipped.append({"id": ident, "reason": "高风险/未知页面/新入口/结果未知或需业务判断，不进入批量"})
+            continue
+        steps.append({"order": len(steps) + 1, "task_id": ident, "object": task.get("object"),
+                      "entry": task.get("entry"), "operation": task.get("operation"),
+                      "expected": task.get("expected")})
+    return {"schema": "task-batch-plan/1", "tool_version": TOOL_VERSION, "enabled": True,
+            "planning_only": True, "requires_gate_check": True,
+            "steps": steps, "step_ids": [s["task_id"] for s in steps], "skipped": skipped,
+            "stop_conditions": list(BATCH_STOP_CONDITIONS),
+            "note": ("只排列已知稳定只读步骤；出现任一中断条件立即停止后续步骤，已完成步骤保留"
+                     "独立证据，未执行步骤留在待办，异常回到模型决策；不因批次已启动而将整批计为完成。")}
+
+
+def evaluate_batch_progress(steps, outcomes):
+    """按步骤实际结果判断批次是否中断：异常步骤之后不再执行，整批不自动计完成。"""
+    if isinstance(steps, dict):
+        raw_ids = [row.get("task_id") if isinstance(row, dict) else row for row in steps.get("steps") or []]
+    elif isinstance(steps, list):
+        raw_ids = [row.get("task_id") if isinstance(row, dict) else row for row in steps]
+    else:
+        raise ValueError("steps 必须是步骤数组或 batch-plan 对象")
+    ids = [str(ident) for ident in raw_ids if str(ident or "").strip()]
+    outcomes = outcomes if isinstance(outcomes, dict) else {}
+    completed, not_run, anomaly = [], [], None
+    for ident in ids:
+        if anomaly is not None:
+            if ident in outcomes:
+                anomaly.setdefault('unexpected_later_results', {})[ident] = outcomes[ident]
+                continue
+            not_run.append(ident)
+            continue
+        row = outcomes.get(ident)
+        if not isinstance(row, dict):
+            # 结果缺失即“当前操作结果不明确”：必须停下等核对，不能继续后续步骤
+            anomaly = {"task_id": ident, "status": None,
+                       "reason": "该步骤结果缺失/不明确：当前操作结果不明确，停止后续步骤"}
+            completed.append({"task_id": ident, "status": None, "anomaly": True})
+            continue
+        status = str(row.get("status") or "")
+        if row.get("anomaly") is True or row.get("unexpected") is True or status != "PASS":
+            anomaly = {"task_id": ident, "status": status or None,
+                       "reason": row.get("reason") or "预期未满足/出现异常，后续步骤不得继续覆盖现场"}
+            completed.append({"task_id": ident, "status": status, "anomaly": True})
+        else:
+            completed.append({"task_id": ident, "status": status, "anomaly": False})
+    return {"schema": "task-batch-progress/1", "tool_version": TOOL_VERSION,
+            "completed": completed, "halted_at": anomaly["task_id"] if anomaly else None,
+            "anomaly": anomaly, "not_run": not_run,
+            "batch_complete": anomaly is None and not not_run and bool(ids) and len(completed) == len(ids),
+            "note": ("任一步异常后其余步骤保持未执行；未执行项留在待办；异常回模型决策，"
+                     "整批不因已启动而计为完成。")}
 
 
 def normalize_candidate(row, index=0, source="lead"):
@@ -217,6 +505,7 @@ def normalize_candidate(row, index=0, source="lead"):
 def build_task_pool(formal_cases=None, exploration_report=None, candidates=None, authorizations=None):
     tasks, consumed = [], {}
     auth = authorizations if isinstance(authorizations, dict) else {}
+    trace_index = _case_trace_index(formal_cases or {})
     for case in _rows((formal_cases or {}).get("testcases")):
         cid = str(case.get("id") or "").strip()
         if not cid:
@@ -226,8 +515,12 @@ def build_task_pool(formal_cases=None, exploration_report=None, candidates=None,
         if (decision['decision'] != 'allowed' or case.get('side_effect_pending') is not False
                 or ('case_ids' in auth and (not isinstance(auth['case_ids'], list) or cid not in auth['case_ids']))):
             disposition = "approval_required"
+        trace = case_trace_fields(formal_cases or {}, case, trace_index)
         tasks.append({"id": cid, "source": "formal", "title": case.get("title", cid), "disposition": disposition,
-                      "status": "pending", "priority": case.get("priority", "normal"), "authorization": decision, "object": case.get('object'), "action": case.get('action')})
+                      "status": "pending", "priority": case.get("priority", "normal"), "authorization": decision,
+                      "object": trace["object"], "entry": trace["entry"], "operation": trace["operation"],
+                      "expected": trace["expected"], "precondition": trace["precondition"],
+                      "requires_write": case.get("requires_write")})
     exp = exploration_report or {}
     by_id = {r.get('id'): r for r in _rows(exp.get('items'))}
     rows = [by_id[i] for i in exp['ready']] if 'ready' in exp else _rows(exp.get('ready_items'))
@@ -280,6 +573,18 @@ def build_task_pool(formal_cases=None, exploration_report=None, candidates=None,
                               "recovery": rec,
                               "precondition": precondition.get("condition") if isinstance(precondition, dict) else row.get("recovery_condition"),
                               "reason": "阻塞恢复条件已验证满足，重新进入队列" if recovered else "恢复条件未验证或未满足，保持阻塞"})
+    formal_by_id = {str(r.get('id')): r for r in _rows((formal_cases or {}).get('testcases'))}
+    for task in tasks:
+        if task['source'] not in ('formal', 'exploration'):
+            continue
+        original = (formal_by_id if task['source'] == 'formal' else by_id).get(task['id'], {})
+        for key in ('risk', 'requires_write', 'side_effect_pending', 'page_known', 'new_entry', 'result_unknown',
+                    'needs_business_judgement', 'anomaly', 'investigating_anomaly', 'anomaly_investigation', 'required'):
+            if key in original:
+                task[key] = original[key]
+        if task['source'] == 'exploration':
+            task.update(entry=original.get('entry'), expected=original.get('expected') or original.get('oracle'),
+                        operation=original.get('operation') or original.get('action'))
     # 排队不是授权。保留待分析项，但不得凭队列状态自行执行。
     for task in tasks:
         task['executable'] = False  # 只有闭环登记结合阶段凭据才能决定
@@ -398,6 +703,13 @@ def main(argv=None):
     ap.add_argument("--authorizations", help="任务级授权 JSON")
     ap.add_argument("--check-only", action="store_true", help="只检查候选去向是否完整")
     ap.add_argument("--audit", action="store_true", help="对任务池跑闭环不变量检查（越权/重排/重放/阻塞冒充）")
+    ap.add_argument("--summary", action="store_true", help="只输出供模型消费的决策摘要（完整结果仍可用原模式获取）")
+    ap.add_argument("--schedule", action="store_true", help="按必测责任/业务价值/成本分层给出调度顺序（启用 adaptive_scheduling）")
+    ap.add_argument("--feature-flags", dest="feature_flags", help="feature_flags JSON 字符串或文件")
+    ap.add_argument("--cost-hints", dest="cost_hints", help="成本提示 JSON：{任务id: 数值}")
+    ap.add_argument("--deferrals", help="延后计数 JSON：{任务id: 次数}")
+    ap.add_argument("--batch-plan", action="store_true", help="输出确定性只读步骤的批量计划（启用 deterministic_batch）")
+    ap.add_argument("--batch-size", type=int, default=5, help="批量计划最多包含的步骤数")
     ap.add_argument('--ledger')
     ap.add_argument('--context')
     ap.add_argument('--collection')
@@ -430,9 +742,47 @@ def main(argv=None):
             res = resume_pool(*inputs, args.ledger, _load(args.context), observations, _load(args.rules, {}))
         else:
             res = build_task_pool(*inputs)
+        flags = None
+        if args.feature_flags:
+            fp = Path(args.feature_flags)
+            flags = json.loads(fp.read_text(encoding="utf-8-sig") if fp.is_file() else args.feature_flags)
+        if args.schedule:
+            flags = dict(flags or {})
+            flags.setdefault("adaptive_scheduling", True)
+        mode_flags = dict(flags or {})
+        if args.batch_plan:
+            mode_flags.setdefault("deterministic_batch", True)
+        pool_obj = res
+        extra = {}
         if args.audit:
-            res = {"pool": res, "audit": audit_tasks(res.get("tasks"))}
-    except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
+            extra["audit"] = audit_tasks(pool_obj.get("tasks"))
+        if args.schedule:
+            extra["schedule"] = schedule_tasks(pool_obj.get("tasks"), mode_flags,
+                                               _load(args.cost_hints, None), _load(args.deferrals, None))
+        if args.batch_plan:
+            batch_tasks = pool_obj.get('tasks') or []
+            schedule = extra.get('schedule', {})
+            if schedule.get('enabled'):
+                ranks = {key: i for i, key in enumerate(schedule['ordered_ids'])}
+                batch_tasks = sorted(batch_tasks, key=lambda t: ranks.get(str(t.get('id')), len(ranks)))
+            extra["batch_plan"] = plan_deterministic_batch(batch_tasks, mode_flags,
+                                                           args.batch_size)
+        if args.summary:
+            summary = summarize_pool(pool_obj)
+            if "audit" in extra:
+                summary["audit_ok"] = extra["audit"].get("ok")
+                summary["audit_problem_count"] = len(extra["audit"].get("problems") or [])
+                summary["audit_problem_ids"] = [p.get("task_id") for p in extra["audit"].get("problems") or []]
+            if "schedule" in extra:
+                summary["schedule_ordered_ids"] = extra["schedule"].get("ordered_ids")
+                summary["schedule_starvation_promoted"] = extra["schedule"].get("starvation_promoted")
+            if "batch_plan" in extra:
+                summary["batch_plan_ids"] = extra["batch_plan"].get("step_ids")
+                summary["batch_plan_enabled"] = extra["batch_plan"].get("enabled")
+            res = summary
+        elif extra:
+            res = {"pool": pool_obj, **extra}
+    except (ValueError, OSError, KeyError, TypeError, AttributeError, json.JSONDecodeError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2
     text = json.dumps(res, ensure_ascii=False, indent=2)

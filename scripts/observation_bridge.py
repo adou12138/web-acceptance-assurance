@@ -176,6 +176,9 @@ def inventory_completeness(coverage=None, surface=None):
         "total_nodes": total,
         "scanned_nodes": scanned,
         "truncated": truncated,
+        "requires_expansion": state in ("truncated", "unknown"),
+        "omitted_reason": ("节点扫描被 maxElements 截断，未扫描部分未观察" if state == "truncated"
+                           else "缺少可核对的总量/已扫描量，完整性未知" if state == "unknown" else None),
         "listed_controls": len(controls) if isinstance(controls, list) else 0,
         "controls_total": None,
         "control_list_limit": 1000,
@@ -183,6 +186,7 @@ def inventory_completeness(coverage=None, surface=None):
 
 
 def _inventory_item(metadata, requirement_ids, page, viewport, role, source_path, fixture_declared):
+    metadata = {**metadata, "raw_evidence_ref": str(source_path.resolve())}
     detail = json.dumps(metadata, ensure_ascii=False, sort_keys=True)
     if metadata["state"] == "truncated":
         action = ("补全被截断的攻击面/控件盘点后再核对覆盖；当前已列出的控件不能代表完整页面。"
@@ -332,8 +336,14 @@ def main(argv=None):
                         help="额外历史探索摘要/gate JSON，可重复；只用于指纹新颖度排序")
     parser.add_argument("--no-auto-history", action="store_true",
                         help="不自动读取输出目录下既有探索摘要；只使用显式 --history-report")
+    parser.add_argument("--feature-flags", dest="feature_flags",
+                        help="feature_flags JSON 字符串或文件（delta_observation）")
     args = parser.parse_args(argv)
     try:
+        flags = None
+        if args.feature_flags:
+            fp = Path(args.feature_flags)
+            flags = json.loads(fp.read_text(encoding="utf-8-sig") if fp.is_file() else args.feature_flags)
         store = _module("exploration_state", "exploration_state.py")
         source = Path(args.observation)
         payload = json.loads(source.read_text(encoding="utf-8-sig"))
@@ -367,7 +377,7 @@ def main(argv=None):
         if attack_surface is not None or isinstance(payload.get("coverage"), dict):
             candidate = inventory_completeness(payload.get("coverage"), attack_surface)
             if attack_surface is not None or candidate["state"] != "complete":
-                inventory = candidate
+                inventory = {**candidate, "raw_evidence_ref": str(source.resolve())}
         items = build_items(payload, args.target_url, args.requirement, args.role, source,
                             performance_evidence, inventory=inventory)
         fingerprint_status = ("collected_" + fingerprint_source
@@ -407,14 +417,33 @@ def main(argv=None):
         with output.open("x", encoding="utf-8") as stream:
             json.dump(draft, stream, ensure_ascii=False, indent=1)
             stream.write("\n")
-        print(json.dumps({"generated": len(items), "item_ids": [item["id"] for item in items],
-                          "observation_status": payload["status"],
-                          "fixture_declared": _fixture_declared(payload.get("page")),
-                          "fingerprint_status": fingerprint_status,
-                          "history_files": history_files,
-                          "history_skipped": history_skipped,
-                          "gate": report["gate"]},
-                         ensure_ascii=False, allow_nan=False))
+        # 观察与模型输入分离：完整清单已写入输出文件；stdout 按 delta_observation 决定只回传
+        # 增量变化（默认）还是完整观察项（关闭时回退），原始观察与证据始终保留。
+        policy = _module("efficiency_policy", "efficiency_policy.py")
+        summary = {"generated": len(items), "item_ids": [item["id"] for item in items],
+                   "observation_status": payload["status"],
+                   "fixture_declared": _fixture_declared(payload.get("page")),
+                   "fingerprint_status": fingerprint_status,
+                   "history_files": history_files,
+                   "history_skipped": history_skipped,
+                   "gate": report["gate"]}
+        if policy.is_enabled(flags, "delta_observation"):
+            previous_ids = set()
+            for hist in history:
+                for row in (hist.get("items") or []):
+                    if isinstance(row, dict) and row.get("id"):
+                        previous_ids.add(str(row["id"]))
+            summary["delta"] = {
+                "new_item_ids": [item["id"] for item in items if item["id"] not in previous_ids],
+                "repeated_item_ids": [item["id"] for item in items if item["id"] in previous_ids],
+                "inventory_state": (inventory or {}).get("state"),
+                "inventory_requires_expansion": bool((inventory or {}).get("requires_expansion")),
+                "note": "只回传增量变化与截断披露；原始观察与证据保留在输出清单和来源观察文件，按 raw_evidence_ref 回查",
+            }
+        else:
+            summary["full_items"] = items
+            summary["delta_fallback"] = "delta_observation 未启用：回传完整页面观察与完整覆盖统计"
+        print(json.dumps(summary, ensure_ascii=False, allow_nan=False))
         return 0
     except (ValueError, OSError, TypeError) as exc:
         print(f"观察桥接输入/工具错误: {exc}", file=sys.stderr)

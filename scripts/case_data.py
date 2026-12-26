@@ -1,5 +1,7 @@
 """Validate design references and convert one JSON source to YAML. Does not run Web tests."""
 import argparse
+import copy
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -40,6 +42,8 @@ COVERAGE_DIRECTIONS = {
 COVERAGE_DIRECTION_STATES = {"covered", "pending", "not_applicable"}
 # 验证建议（V 层）ID 规则：与 requirement-review 的 V- 前缀同源
 VERIFICATION_ID_RE = re.compile(r"^V-\d{2,}$")
+# 参数化设计占位符：{{param_name}}；展开后必须全部替换。
+PLACEHOLDER_RE = re.compile(r"\{\{\s*([A-Za-z0-9_-]+)\s*\}\}")
 
 
 def bare(value):
@@ -527,6 +531,159 @@ def validate(data):
     return errors, warnings
 
 
+VALIDATOR_VERSION = "1.0"
+RULES_VERSION = "case-data-rules/1.0"
+CONTRACT_VERSION = "case-data-contract/1.0"
+
+
+def validation_fingerprint(data, environment=None, rules_version=RULES_VERSION,
+                            contract_version=CONTRACT_VERSION):
+    """增量校验复用键：输入、校验器版本、规则、契约与运行环境任一变化即失效。"""
+    payload = {"input": data, "validator_version": VALIDATOR_VERSION,
+               "rules_version": rules_version, "contract_version": contract_version,
+               "environment": environment}
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _cache_integrity(key, errors, warnings):
+    raw = json.dumps({"key": key, "errors": errors, "warnings": warnings},
+                     ensure_ascii=False, sort_keys=True).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def validate_cached(data, cache=None, flags=None, environment=None,
+                    rules_version=RULES_VERSION, contract_version=CONTRACT_VERSION):
+    """确定性结构校验的增量复用：仅当全部依赖未变且缓存完整性成立时复用，否则重跑。"""
+    from efficiency_policy import is_enabled
+    key = validation_fingerprint(data, environment, rules_version, contract_version)
+    if not is_enabled(flags, "incremental_validation") or not isinstance(cache, dict):
+        errors, warnings = validate(data)
+        return errors, warnings, {"reused": False, "key": key,
+                                  "reason": "incremental_validation 未启用或未提供缓存，完整重新校验"}
+    record = cache.get(key)
+    if isinstance(record, dict) and isinstance(record.get("errors"), list) \
+            and isinstance(record.get("warnings"), list) \
+            and record.get("integrity") == _cache_integrity(key, record["errors"], record["warnings"]):
+        return list(record["errors"]), list(record["warnings"]), {
+            "reused": True, "key": key, "reason": "输入/校验器版本/规则/契约/环境均未变化且完整性通过"}
+    errors, warnings = validate(data)
+    cache[key] = {"errors": list(errors), "warnings": list(warnings),
+                  "validator_version": VALIDATOR_VERSION, "rules_version": rules_version,
+                  "contract_version": contract_version,
+                  "integrity": _cache_integrity(key, errors, warnings)}
+    return errors, warnings, {"reused": False, "key": key, "reason": "首次或依赖变化/缓存完整性失效，重新校验"}
+
+
+def _substitute(value, params, loc):
+    if isinstance(value, str):
+        def repl(match):
+            key = match.group(1)
+            if key not in params:
+                raise ValueError(f"{loc}: 参数占位符未提供 {key}")
+            return str(params[key])
+        return PLACEHOLDER_RE.sub(repl, value)
+    if isinstance(value, list):
+        return [_substitute(item, params, loc) for item in value]
+    if isinstance(value, dict):
+        return {key: _substitute(item, params, loc) for key, item in value.items()}
+    return value
+
+
+def _has_unresolved_placeholder(value):
+    if isinstance(value, str):
+        return bool(PLACEHOLDER_RE.search(value)) or "{{" in value
+    if isinstance(value, list):
+        return any(_has_unresolved_placeholder(item) for item in value)
+    if isinstance(value, dict):
+        return any(_has_unresolved_placeholder(item) for item in value.values())
+    return False
+
+
+def expand_parameterized(data, flags=None):
+    """把 parameterized 变体定义确定性展开为独立编号的正式用例（唯一事实源仍是展开后的 testcases）。
+
+    parameterized 每项：{id, base_id 或 template(完整 testcase), variants:[{variant_id, params, overrides}]}。
+    - 编号由模板 id + variant_id 决定，不受参数声明顺序影响；
+    - 每个变体独立克隆、独立预期/断言（overrides 可替换），不合并不同预期；
+    - 展开后移除 parameterized，并用原 validate 规则校验展开结果。
+    """
+    from efficiency_policy import is_enabled
+    if not isinstance(data, dict):
+        raise ValueError("设计文档必须是对象")
+    specs = data.get("parameterized")
+    if specs is None:
+        return copy.deepcopy(data)
+    if not is_enabled(flags, "parameterized_design"):
+        raise ValueError("parameterized_design 未启用：回退为逐条书写独立正式用例，不展开参数化设计")
+    if not isinstance(specs, list) or not specs:
+        raise ValueError("parameterized 必须是非空数组")
+    doc = copy.deepcopy(data)
+    cases = doc.get("testcases")
+    if not isinstance(cases, list):
+        raise ValueError("testcases 必须是数组")
+    by_id = {c.get("id"): c for c in cases if isinstance(c, dict) and c.get("id")}
+    existing = set(by_id)
+    for s_i, spec in enumerate(specs):
+        loc = f"parameterized[{s_i}]"
+        if not isinstance(spec, dict):
+            raise ValueError(f"{loc} 必须是对象")
+        base_id = str(spec.get("base_id") or "").strip()
+        template = spec.get("template")
+        if template is None:
+            if base_id not in by_id:
+                raise ValueError(f"{loc}.base_id 不存在：{base_id!r}")
+            template = by_id[base_id]
+        if not isinstance(template, dict) or not str(template.get("id") or base_id).strip():
+            raise ValueError(f"{loc} 需要 base_id 或带 id 的 template")
+        template_id = str(template.get("id") or base_id).strip()
+        variants = spec.get("variants")
+        if not isinstance(variants, list) or not variants:
+            raise ValueError(f"{loc}.variants 必须是非空数组")
+        for v_i, variant in enumerate(variants):
+            vloc = f"{loc}.variants[{v_i}]"
+            if not isinstance(variant, dict):
+                raise ValueError(f"{vloc} 必须是对象")
+            vid = str(variant.get("variant_id") or "").strip()
+            if not vid or not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", vid):
+                raise ValueError(f"{vloc}.variant_id 必须是 1-40 位字母/数字/下划线/连字符")
+            params = variant.get("params") or {}
+            overrides = variant.get("overrides") or {}
+            if not isinstance(params, dict):
+                raise ValueError(f"{vloc}.params 必须是对象")
+            if not isinstance(overrides, dict):
+                raise ValueError(f"{vloc}.overrides 必须是对象")
+            if "id" in overrides:
+                raise ValueError(f"{vloc}.overrides 不得覆盖 id（编号由模板与 variant_id 决定）")
+            new_id = f"{template_id}-{vid}"
+            if new_id in existing:
+                raise ValueError(f"{vloc}: 展开后用例编号重复 {new_id}")
+            row = _substitute(copy.deepcopy(template), params, vloc)
+            for key, value in overrides.items():
+                if isinstance(value, dict) and isinstance(row.get(key), dict):
+                    merged = dict(row[key])
+                    merged.update(value)
+                    row[key] = merged
+                else:
+                    row[key] = copy.deepcopy(value)
+            row["id"] = new_id
+            if _has_unresolved_placeholder(row):
+                raise ValueError(f"{vloc}: 展开后仍有未替换的 {{{{参数}}}} 占位符")
+            # 验收条目已引用模板/基用例时，自动把各变体编号纳入同一验收义务，
+            # 避免参数化设计再手写一遍展开后的用例编号（不把参数化变成第二套正式用例）。
+            ac_rows = doc.get("acceptance")
+            anchors = {x for x in (base_id, template_id) if x}
+            if isinstance(ac_rows, list):
+                for ac_row in ac_rows:
+                    if isinstance(ac_row, dict) and isinstance(ac_row.get("case_ids"), list) \
+                            and anchors & set(ac_row["case_ids"]) and new_id not in ac_row["case_ids"]:
+                        ac_row["case_ids"].append(new_id)
+            cases.append(row)
+            existing.add(new_id)
+    doc.pop("parameterized", None)
+    return doc
+
+
 def load(path):
     text = Path(path).read_text(encoding="utf-8-sig")
     if Path(path).suffix.lower() in {".yaml", ".yml"}:
@@ -541,22 +698,61 @@ def main():
     check = sub.add_parser("validate")
     check.add_argument("input")
     check.add_argument("--strict", action="store_true")
+    check.add_argument("--cache", help="增量结构校验缓存 JSON 路径（仅在依赖未变且完整性成立时复用）")
+    check.add_argument("--environment", help="当前运行环境标识（进入增量校验复用键）")
+    check.add_argument("--feature-flags", dest="feature_flags", help="feature_flags JSON 字符串或文件")
     convert = sub.add_parser("to-yaml")
     convert.add_argument("input")
     convert.add_argument("output")
     compare = sub.add_parser("diff")
     compare.add_argument("left")
     compare.add_argument("right")
+    expand = sub.add_parser("expand")
+    expand.add_argument("input")
+    expand.add_argument("output")
+    expand.add_argument("--feature-flags", dest="feature_flags", help="feature_flags JSON 字符串或文件")
     args = parser.parse_args()
     try:
+        def read_flags():
+            if not getattr(args, "feature_flags", None):
+                return None
+            fp = Path(args.feature_flags)
+            return json.loads(fp.read_text(encoding="utf-8-sig") if fp.is_file() else args.feature_flags)
         if args.command == "validate":
-            errors, warnings = validate(load(args.input))
-            print(json.dumps({"errors": errors, "warnings": warnings, "scope": "design structure only; no execution verdict"}, ensure_ascii=True))
+            flags = read_flags()
+            cache = {}
+            cache_path = Path(args.cache) if args.cache else None
+            if cache_path is not None and cache_path.is_file():
+                cache = json.loads(cache_path.read_text(encoding="utf-8-sig"))
+                if not isinstance(cache, dict):
+                    raise ValueError("校验缓存必须是对象")
+            errors, warnings, cache_info = validate_cached(load(args.input), cache, flags, args.environment)
+            if cache_path is not None:
+                cache_path.parent.mkdir(parents=True, exist_ok=True)
+                cache_path.write_text(json.dumps(cache, ensure_ascii=False, indent=2), encoding="utf-8")
+            print(json.dumps({"errors": errors, "warnings": warnings, "cache": cache_info,
+                              "scope": "design structure only; no execution verdict"}, ensure_ascii=True))
             return int(bool(errors or (args.strict and warnings)))
         if args.command == "diff":
             same = load(args.left) == load(args.right)
             print("SAME" if same else "DIFFERENT")
             return 0 if same else 1
+        if args.command == "expand":
+            source = load(args.input)
+            original = len(source.get("testcases") or []) if isinstance(source, dict) else 0
+            expanded = expand_parameterized(source, read_flags())
+            errors, warnings = validate(expanded)
+            if errors:
+                print(json.dumps({"errors": errors}, ensure_ascii=True))
+                return 1
+            output = Path(args.output)
+            if not output.parent.is_dir():
+                raise ValueError("output parent directory must exist")
+            output.write_text(json.dumps(expanded, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            print(json.dumps({"input_testcases": original,
+                              "output_testcases": len(expanded.get("testcases") or []),
+                              "warnings": warnings, "scope": "expand only; no execution verdict"}, ensure_ascii=True))
+            return 0
         if Path(args.input).suffix.lower() != ".json":
             raise ValueError("to-yaml source must be JSON")
         if Path(args.output).suffix.lower() not in {".yaml", ".yml"}:

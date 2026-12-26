@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 import argparse
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -22,12 +23,26 @@ DOWNSTREAMS = {"列表": "列表页", "详情": "详情/编辑页", "填写": "�
 ROLE_PATTERNS = {"创建者/管理员": ("管理员", "主账户", "编辑"), "协作员": ("协作", "权限", "角色"), "填写者": ("填写", "答卷")}
 
 
-def load_model(path):
-    """读取业务域模型 Markdown 中的域标题、业务面、关键路径与状态。"""
+def load_model(path, prior=None, flags=None):
+    """读取业务域模型 Markdown 中的域标题、业务面、关键路径与状态。
+
+    `incremental_context` 开启且 `prior` 的 source 与内容 sha256 均与当前文件一致时，
+    复用同一任务内已解析的整份模型（`reused=True`）而不重新解析；原文变化、未提供
+    prior 或换会话时重新读取。关闭该优化时每次完整重读并附回退说明。
+    """
+    from efficiency_policy import is_enabled
+    enabled = is_enabled(flags, "incremental_context")
     p = Path(path)
     if not p.is_file():
         return None
-    text = p.read_text(encoding="utf-8-sig")
+    raw = p.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    if enabled and isinstance(prior, dict) and prior.get("source") == str(p) \
+            and prior.get("sha256") == digest and isinstance(prior.get("domains"), list):
+        return {"source": str(p), "sha256": digest, "domains": prior["domains"],
+                "reused": True, "reuse_basis": "同一任务内已可靠读取且内容未变化",
+                "note": "复用已解析模型；独立反向补漏、证据矛盾、需求变更或新会话须重读原文"}
+    text = raw.decode("utf-8-sig")
     domains, current = [], None
     for line in text.splitlines():
         s = line.strip()
@@ -40,7 +55,10 @@ def load_model(path):
             current["paths"] = s.split("：", 1)[1]
         elif current and s.startswith("- **状态机**："):
             current["state"] = s.split("：", 1)[1]
-    return {"source": str(p), "domains": domains}
+    result = {"source": str(p), "sha256": digest, "domains": domains, "reused": False}
+    if not enabled:
+        result["fallback"] = "incremental_context 未启用：每次重新全文读取参考资料"
+    return result
 
 
 def select(model, requirement, limit=3):
@@ -125,6 +143,10 @@ def main(argv=None):
     a = sub.add_parser("select")
     a.add_argument("--model", required=True)
     a.add_argument("--requirement", required=True)
+    a.add_argument("--model-cache", dest="model_cache",
+                   help="已解析模型缓存 JSON：内容未变时复用，不重复解析整份模型")
+    a.add_argument("--feature-flags", dest="feature_flags",
+                   help="feature_flags JSON 字符串或文件（incremental_context）")
     a.add_argument("--out")
     b = sub.add_parser("impacts")
     b.add_argument("--change", required=True)
@@ -139,12 +161,27 @@ def main(argv=None):
     args = ap.parse_args(argv)
     try:
         if args.cmd == "select":
-            model = load_model(args.model)
+            flags = None
+            if getattr(args, "feature_flags", None):
+                fp = Path(args.feature_flags)
+                flags = json.loads(fp.read_text(encoding="utf-8-sig") if fp.is_file()
+                                   else args.feature_flags)
+            prior = None
+            if getattr(args, "model_cache", None) and Path(args.model_cache).is_file():
+                prior = json.loads(Path(args.model_cache).read_text(encoding="utf-8-sig"))
+            model = load_model(args.model, prior=prior, flags=flags)
             if model is None:
                 raise ValueError(f"业务知识模型不存在: {args.model}")
+            if getattr(args, "model_cache", None):
+                Path(args.model_cache).parent.mkdir(parents=True, exist_ok=True)
+                Path(args.model_cache).write_text(json.dumps(model, ensure_ascii=False, indent=2),
+                                                  encoding="utf-8")
             result = {"schema": SCHEMA, "tool_version": TOOL_VERSION, "source": model["source"],
+                      "model_reused": bool(model.get("reused")),
                       "hits": select(model, args.requirement),
                       "limits": "只返回命中的业务域片段；未命中时以本次需求为准，不把旧知识当强制要求。"}
+            if model.get("fallback"):
+                result["fallback"] = model["fallback"]
         elif args.cmd == "impacts":
             result = derive_impacts(args.change, args.object_type, args.entry)
         elif args.cmd == "matrix":
