@@ -603,7 +603,118 @@ def discover_relations(facts):
 
 # LH-KB-09 P0-1：两类查询信号白名单。键存在才输出（缺失≠空≠false≠unknown，禁止真值过滤丢 false）。
 _KB_SIGNAL_FIELDS = ("relation_type", "unknowns", "omitted_conditions", "distinct_from",
-                     "related_actions", "verified_on_site", "observed_result")
+                     "related_actions", "verified_on_site", "observed_result", "exceptions")
+
+# LH-REASON-11 §3：可选知识增强的边界。核心不依赖知识库；增强不可用时保留简短诊断并继续原生推理。
+import re as _re
+
+
+class KbUnavailableError(ValueError):
+    """知识增强在本次调用不可用（未配置/显式禁用/超时/协议不符等），携带可诊断代码。"""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+_ABS_PATH_RE = _re.compile(r"(?:[A-Za-z]:[\\/]|/)[^\s'\"<>|]+")
+
+
+def _sanitize_diag(text, limit=160):
+    """诊断摘要脱敏：抹去本机绝对路径与过长细节，不泄漏路径/原文/凭据。"""
+    s = _ABS_PATH_RE.sub("<path>", str(text or ""))
+    s = " ".join(s.split())
+    return s[:limit]
+
+
+def _backlink_summary_item(b):
+    """把一条反链归一化为可溯源条目（兼容两套公开键）。
+
+    新版公开键：rule_id/rule_ref/title/rule_status/references_summary/
+    raw_source_backlinks/independent_raw_source_count/advisory；
+    旧版/其它来源键：source/id/rel_path。
+    纪律：优先真 rule_ref/rule_id；不伪造 rel_path（仅原样存在才保留）；
+    无任何可识别标识的条目返回 None，不作为有效引用输出；反链只是溯源索引，不计入关系。
+    """
+    if not isinstance(b, dict):
+        return None
+    ident = b.get("rule_ref") or b.get("rule_id") or b.get("id") or b.get("source")
+    if ident in (None, "", [], {}):
+        return None
+    item = {"ref": str(ident)}
+    for k in ("id", "source", "rule_id", "title", "rule_status", "advisory"):
+        v = b.get(k)
+        if v not in (None, "", [], {}):
+            item[k] = v
+    if b.get("rel_path") not in (None, ""):  # 仅原样保留，绝不补造
+        item["rel_path"] = b["rel_path"]
+    rs = b.get("references_summary")
+    if isinstance(rs, list) and rs:
+        item["references_summary"] = rs[:5]
+    rsb = b.get("raw_source_backlinks")
+    if isinstance(rsb, list):
+        item["raw_source_backlinks_count"] = len(rsb)
+    if b.get("independent_raw_source_count") is not None:
+        item["independent_raw_source_count"] = b["independent_raw_source_count"]
+    return item
+
+
+def build_backlink_summary(backlinks):
+    """结果级反链摘要：公布可识别提取总数、未识别数，空样本不输出为有效引用。"""
+    raw = backlinks if isinstance(backlinks, list) else []
+    items = [x for x in (_backlink_summary_item(b) for b in raw) if x is not None]
+    summary = {
+        "count": len(raw),
+        "identified_count": len(items),
+        "unidentified_count": len(raw) - len(items),
+        "note": "规则反链是溯源反向索引，不是关系候选，不计入 relations；仅作回查线索，无结果不能排除风险",
+        "sample": items[:5],
+    }
+    return summary
+
+
+
+def _str_list(value):
+    """把可选列表字段归一为字符串列表：列表/元组逐项；字符串按单条；其它类型忽略（不逐字符拆、不臆造）。"""
+    if value in (None, ""):
+        return []
+    if isinstance(value, (list, tuple)):
+        return [str(x) for x in value if x not in (None, "")]
+    if isinstance(value, str):
+        return [value]
+    return []
+
+
+def _is_scalar_id(value):
+    """记录/排除标识只应是标量（字符串或数字）；None 表示未提供，bool 不算标识。"""
+    return value is None or (isinstance(value, (str, int, float)) and not isinstance(value, bool))
+
+
+def _dedup_key(value):
+    """去重/集合键：标量保持原值；非标量退化为可哈希的结构指纹（不因直接调用方传入畸形值抛 TypeError）。"""
+    try:
+        hash(value)
+        return ("v", value)
+    except TypeError:
+        return ("s", json.dumps(value, ensure_ascii=False, sort_keys=True, default=str))
+
+
+def _as_list(value):
+    """把声明应为数组的可选字段转为 list；非数组按空处理（边界校验负责整份拒收，直接调用不崩溃）。"""
+    return list(value) if isinstance(value, (list, tuple)) else []
+
+
+def _item_source_states(it):
+    """记录级来源状态并集：item.source_states（引擎公开字段）∪ evidence[].source_state。
+    仅保留非 None/非 unchanged 的变化态，供“须先回读原文”提示与信号 source_states 使用。"""
+    states = set()
+    for v in (it.get("source_states") if isinstance(it.get("source_states"), (list, tuple)) else []):
+        if v not in (None, "unchanged"):
+            states.add(str(v))
+    for e in (it.get("evidence") or []):
+        if isinstance(e, dict) and e.get("source_state") not in (None, "unchanged"):
+            states.add(str(e.get("source_state")))
+    return sorted(states)
 
 
 def _knowledge_signal(it):
@@ -628,10 +739,11 @@ def _knowledge_signal(it):
     if claim:
         # 真实记录原文（不截断改写）：同关系行多信号共存时提供可区分内容，无 id/锚点记录的唯一可辨依据
         sig["claim"] = claim
-    states = sorted({str(e.get("source_state")) for e in (it.get("evidence") or [])
-                     if isinstance(e, dict) and e.get("source_state") not in (None, "unchanged")})
+    states = _item_source_states(it)
     if states:
         sig["source_states"] = states
+    if it.get("module") not in (None, ""):
+        sig["module"] = it.get("module")
     for f in _KB_SIGNAL_FIELDS:
         if f in it:
             sig[f] = it[f]
@@ -657,16 +769,18 @@ def product_knowledge_from_related(envelope, max_items=12):
         "related_status": env_obj.get("status"),
         "dataset_id": env_obj.get("dataset_id"),
         "generation": env_obj.get("generation"),
-        "truncated": bool(env_obj.get("truncated")),
-        "excluded": [], "source_changed_items": [], "held_note": list(env_obj.get("warnings") or []),
+        "truncated": env_obj.get("truncated"),  # 缺失保持 None，不解释为 False
+        "excluded": [], "source_changed_items": [], "held_note": _str_list(env_obj.get("warnings")),
         "action_guardrails": [], "historical_defects": [], "unconfirmed_failure_patterns": [],
         "counterexamples": [], "unmapped_records": [],
     }
     seen_ex = set()
     for ex in env_obj.get("excluded") or []:
-        if isinstance(ex, dict) and ex.get("id") not in seen_ex:
-            seen_ex.add(ex.get("id"))
-            meta["excluded"].append({"id": ex.get("id"), "exclusion_reason": ex.get("exclusion_reason")})
+        if isinstance(ex, dict):
+            ex_key = _dedup_key(ex.get("id"))
+            if ex_key not in seen_ex:
+                seen_ex.add(ex_key)
+                meta["excluded"].append({"id": ex.get("id"), "exclusion_reason": ex.get("exclusion_reason")})
     out = []
     _items = [x for x in (env_obj.get("items") or [])]
     for _idx, it in enumerate(_items):
@@ -675,8 +789,9 @@ def product_knowledge_from_related(envelope, max_items=12):
                 meta["unmapped_records"].append({"record_id": None, "reason": "条目非对象形状，无法归属"})
             continue
         if it.get("rule_status") == "excluded":
-            if it.get("id") not in seen_ex:
-                seen_ex.add(it.get("id"))
+            ex_key = _dedup_key(it.get("id"))
+            if ex_key not in seen_ex:
+                seen_ex.add(ex_key)
                 meta["excluded"].append({"id": it.get("id"), "exclusion_reason": it.get("exclusion_reason")})
             continue
         if it.get("blocks_dependency") or it.get("must_not_assert") or it.get("guard_action"):
@@ -686,15 +801,14 @@ def product_knowledge_from_related(envelope, max_items=12):
                 "blocks_dependency": bool(it.get("blocks_dependency")),
                 "must_not_assert": bool(it.get("must_not_assert")),
                 "entry": it.get("entry"), "claim": it.get("claim"),
-                "target_objects": list(it.get("target_objects") or []),
-                "target_aliases": list(it.get("target_aliases") or []),
-                "forbidden_claim_terms": list(it.get("forbidden_claim_terms") or []),
+                "target_objects": _as_list(it.get("target_objects")),
+                "target_aliases": _as_list(it.get("target_aliases")),
+                "forbidden_claim_terms": _as_list(it.get("forbidden_claim_terms")),
                 "source_refs": list(it.get("source_refs") or []),
             })
             continue
         sc = dict(it.get("scope") or {})
-        changed_states = sorted({e.get("source_state") for e in (it.get("evidence") or [])
-                                 if e.get("source_state") not in (None, "unchanged")})
+        changed_states = _item_source_states(it)
         cond_parts = [f"{k}={v}" for k, v in sorted(sc.items()) if v not in (None, "")]
         if it.get("applicability"):
             cond_parts.append("applicability=" + str(it.get("applicability")))
@@ -765,6 +879,8 @@ def product_knowledge_from_related(envelope, max_items=12):
             pk["role"] = str(sc["role"])
         if sc.get("platform") not in (None, ""):
             pk["terminal"] = str(sc["platform"])
+        if it.get("module") not in (None, ""):
+            pk["module"] = it.get("module")
         if it.get("counterexamples"):
             pk["counterexamples"] = [dict(x) for x in it.get("counterexamples") if isinstance(x, dict)]
         if it.get("normal_controls"):
@@ -772,13 +888,13 @@ def product_knowledge_from_related(envelope, max_items=12):
         _dcs = []
         if it.get("discriminating_check"):
             _dcs.append(str(it["discriminating_check"]))
-        for _x in (it.get("discriminating_checks") or []):
+        for _x in _as_list(it.get("discriminating_checks")):
             if _x and str(_x) not in _dcs:
                 _dcs.append(str(_x))
         if _dcs:
             pk["discriminating_checks"] = _dcs
         _entries = []
-        for _x in ([it.get("entry")] if it.get("entry") else []) + list(it.get("read_entries") or []):
+        for _x in ([it.get("entry")] if it.get("entry") else []) + _as_list(it.get("read_entries")):
             if _x and str(_x) not in _entries:
                 _entries.append(str(_x))
         _rel_ent = [x for x in _entries if x != pk["entry"]]
@@ -800,22 +916,143 @@ def product_knowledge_from_related(envelope, max_items=12):
     return out, meta
 
 
-def related_from_engine(object_q, kb_root=None, action=None, entry=None, limit=8, home=None, project=None):
-    """通过本机 H/kb.py 只读子进程取 related；不联网、不发接口请求，不导入 R 内核。"""
+_KB_OK_STATUSES = ("ok", "partial")
+_KB_UNAVAILABLE_STATUSES = ("unavailable", "not_built")
+_KB_KNOWN_STATUSES = _KB_OK_STATUSES + ("no_match",) + _KB_UNAVAILABLE_STATUSES
+
+
+def _validate_related_envelope(env_obj, object_q=None, action=None, entry=None, module=None,
+                               project=None, returncode=None):
+    """LH-FIX-12 统一响应采纳边界：外调（带 returncode）与直接注入（returncode=None）共用同一结构/状态语义。
+
+    纪律：
+    - 非零退出：仅“协议内不可用状态（unavailable/not_built）+ kb-query/1”按合法不可用保留原因且不采纳任何业务项；
+      其余非零（带成功载荷、error、未知状态、畸形）一律拒收（nonzero_exit），不得当成功知识。
+    - status：ok/partial 经结构校验后可用；no_match 必须零项（带项=自相矛盾拒收）；unavailable/not_built 剥离全部业务载荷；
+      error/未知/缺失=拒收（invalid_status）。
+    - 结构：影响排除/适用性/信号的结构字段类型错误（items 非数组或含非对象、item.id / excluded[].id 非标量、excluded、
+      scope、evidence、source_refs/source_states/信号列表字段、护栏与读取列表字段（target_objects/target_aliases/
+      forbidden_claim_terms/read_entries/discriminating_checks）、counterexamples/normal_controls、rule_backlinks）
+      =整份拒收（malformed_envelope）；纯展示字段（warnings、标题文本等）容忍或丢弃。
+    - 错命令/回显冲突（object/action/entry/module/project 显式不一致）拒收；未回显字段不宣称已验证；项目名≠数据集名不比较。
+    返回可消费的浅拷贝（不可用/空命中状态剥离业务载荷）。
+    """
+    if not isinstance(env_obj, dict):
+        raise KbUnavailableError("protocol_mismatch", "共享引擎 related 返回非对象结构")
+    status = env_obj.get("status")
+    if returncode is not None and returncode != 0:
+        legal_unavailable = (env_obj.get("schema") in (None, "", "kb-query/1")
+                             and status in _KB_UNAVAILABLE_STATUSES)
+        if not legal_unavailable:
+            raise KbUnavailableError(
+                "nonzero_exit", "共享引擎 related 非零退出（rc=%s, status=%s），拒绝采纳任何业务载荷"
+                % (returncode, _sanitize_diag("missing" if status is None else status, 30)))
+    schema = env_obj.get("schema")
+    if schema not in (None, "") and schema != "kb-query/1":
+        raise KbUnavailableError("protocol_mismatch", "共享引擎 related 协议非 kb-query/1")
+    cmd = env_obj.get("command")
+    if cmd not in (None, "") and cmd != "related":
+        raise KbUnavailableError("wrong_command", "共享引擎返回了其他命令的结果（command=%s），拒绝采用"
+                                 % _sanitize_diag(cmd, 40))
+    if status not in _KB_KNOWN_STATUSES:
+        raise KbUnavailableError("invalid_status", "共享引擎 related 状态不可采纳（status=%s），拒绝采用"
+                                 % _sanitize_diag("missing" if status is None else status, 40))
+    q = env_obj.get("query")
+    if q is not None and not isinstance(q, dict):
+        raise KbUnavailableError("malformed_envelope", "query 回显非对象，疑似畸形返回")
+    if isinstance(q, dict):
+        if object_q is not None and q.get("object") not in (None, ""):
+            if str(q.get("object")).strip() != str(object_q).strip():
+                raise KbUnavailableError("wrong_binding", "共享引擎返回的查询对象与请求不一致，疑似错项目/错绑定响应，拒绝采用")
+        if action and q.get("action") not in (None, "") and str(q.get("action")).strip() != str(action).strip():
+            raise KbUnavailableError("wrong_binding", "共享引擎返回的查询动作与请求不一致，疑似错绑定响应，拒绝采用")
+        if entry and q.get("entry") not in (None, "") and str(q.get("entry")).strip() != str(entry).strip():
+            raise KbUnavailableError("wrong_binding", "共享引擎返回的查询入口与请求不一致，拒绝采用")
+        if module and q.get("module") not in (None, "") and str(q.get("module")).strip() != str(module).strip():
+            raise KbUnavailableError("wrong_binding", "共享引擎返回的查询模块与请求不一致，拒绝采用")
+    if project and env_obj.get("project") not in (None, "") and str(env_obj.get("project")) != str(project):
+        raise KbUnavailableError("wrong_binding", "共享引擎返回的项目与请求不一致，拒绝采用")
+    for list_key in ("excluded", "items", "rule_backlinks"):
+        v = env_obj.get(list_key)
+        if v is not None and not isinstance(v, list):
+            raise KbUnavailableError("malformed_envelope", "共享引擎 related 的 %s 非数组，疑似畸形返回" % list_key)
+    for ex in (env_obj.get("excluded") or []):
+        if not isinstance(ex, dict):
+            raise KbUnavailableError("malformed_envelope", "excluded 含非对象元素，疑似畸形返回")
+        if not _is_scalar_id(ex.get("id")):
+            raise KbUnavailableError("malformed_envelope", "excluded[].id 非标量标识，疑似畸形返回")
+    items = env_obj.get("items") if isinstance(env_obj.get("items"), list) else []
+    if status == "no_match" and items:
+        raise KbUnavailableError("contradictory_response", "no_match 状态却携带业务项，自相矛盾，拒绝采用")
+    out = dict(env_obj)
+    if status in _KB_UNAVAILABLE_STATUSES:
+        # 不可用：不采纳任何业务载荷（排除/反例/历史/反链/护栏），仅保留状态、警告、指标与诊断
+        out["items"] = []
+        out["excluded"] = []
+        out["rule_backlinks"] = []
+        return out
+    if status == "no_match":
+        out["items"] = []
+        return out
+    signal_list_fields = ("omitted_conditions", "distinct_from", "related_actions", "unknowns",
+                          "exceptions", "source_refs", "source_states")
+    guard_list_fields = ("target_objects", "target_aliases", "forbidden_claim_terms",
+                         "read_entries", "discriminating_checks")
+    for it in items:
+        if not isinstance(it, dict):
+            raise KbUnavailableError("malformed_envelope", "items 含非对象元素，疑似畸形返回")
+        if not _is_scalar_id(it.get("id")):
+            raise KbUnavailableError("malformed_envelope", "item.id 非标量标识，疑似畸形返回")
+        scope = it.get("scope")
+        if scope is not None and not isinstance(scope, dict):
+            raise KbUnavailableError("malformed_envelope", "item.scope 非对象，疑似畸形返回")
+        ev = it.get("evidence")
+        if ev is not None and (not isinstance(ev, list) or any(not isinstance(e, dict) for e in ev)):
+            raise KbUnavailableError("malformed_envelope", "item.evidence 结构异常，疑似畸形返回")
+        for f in signal_list_fields:
+            fv = it.get(f)
+            if fv is not None and fv is not False and not isinstance(fv, (list, tuple)):
+                raise KbUnavailableError("malformed_envelope", "item.%s 非数组，疑似畸形返回" % f)
+        for f in guard_list_fields:
+            fv = it.get(f)
+            if fv is not None and not isinstance(fv, (list, tuple)):
+                raise KbUnavailableError("malformed_envelope", "item.%s 非数组，疑似畸形返回" % f)
+        for f in ("counterexamples", "normal_controls"):
+            fv = it.get(f)
+            if fv is not None and (not isinstance(fv, list) or any(not isinstance(x, dict) for x in fv)):
+                raise KbUnavailableError("malformed_envelope", "item.%s 结构异常，疑似畸形返回" % f)
+    return out
+
+
+def related_from_engine(object_q, kb_root=None, action=None, entry=None, limit=8, home=None, project=None,
+                        module=None, disabled=False):
+    """通过本机 H/kb.py 只读子进程取 related；不联网、不发接口请求、不导入 R 内核。
+
+    LH-FIX-12 纪律（取消任何跨调用/跨任务缓存）：
+    - 每次调用都按“当次配置快照”查询；同一决策步骤复用请一次取回 envelope 传入，不再进程内缓存；
+    - `disabled=True`：单次显式关闭，优先于任何环境变量与注入；不探测目录、不启子进程；
+    - 未配置/路径无效/范围缺失：KbUnavailableError（ValueError 子类，兼容旧调用）；
+    - 有限超时（60s），不换库、不循环重试；退出码/协议/命令/回显/结构统一交 `_validate_related_envelope` 判定；
+    - 诊断脱敏，不泄漏本机路径/原文/凭据。
+    """
     import subprocess
+    if disabled:
+        raise KbUnavailableError("disabled", "知识增强在本次调用已显式关闭，不探测知识库，按原生推理继续")
     raw_home = str(home if home is not None else (os.environ.get("QA_KB_HOME") or "")).strip()
     if not raw_home:
-        raise ValueError("未配置有效 QA_KB_HOME 或 --home，无法读取共享增强引擎")
+        raise KbUnavailableError("not_configured", "未配置有效 QA_KB_HOME 或 --home，无法读取共享增强引擎")
     h = Path(raw_home).resolve()
     if not (h / "kb.py").is_file():
-        raise ValueError("未配置有效 QA_KB_HOME 或 --home，无法读取共享增强引擎")
+        raise KbUnavailableError("not_configured", "未配置有效 QA_KB_HOME 或 --home，无法读取共享增强引擎")
     if not kb_root and not project and not (os.environ.get("KB_PATH") or "").strip():
-        raise ValueError("需显式给 --kb/KB_PATH 或 --project，禁止隐式查其它项目专属库")
+        raise KbUnavailableError("no_kb_scope", "需显式给 --kb/KB_PATH 或 --project，禁止隐式查其它项目专属库")
     argv = [str(h / "kb.py"), "related", "--object", str(object_q), "--limit", str(int(limit))]
     if action:
         argv += ["--action", str(action)]
     if entry:
         argv += ["--entry", str(entry)]
+    if module:
+        argv += ["--module", str(module)]
     if kb_root:
         argv += ["--kb", str(kb_root)]
     if project:
@@ -824,22 +1061,111 @@ def related_from_engine(object_q, kb_root=None, action=None, entry=None, limit=8
     env["QA_KB_ENGINE_KERNEL"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONUTF8"] = "1"
-    r = subprocess.run([sys.executable, "-B"] + argv, capture_output=True, text=True,
-                       encoding="utf-8", errors="replace", env=env, timeout=60)
+    try:
+        r = subprocess.run([sys.executable, "-B"] + argv, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", env=env, timeout=60)
+    except subprocess.TimeoutExpired as exc:
+        raise KbUnavailableError("timeout", "共享引擎 related 超时（60s），不重试、不换库，按原生推理继续") from exc
+    except OSError as exc:
+        raise KbUnavailableError("spawn_failed", "共享引擎无法启动：%s" % _sanitize_diag(exc)) from exc
     try:
         env_obj = json.loads(r.stdout)
     except ValueError as exc:
-        raise ValueError("共享引擎 related 未输出有效 JSON（rc=%d）：%s" % (r.returncode, r.stderr[:160])) from exc
-    if not isinstance(env_obj, dict) or env_obj.get("schema") != "kb-query/1":
-        raise ValueError("共享引擎 related 协议非 kb-query/1")
-    return env_obj
+        raise KbUnavailableError("invalid_response", "共享引擎 related 未输出有效 JSON（rc=%d）：%s"
+                                 % (r.returncode, _sanitize_diag(r.stderr))) from exc
+    return _validate_related_envelope(env_obj, object_q=object_q, action=action, entry=entry,
+                                      module=module, project=project, returncode=r.returncode)
+
+
+def build_signal_digest(relations, meta, result=None):
+    """确定性线索索引（LH-REASON-11 审核增量）：把知识信号按“该主动怀疑什么”归类。
+
+    只做无损归并与定位：每类仅引用 record_id / 关联行 id / 原始字段值，不评分、不排序、不判 PASS/FAIL，
+    不替代模型逐条判读（关系行 knowledge_signals[] 仍是明细）。空类别保留空数组，形状稳定便于模型核对。
+    """
+    conflicts, unverified, omitted, distinct, rel_actions, source_changed, exceptions = (
+        [], [], [], [], [], [], [])
+    for r in relations or []:
+        rid_row = r.get("id")
+        for s in r.get("knowledge_signals") or []:
+            if not isinstance(s, dict):
+                continue
+            base = {"record_id": s.get("record_id"), "relation_row": rid_row}
+            if s.get("relation_type") == "conflicts_with":
+                conflicts.append(dict(base, claim=s.get("claim")))
+            if s.get("verified_on_site") is False or s.get("unknowns"):
+                unverified.append(dict(base, verified_on_site=s.get("verified_on_site"),
+                                       unknowns=s.get("unknowns") or []))
+            if s.get("omitted_conditions"):
+                omitted.append(dict(base, omitted_conditions=s.get("omitted_conditions")))
+            if s.get("distinct_from"):
+                distinct.append(dict(base, distinct_from=s.get("distinct_from")))
+            if s.get("related_actions"):
+                rel_actions.append(dict(base, related_actions=s.get("related_actions")))
+            if s.get("exceptions"):
+                exceptions.append(dict(base, exceptions=s.get("exceptions")))
+            st = s.get("source_states") or []
+            if any(x not in (None, "unchanged") for x in st):
+                source_changed.append(dict(base, source_states=st))
+    meta = meta or {}
+    return {
+        "note": "确定性线索索引：仅指向需要主动怀疑/补证/对照/先回读的记录与条件，不评分、不判 PASS/FAIL，不替代逐条判读",
+        "conflicts": conflicts,
+        "unverified": unverified,
+        "omitted_conditions": omitted,
+        "distinct_from": distinct,
+        "related_actions": rel_actions,
+        "exceptions": exceptions,
+        "source_changed": source_changed,
+        "assertion_blocked_relation_ids": list((result or {}).get("assertion_blocked_relation_ids") or []),
+        "guardrail_record_ids": [g.get("record_id") for g in (meta.get("action_guardrails") or [])
+                                 if isinstance(g, dict)],
+        "counterexample_record_ids": [c.get("record_id") for c in (meta.get("counterexamples") or [])
+                                      if isinstance(c, dict)],
+    }
+
+
+def _native_fallback(facts, diag):
+    """增强不可用/禁用：不伪造候选，仅按调用者原生 facts 做 discover_relations，返回诊断与稳定摘要形状。"""
+    native = discover_relations(dict(facts or {}))
+    native["kb_enrichment"] = dict(diag or {"status": "unavailable", "reason_code": "unavailable"},
+                                   all_candidates_not_confirmed=True)
+    native["kb_enrichment"].setdefault("note", "知识增强不可用只影响候选来源，不阻断原生推理与测试执行")
+    native["kb_enrichment"].setdefault("signal_digest", build_signal_digest([], {}))
+    return native
 
 
 def discover_from_related(object_q, related_envelope=None, kb_root=None, action=None, entry=None,
-                          home=None, facts=None, limit=8):
-    """related → product_knowledge → discover_relations 候选回放/探索适配（只返回既有 relations 结果+适配说明）。"""
-    env_obj = related_envelope if related_envelope is not None else related_from_engine(
-        object_q, kb_root=kb_root, action=action, entry=entry, limit=limit, home=home)
+                          home=None, facts=None, limit=8, module=None, optional=False, disabled=False):
+    """related → product_knowledge → discover_relations 候选回放/探索适配（只返回既有 relations 结果+适配说明）。
+
+    LH-FIX-12：
+    - `disabled` 最先处理：不触碰注入/环境/子进程，直接原生 facts + 诊断（即使传了合法或畸形 envelope 也不采纳）；
+    - 直接注入与外调共用同一 `_validate_related_envelope` 响应采纳边界；注入没有退出码，按“未验证进程”处理；
+    - `optional=True` 只把已识别的外部输入异常（KbUnavailableError）转为诊断并继续原生；原生代码错误照常抛出；
+    - 不修改调用者传入的原生 facts。
+    """
+    if disabled:
+        return _native_fallback(facts, {"status": "unavailable", "related_status": "disabled",
+                                        "reason_code": "disabled",
+                                        "diagnostic": "知识增强在本次调用已显式关闭，不探测知识库，按原生推理继续"})
+    diag = None
+    try:
+        if related_envelope is not None:
+            env_obj = _validate_related_envelope(related_envelope, object_q=object_q, action=action,
+                                                 entry=entry, module=module, returncode=None)
+        else:
+            env_obj = related_from_engine(object_q, kb_root=kb_root, action=action, entry=entry,
+                                          limit=limit, home=home, module=module, disabled=False)
+    except KbUnavailableError as exc:
+        if not optional:
+            raise
+        env_obj = None
+        code = getattr(exc, "code", "unavailable")
+        diag = {"status": "unavailable", "related_status": code, "reason_code": code,
+                "diagnostic": _sanitize_diag(exc)}
+    if env_obj is None:
+        return _native_fallback(facts, diag)
     pk, meta = product_knowledge_from_related(env_obj, max_items=limit * 2)
     merged_facts = dict(facts or {})
     base_pk = list(merged_facts.get("product_knowledge") or [])
@@ -878,18 +1204,16 @@ def discover_from_related(object_q, related_envelope=None, kb_root=None, action=
         "standalone_counterexample_record_ids_matched": standalone_ce_used,
         "assertion_blocked_relation_ids": list(result.get("assertion_blocked_relation_ids") or []),
         "all_candidates_not_confirmed": True,
-        # LH-KB-09 结果级：截断、未映射清单、反链摘要（反链只是溯源索引，不是业务关系，不进 relations）
-        "truncated": meta.get("truncated", False),
+        # LH-KB-09/LH-REASON-11 结果级：截断（缺失不伪装 false）、未映射清单、反链摘要（兼容新旧公开键，
+        # 反链只是溯源索引，不是业务关系，不进 relations）
+        "truncated": meta.get("truncated"),
         "unmapped_records": meta["unmapped_records"],
-        "rule_backlinks_summary": {
-            "count": len(backlinks),
-            "note": "规则反链是溯源反向索引，不是关系候选，不计入 relations",
-            "sample": [
-                {"source": b.get("source"), "id": b.get("id"), "rel_path": b.get("rel_path")}
-                for b in backlinks[:5] if isinstance(b, dict)
-            ],
-        },
+        "rule_backlinks_summary": build_backlink_summary(backlinks),
+        "warnings": meta.get("held_note") or [],
+        "signal_digest": build_signal_digest(result.get("relations") or [], meta, result),
     }
+    if env_obj.get("enrichment_state") is not None:
+        result["kb_enrichment"]["enrichment_state"] = env_obj.get("enrichment_state")
     return result
 
 
@@ -922,11 +1246,14 @@ def main(argv=None):
     e_kb.add_argument("--object", required=True)
     e_kb.add_argument("--action", default=None)
     e_kb.add_argument("--entry", default=None)
+    e_kb.add_argument("--module", default=None, help="按模块过滤（如 M01；需记录带 module 字段，不是关系围栏）")
     e_kb.add_argument("--kb", default=None)
     e_kb.add_argument("--project", default=None)
     e_kb.add_argument("--home", default=None)
     e_kb.add_argument("--limit", type=int, default=8)
     e_kb.add_argument("--facts", default=None, help="可选：额外六类来源 facts JSON 文件（合并传入，不建台账）")
+    e_kb.add_argument("--no-kb", dest="no_kb", action="store_true",
+                      help="单次显式关闭知识增强：不探测目录、不启子进程，优先于 QA_KB_HOME/KB_PATH")
     e_kb.add_argument("--out")
     args = ap.parse_args(argv)
     try:
@@ -962,18 +1289,21 @@ def main(argv=None):
             result = discover_relations(json.loads(Path(args.input).read_text(encoding="utf-8-sig")))
         elif args.cmd == "relations-from-kb":
             extra_facts = json.loads(Path(args.facts).read_text(encoding="utf-8-sig")) if args.facts else None
-            env_obj = related_from_engine(args.object, kb_root=args.kb, action=args.action, entry=args.entry,
-                                          limit=args.limit, home=args.home, project=args.project)
-            if env_obj.get("status") not in ("ok", "partial"):
-                result = {"schema": _RELATIONS_SCHEMA, "status": env_obj.get("status"),
-                          "kb_enrichment": {"related_status": env_obj.get("status"),
-                                            "enrichment_state": env_obj.get("enrichment_state"),
-                                            "warnings": env_obj.get("warnings", [])},
-                          "relations": [], "count": 0,
-                          "limits": "增强层未就绪或未命中时不虚构关系；原文查询仍可正常使用。"}
+            if getattr(args, "no_kb", False):
+                # 显式禁用是合法状态而非错误：不探测不启子进程；facts 原生候选照常产出并结构化披露
+                result = discover_from_related(args.object, optional=True, disabled=True,
+                                               facts=extra_facts, limit=args.limit)
+                result["status"] = "disabled"
             else:
+                env_obj = related_from_engine(args.object, kb_root=args.kb, action=args.action, entry=args.entry,
+                                              limit=args.limit, home=args.home, project=args.project,
+                                              module=getattr(args, "module", None))
+                # 统一出口：ok/partial/no_match/unavailable 一律经同一适配合并 facts 与增强，避免分支丢信息
                 result = discover_from_related(args.object, related_envelope=env_obj, action=args.action,
                                                entry=args.entry, facts=extra_facts, limit=args.limit)
+                if env_obj.get("status") not in ("ok", "partial"):
+                    result["status"] = env_obj.get("status")
+                    result.setdefault("limits", "增强层未就绪或未命中时不虚构关系；原生 facts 候选与原文查询仍照常可用。")
         else:
             ap.print_help()
             return 2

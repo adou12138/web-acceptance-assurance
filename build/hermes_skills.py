@@ -170,7 +170,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="生成 Hermes skills 适配包")
     ap.add_argument("--root", default=str(ROOT),
                     help="仓库根（本脚本被复制到 workspace 外执行时必须显式传入）")
-    ap.add_argument("--out", default=str(DEFAULT_OUT))
+    ap.add_argument("--out", required=True)
     args = ap.parse_args()
     ROOT = Path(args.root)
     out = Path(args.out)

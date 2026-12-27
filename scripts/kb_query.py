@@ -60,7 +60,7 @@ def build_parser():
         # 引擎缺失降级解析：保留各子命令完整参数签名，使错误/降级统一输出 JSON 而非 argparse 裸退出
         fallback_flags = {
             "status": (),
-            "route": (("--text", True, str),),
+            "route": (("--text", True, str), ("--include-enrichment", False, "store_true")),
             "search": (("--query", True, str), ("--source", False, str), ("--module", False, str),
                        ("--limit", False, int)),
             "resolve": (("--rule", True, str),),
@@ -70,7 +70,10 @@ def build_parser():
         for name in ("status", "route", "search", "resolve", "read"):
             p = sub.add_parser(name)
             for flag, req, typ in fallback_flags[name]:
-                p.add_argument(flag, required=req, type=typ, default=None)
+                if typ == "store_true":
+                    p.add_argument(flag, action="store_true")
+                else:
+                    p.add_argument(flag, required=req, type=typ, default=None)
             _add_kb_arg(p)
     p = sub.add_parser("contract",
                        help="接口契约定位（与 api-test kb_load_contract 共用选择函数）")

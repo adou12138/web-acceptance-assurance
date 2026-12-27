@@ -38,6 +38,8 @@ def register_commands(sub):
 
     p = sub.add_parser("route", help="按需求文本给最多 3 个模块起点及理由（排序偏好，不是围栏）")
     p.add_argument("--text", required=True)
+    p.add_argument("--include-enrichment", action="store_true",
+                   help="仅共享增强引擎支持；本地纯 kb_engine 无增强层时忽略并告警")
     _add_kb_arg(p)
     parsers["route"] = p
 
@@ -79,7 +81,11 @@ def run_command(args):
     if args.cmd == "status":
         return core.cmd_status(kb_root)
     if args.cmd == "route":
-        return wiki.cmd_route(kb_root, args.text)
+        env, code = wiki.cmd_route(kb_root, args.text)
+        if getattr(args, "include_enrichment", False):
+            env.setdefault("warnings", []).append(
+                "本地 05 共享引擎无增强层，--include-enrichment 未生效；增强检索需配置 QA_KB_HOME 使用共享增强引擎")
+        return env, code
     if args.cmd == "search":
         return core.cmd_search(kb_root, args.query, source=args.source,
                                module=args.module, limit=args.limit,

@@ -1120,5 +1120,143 @@ class KnowledgeReplayTests(unittest.TestCase):
             self.assertEqual(report["summary"]["mismatches"], [])
 
 
+class IdentityAnchorTests(unittest.TestCase):
+    """LH-REASON-13 §3：先验对象身份再验字段/汇总；无身份锚点不得凭标题/总数碰巧相同通过。"""
+
+    def _workspace(self, tmp):
+        write_source(tmp)
+        dl = tmp / "downloads"
+        dl.mkdir()
+        return dl
+
+    def test_wrong_adjacent_object_same_title_and_count_does_not_pass(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            dl = self._workspace(tmp)
+            # 相邻对象导出：名称与份数碰巧与 ROW-07 相同，但记录号是 ROW-08
+            (dl / "report.csv").write_text("记录号,名称,份数\nROW-08,春季调查,12\n", encoding="utf-8")
+            spec = base_spec(tmp, [
+                {"id": "identity", "compare": "text_exact", "expected": "ROW-07",
+                 "locator": {"key_column": "记录号", "key": "ROW-07", "column": "记录号"}},
+                {"id": "title", "compare": "text_exact", "expected": "春季调查",
+                 "locator": {"key_column": "记录号", "key": "ROW-07", "column": "名称"}},
+                {"id": "cnt", "compare": "text_exact", "expected": "12",
+                 "locator": {"key_column": "记录号", "key": "ROW-07", "column": "份数"}},
+            ], artifact={"path": "downloads/report.csv", "format": "csv"})
+            proc, out = run_check(spec, tmp)
+            report = json.loads(out.read_text(encoding="utf-8"))
+            items = items_by_id(report)
+            self.assertEqual(proc.returncode, 0)
+            self.assertEqual(items["identity"]["state"], "mismatch")
+            self.assertEqual(items["title"]["state"], "mismatch")
+            self.assertNotEqual(report["summary"]["suggest"], "pass")
+            self.assertEqual(report["summary"]["suggest"], "fail")
+
+    def test_correct_object_with_identity_anchor_passes(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            dl = self._workspace(tmp)
+            (dl / "report.csv").write_text("记录号,名称,份数\nROW-07,春季调查,12\n", encoding="utf-8")
+            spec = base_spec(tmp, [
+                {"id": "identity", "compare": "text_exact", "expected": "ROW-07",
+                 "locator": {"key_column": "记录号", "key": "ROW-07", "column": "记录号"}},
+                {"id": "title", "compare": "text_exact", "expected": "春季调查",
+                 "locator": {"key_column": "记录号", "key": "ROW-07", "column": "名称"}},
+            ], artifact={"path": "downloads/report.csv", "format": "csv"})
+            proc, out = run_check(spec, tmp)
+            report = json.loads(out.read_text(encoding="utf-8"))
+            items = items_by_id(report)
+            self.assertNotIn("identity_anchor", items)
+            self.assertEqual(items["identity"]["state"], "matched")
+            self.assertEqual(report["summary"]["suggest"], "pass")
+
+    def test_no_identity_anchor_marks_no_basis_not_pass(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            dl = self._workspace(tmp)
+            (dl / "report.csv").write_text("记录号,名称,份数\nROW-07,春季调查,12\n", encoding="utf-8")
+            # 检查只绑名称（不含对象标识 ROW-07）且无 expected_sha256 → 无身份锚点
+            spec = base_spec(tmp, [
+                {"id": "title", "compare": "text_exact", "expected": "春季调查",
+                 "locator": {"key_column": "名称", "key": "春季调查", "column": "名称"}}],
+                artifact={"path": "downloads/report.csv", "format": "csv"})
+            proc, out = run_check(spec, tmp)
+            report = json.loads(out.read_text(encoding="utf-8"))
+            items = items_by_id(report)
+            self.assertEqual(items["title"]["state"], "matched")
+            self.assertEqual(items["identity_anchor"]["state"], "no_basis")
+            self.assertIn("身份锚点", items["identity_anchor"]["reason"])
+            self.assertIn("identity_anchor", report["summary"]["unresolved"])
+            self.assertNotEqual(report["summary"]["suggest"], "pass")
+
+    def test_expected_sha256_acts_as_identity_anchor(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            dl = self._workspace(tmp)
+            body = "记录号,名称,份数\nROW-07,春季调查,12\n"
+            (dl / "report.csv").write_text(body, encoding="utf-8")
+            spec = base_spec(tmp, [
+                {"id": "title", "compare": "text_exact", "expected": "春季调查",
+                 "locator": {"key_column": "名称", "key": "春季调查", "column": "名称"}}],
+                artifact={"path": "downloads/report.csv", "format": "csv",
+                          "expected_sha256": hashlib.sha256((dl / "report.csv").read_bytes()).hexdigest()})
+            proc, out = run_check(spec, tmp)
+            report = json.loads(out.read_text(encoding="utf-8"))
+            items = items_by_id(report)
+            self.assertNotIn("identity_anchor", items)
+            self.assertEqual(report["summary"]["suggest"], "pass")
+
+    def test_basis_key_counts_as_declared_identity_when_object_id_absent(self):
+        """审核补充：文档口径「object_id 或 basis 键一致」——只声明 basis.key 也要强制身份锚点。"""
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            dl = self._workspace(tmp)
+            # 相邻对象导出：标题/份数与 ROW-07 相同，记录号是 ROW-08
+            (dl / "report.csv").write_text("记录号,名称,份数\nROW-08,春季调查,12\n", encoding="utf-8")
+            spec = base_spec(tmp, [
+                {"id": "title", "compare": "text_exact", "expected": "春季调查",
+                 "locator": {"key_column": "名称", "key": "春季调查", "column": "名称"}},
+                {"id": "cnt", "compare": "text_exact", "expected": "12",
+                 "locator": {"key_column": "份数", "key": "12", "column": "份数"}},
+            ], artifact={"path": "downloads/report.csv", "format": "csv"})
+            del spec["object_id"]          # 宿主只通过 basis.key=ROW-07 声明对象
+            proc, out = run_check(spec, tmp)
+            report = json.loads(out.read_text(encoding="utf-8"))
+            items = items_by_id(report)
+            self.assertEqual(items["identity_anchor"]["state"], "no_basis")
+            self.assertEqual(items["identity_anchor"]["expected"], "ROW-07")
+            self.assertNotEqual(report["summary"]["suggest"], "pass")
+            self.assertIn("identity_anchor", report["summary"]["unresolved"])
+
+    def test_numeric_object_id_requires_anchor_and_matches_string_scalar(self):
+        """审核补充：数字对象标识同样需要锚点；锚点标量按文本比较，数字 ID 可与单元格文本对齐。"""
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            (tmp / "evidence").mkdir()
+            (tmp / "downloads").mkdir()
+            (tmp / "evidence" / "source.json").write_text(json.dumps(
+                [{"记录号": "12345", "名称": "春季调查"}], ensure_ascii=False), encoding="utf-8")
+            (tmp / "downloads" / "report.csv").write_text(
+                "记录号,名称\n12345,春季调查\n", encoding="utf-8")
+            spec = base_spec(tmp, [
+                {"id": "title", "compare": "text_exact", "expected": "春季调查",
+                 "locator": {"key_column": "名称", "key": "春季调查", "column": "名称"}}],
+                artifact={"path": "downloads/report.csv", "format": "csv"},
+                object_id=12345,
+                basis={"path": "evidence/source.json", "scope": "本轮", "key": 12345})
+            proc, out = run_check(spec, tmp)
+            report = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual(items_by_id(report)["identity_anchor"]["state"], "no_basis")
+            self.assertNotEqual(report["summary"]["suggest"], "pass")
+            # 检查以字符串 ID 定位 → 视为绑定该对象的锚点
+            spec2 = dict(spec, checks=[
+                {"id": "title", "compare": "text_exact", "expected": "春季调查",
+                 "locator": {"key_column": "记录号", "key": "12345", "column": "名称"}}])
+            proc2, out2 = run_check(spec2, tmp)
+            report2 = json.loads(out2.read_text(encoding="utf-8"))
+            self.assertNotIn("identity_anchor", items_by_id(report2))
+            self.assertEqual(report2["summary"]["suggest"], "pass")
+
+
 if __name__ == "__main__":
     unittest.main()

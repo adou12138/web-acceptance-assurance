@@ -73,5 +73,23 @@ class HermesSkillsPackTests(unittest.TestCase):
             self.assertEqual(before, after, f"{s} 源 SKILL.md 被生成器改动")
 
 
+    def test_cli_requires_explicit_out_and_generates(self):
+        # 回归（LH-REASON-11）：旧版 main() 引用了已删除的 DEFAULT_OUT 导致入口 NameError；
+        # --out 改为必填，显式给目录可正常生成并通过校验；不给 --out 明确参数错误。
+        with tempfile.TemporaryDirectory(prefix="waa-hermes-cli-") as td:
+            out = Path(td) / "cli-pack"
+            old_argv = sys.argv
+            try:
+                sys.argv = ["hermes_skills.py", "--out", str(out)]
+                hs.main()
+                self.assertTrue((out / "requirement-review" / "SKILL.md").is_file())
+                sys.argv = ["hermes_skills.py"]
+                with self.assertRaises(SystemExit) as cm:
+                    hs.main()
+                self.assertEqual(cm.exception.code, 2)
+            finally:
+                sys.argv = old_argv
+
+
 if __name__ == "__main__":
     unittest.main()

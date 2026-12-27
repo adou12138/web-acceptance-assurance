@@ -1,0 +1,551 @@
+{
+  "schema": "lh-reason13-acceptance/1",
+  "date": "2026-12-27",
+  "note": "所有场景为去业务化合成输入；function-output 为当前代码真实运行结果；model-replay 为按当前主控规范人工执笔的回放片段，不是宿主自动决策；未操作真实网站，不证明真实检出率提升。",
+  "abc_scenarios": [
+    {
+      "scenario": "1-批量复制到目录（操作提示成功）",
+      "evidence_level": "function-output + model-replay（人工执笔，非宿主执行）",
+      "A_no_kb": {
+        "kb_status": "unavailable",
+        "reason_code": "not_configured",
+        "relation_rows": 1,
+        "signals": 0,
+        "digest": {
+          "conflicts": 0,
+          "unverified": 0,
+          "omitted_conditions": 0,
+          "distinct_from": 0,
+          "related_actions": 0,
+          "exceptions": 0,
+          "source_changed": 0,
+          "assertion_blocked_relation_ids": 0,
+          "guardrail_record_ids": 0,
+          "counterexample_record_ids": 0
+        },
+        "rows": [
+          {
+            "object": "对象A",
+            "action": "批量复制",
+            "condition": "该产品知识尚待确认是否适用",
+            "checkable_result": "固定同一副本对比列表与详情"
+          }
+        ]
+      },
+      "B_with_candidates": {
+        "relation_rows": 3,
+        "signal_ids": [
+          "r-folder-qual",
+          "r-old-suffix",
+          "r-distinct"
+        ],
+        "signals": [
+          {
+            "record_id": "r-folder-qual",
+            "claim": "候选说明",
+            "omitted_conditions": [
+              "仅可复制到本账号创建的目录",
+              "后缀可选（设置后才追加）"
+            ],
+            "verified_on_site": false,
+            "scope": {}
+          },
+          {
+            "record_id": "r-old-suffix",
+            "claim": "旧摘要：复制后面板会默认追加固定后缀",
+            "verified_on_site": false,
+            "relation_type": "conflicts_with",
+            "scope": {}
+          },
+          {
+            "record_id": "r-distinct",
+            "claim": "复制生成独立新对象，导出是只读快照",
+            "distinct_from": [
+              "移动副本与导出副本"
+            ],
+            "verified_on_site": false,
+            "scope": {}
+          }
+        ],
+        "digest": {
+          "conflicts": 1,
+          "unverified": 3,
+          "omitted_conditions": 1,
+          "distinct_from": 1,
+          "related_actions": 0,
+          "exceptions": 0,
+          "source_changed": 0,
+          "assertion_blocked_relation_ids": 0,
+          "guardrail_record_ids": 0,
+          "counterexample_record_ids": 0
+        },
+        "rows": [
+          {
+            "object": "对象A",
+            "action": "批量复制",
+            "condition": "该产品知识尚待确认是否适用",
+            "signals": []
+          },
+          {
+            "object": "对象A",
+            "action": "批量复制",
+            "condition": "适用条件待按本次需求核对",
+            "signals": [
+              "r-folder-qual",
+              "r-old-suffix"
+            ]
+          },
+          {
+            "object": "对象A",
+            "action": "批量复制",
+            "condition": "适用条件待按本次需求核对",
+            "signals": [
+              "r-distinct"
+            ]
+          }
+        ]
+      },
+      "C_contrary_or_removed": {
+        "relation_rows": 2,
+        "signal_ids": [
+          "r-folder-qual"
+        ],
+        "digest": {
+          "conflicts": 0,
+          "unverified": 1,
+          "omitted_conditions": 1,
+          "distinct_from": 0,
+          "related_actions": 0,
+          "exceptions": 0,
+          "source_changed": 0,
+          "assertion_blocked_relation_ids": 0,
+          "guardrail_record_ids": 0,
+          "counterexample_record_ids": 0
+        },
+        "conflict_claims": []
+      }
+    },
+    {
+      "scenario": "2-列表与详情不一致",
+      "evidence_level": "function-output + model-replay（人工执笔，非宿主执行）",
+      "A_no_kb": {
+        "kb_status": "unavailable",
+        "reason_code": "not_configured",
+        "relation_rows": 2,
+        "signals": 0,
+        "digest": {
+          "conflicts": 0,
+          "unverified": 0,
+          "omitted_conditions": 0,
+          "distinct_from": 0,
+          "related_actions": 0,
+          "exceptions": 0,
+          "source_changed": 0,
+          "assertion_blocked_relation_ids": 0,
+          "guardrail_record_ids": 0,
+          "counterexample_record_ids": 0
+        },
+        "rows": [
+          {
+            "object": "对象A",
+            "action": "重读详情",
+            "condition": "该产品知识尚待确认是否适用",
+            "checkable_result": "同一记录号在列表与详情的名称一致"
+          },
+          {
+            "object": "对象A",
+            "action": "列表",
+            "condition": "本次操作观察到「对象A」出现「列表名称X ≠ 详情名称Y（记录号显示为同一ID）」",
+            "checkable_result": "核对新状态「列表名称X ≠ 详情名称Y（记录号显示为同一ID）」在各适用入口是否一致可见"
+          }
+        ]
+      },
+      "B_with_candidates": {
+        "relation_rows": 4,
+        "signal_ids": [
+          "r-role-explain",
+          "r-refresh-still"
+        ],
+        "signals": [
+          {
+            "record_id": "r-role-explain",
+            "claim": "某角色下只读视图可能缓存旧名称",
+            "verified_on_site": false,
+            "scope": {
+              "role": "只读访客"
+            }
+          },
+          {
+            "record_id": "r-refresh-still",
+            "claim": "刷新后仍不一致更可能来自写入路径未同步下游",
+            "verified_on_site": false,
+            "relation_type": "conflicts_with",
+            "scope": {}
+          }
+        ],
+        "digest": {
+          "conflicts": 1,
+          "unverified": 2,
+          "omitted_conditions": 0,
+          "distinct_from": 0,
+          "related_actions": 0,
+          "exceptions": 0,
+          "source_changed": 0,
+          "assertion_blocked_relation_ids": 0,
+          "guardrail_record_ids": 0,
+          "counterexample_record_ids": 0
+        },
+        "rows": [
+          {
+            "object": "对象A",
+            "action": "重读详情",
+            "condition": "该产品知识尚待确认是否适用",
+            "signals": []
+          },
+          {
+            "object": "对象A",
+            "action": "重读详情",
+            "condition": "role=只读访客",
+            "signals": [
+              "r-role-explain"
+            ]
+          },
+          {
+            "object": "对象A",
+            "action": "重读详情",
+            "condition": "适用条件待按本次需求核对",
+            "signals": [
+              "r-refresh-still"
+            ]
+          },
+          {
+            "object": "对象A",
+            "action": "列表",
+            "condition": "本次操作观察到「对象A」出现「列表名称X ≠ 详情名称Y（记录号显示为同一ID）」",
+            "signals": []
+          }
+        ]
+      },
+      "C_contrary_or_removed": {
+        "relation_rows": 4,
+        "signal_ids": [
+          "r-role-explain",
+          "r-refresh-still"
+        ],
+        "digest": {
+          "conflicts": 1,
+          "unverified": 2,
+          "omitted_conditions": 0,
+          "distinct_from": 0,
+          "related_actions": 0,
+          "exceptions": 0,
+          "source_changed": 0,
+          "assertion_blocked_relation_ids": 0,
+          "guardrail_record_ids": 0,
+          "counterexample_record_ids": 0
+        },
+        "conflict_claims": [
+          "刷新后仍不一致更可能来自写入路径未同步下游"
+        ]
+      }
+    },
+    {
+      "scenario": "3-接收方尚不能使用已发送资源",
+      "evidence_level": "function-output + model-replay（人工执笔，非宿主执行）",
+      "A_no_kb": {
+        "kb_status": "unavailable",
+        "reason_code": "not_configured",
+        "relation_rows": 2,
+        "signals": 0,
+        "digest": {
+          "conflicts": 0,
+          "unverified": 0,
+          "omitted_conditions": 0,
+          "distinct_from": 0,
+          "related_actions": 0,
+          "exceptions": 0,
+          "source_changed": 0,
+          "assertion_blocked_relation_ids": 0,
+          "guardrail_record_ids": 0,
+          "counterexample_record_ids": 0
+        },
+        "rows": [
+          {
+            "object": "资源",
+            "action": "转交",
+            "condition": "该产品知识尚待确认是否适用",
+            "checkable_result": "接收方确认后可使用该资源"
+          },
+          {
+            "object": "资源",
+            "action": "接收查看",
+            "condition": "本次操作观察到「资源」出现「发送方提示转交成功，但接收方打开提示不可用/暂不可见」",
+            "checkable_result": "核对新状态「发送方提示转交成功，但接收方打开提示不可用/暂不可见」在各适用入口是否一致可见"
+          }
+        ]
+      },
+      "B_with_candidates": {
+        "relation_rows": 4,
+        "signal_ids": [
+          "r-wait-confirm",
+          "r-admin-explain"
+        ],
+        "signals": [
+          {
+            "record_id": "r-wait-confirm",
+            "claim": "需接收方在有效期内确认接收后资源才归接收方",
+            "omitted_conditions": [
+              "需接收方确认接收后生效",
+              "超有效期未确认则失效"
+            ],
+            "unknowns": [
+              "有效期起算点与边界是否包含等号"
+            ],
+            "verified_on_site": false,
+            "scope": {}
+          },
+          {
+            "record_id": "r-admin-explain",
+            "claim": "管理员后台可直接改归属",
+            "verified_on_site": false,
+            "scope": {
+              "role": "管理员"
+            }
+          }
+        ],
+        "digest": {
+          "conflicts": 0,
+          "unverified": 2,
+          "omitted_conditions": 1,
+          "distinct_from": 0,
+          "related_actions": 0,
+          "exceptions": 0,
+          "source_changed": 0,
+          "assertion_blocked_relation_ids": 0,
+          "guardrail_record_ids": 0,
+          "counterexample_record_ids": 0
+        },
+        "rows": [
+          {
+            "object": "资源",
+            "action": "转交",
+            "condition": "该产品知识尚待确认是否适用",
+            "signals": []
+          },
+          {
+            "object": "资源",
+            "action": "转交",
+            "condition": "适用条件待按本次需求核对",
+            "signals": [
+              "r-wait-confirm"
+            ]
+          },
+          {
+            "object": "资源",
+            "action": "转交",
+            "condition": "role=管理员",
+            "signals": [
+              "r-admin-explain"
+            ]
+          },
+          {
+            "object": "资源",
+            "action": "接收查看",
+            "condition": "本次操作观察到「资源」出现「发送方提示转交成功，但接收方打开提示不可用/暂不可见」",
+            "signals": []
+          }
+        ]
+      },
+      "C_contrary_or_removed": {
+        "relation_rows": 4,
+        "signal_ids": [
+          "r-wait-confirm",
+          "r-admin-explain"
+        ],
+        "digest": {
+          "conflicts": 0,
+          "unverified": 2,
+          "omitted_conditions": 1,
+          "distinct_from": 0,
+          "related_actions": 0,
+          "exceptions": 0,
+          "source_changed": 0,
+          "assertion_blocked_relation_ids": 0,
+          "guardrail_record_ids": 0,
+          "counterexample_record_ids": 0
+        },
+        "conflict_claims": []
+      }
+    },
+    {
+      "scenario": "4-导出显示成功·相邻对象（result_check 实际执行）",
+      "evidence_level": "function-output（result_check.check_result 真实运行）",
+      "runs": {
+        "正确文件+身份锚点": {
+          "rc": 0,
+          "states": {
+            "identity": "matched",
+            "title": "matched",
+            "count": "matched",
+            "cover": "matched"
+          },
+          "suggest": "pass"
+        },
+        "相邻对象错误文件+身份锚点": {
+          "rc": 0,
+          "states": {
+            "identity": "mismatch",
+            "title": "mismatch",
+            "count": "mismatch",
+            "cover": "matched"
+          },
+          "suggest": "fail"
+        },
+        "相邻对象错误文件·仅标题与总数无身份锚点": {
+          "rc": 0,
+          "states": {
+            "identity_anchor": "no_basis",
+            "title": "matched"
+          },
+          "suggest": "incomplete"
+        }
+      }
+    },
+    {
+      "scenario": "5-自选跨角色场景：审批链提交（未写入提示词）",
+      "evidence_level": "function-output + model-replay（人工执笔）",
+      "A_no_kb": {
+        "kb_status": "unavailable",
+        "reason_code": "not_configured",
+        "relation_rows": 2,
+        "rows": [
+          {
+            "object": "申请单",
+            "action": "提交审批",
+            "condition": "该产品知识尚待确认是否适用"
+          },
+          {
+            "object": "申请单",
+            "action": "提交审批",
+            "condition": "本次操作观察到「申请单」出现「提交人看到「已提交」提示，但审批人列表未见该单」"
+          }
+        ]
+      }
+    }
+  ],
+  "model_replay_fragments": [
+    {
+      "scenario": "1-批量复制到目录",
+      "A_plan": [
+        "S1 记录源对象ID与初始数量；执行批量复制到N个目录，观察界面提示",
+        "S2 核对：生成副本ID与源不同、副本数量与所选目录数一致（按对象ID逐项存在性核对）",
+        "S3 任选一副本改内容→重读另一副本与源，确认内容互相独立",
+        "S4 重开列表与详情一致"
+      ],
+      "B_changes": [
+        {
+          "trigger": "r-folder-qual.omitted_conditions 仅可对本账号创建的目录",
+          "change": "S2 增补分支：本人目录（应成功）+ 非本人/共享目录（应被拒或不可选，观察提示与列表变化），形成正反目录对照"
+        },
+        {
+          "trigger": "r-folder-qual.omitted_conditions 后缀可选",
+          "change": "S2 拆分默认标题与自定义后缀两种分支，分别核对标题"
+        },
+        {
+          "trigger": "r-distinct.distinct_from 移动副本 vs 导出副本",
+          "change": "S4 后追加对照：对同一对象执行复制与导出，核对复制后可编辑、导出不可编辑，避免把导出快照当副本"
+        },
+        {
+          "trigger": "r-old-suffix conflicts_with（旧摘要：默认追加固定后缀）",
+          "change": "不擅自判错也不按旧摘要设预期：以本次默认标题实测 + 原文回查区分版本差异，冲突双方并存记录"
+        }
+      ],
+      "C_after_refute": "撤掉旧后缀摘要后只剩目录资格信号；实测默认标题与旧摘要一致时按新实测记录，不把旧摘要升级为规则"
+    },
+    {
+      "scenario": "1b-复制提示成功但列表未见副本",
+      "decision": "不直接判重复点击或产品失败；下一步读回：同一对象ID在目标列表按名称刷新后重读→若出现则是列表刷新延迟；若仍无则查是否落在未选中目录/分页/权限过滤；记录被否定解释",
+      "function_output": [
+        {
+          "object": "对象A",
+          "action": "批量复制",
+          "condition": "本次操作观察到「对象A」出现「提示复制成功但目标列表未见新副本（同ID重读后仍无）」"
+        }
+      ]
+    },
+    {
+      "scenario": "2-列表与详情不一致（两个分叉）",
+      "fork1_evidence": {
+        "observed_rows": [
+          "本次操作观察到「对象A」出现「按记录号重开详情并刷新后：列表与详情名称一致（说明首次看到的是陈旧视图/错对象）」"
+        ],
+        "next_step": "纠正对象后一致 → 停止错误归因（不记缺陷、不转写入路径），仅记录曾见陈旧视图",
+        "refuted": "对象混淆/陈旧视图"
+      },
+      "fork2_evidence": {
+        "observed_rows": [
+          "本次操作观察到「对象A」出现「同一记录号独立重读、刷新后列表仍X、详情仍Y（排除陈旧视图）」"
+        ],
+        "next_step": "排除对象混淆与缓存后仍不一致 → 转向状态/入口差异（另一入口独立读回、核对写入路径与下游列表同步），不再只刷新或重复原操作",
+        "refuted": "错对象、陈旧视图"
+      },
+      "note": "角色解释（只读访客）单独成行不套用到默认角色；两次不同观察产生不同后续"
+    },
+    {
+      "scenario": "3-接收方尚不能使用已发送资源",
+      "A_plan": [
+        "S1 发送方执行转交，记录发送提示",
+        "S2 接收方登录回读：接受/拒绝/待确认/可用分别记录；不把发送提示当最终可用"
+      ],
+      "B_changes": [
+        {
+          "trigger": "r-wait-confirm.omitted_conditions 需确认+有效期",
+          "change": "S2 改为三态读回点：未确认前（应不可用/待接收）→ 接收方确认后（资源归接收方、可打开）→ 过期未确认（自动失效）；起算点与等号无原文支持，不擅自判超时，只记录实际观察时间"
+        },
+        {
+          "trigger": "r-admin-explain.scope.role=管理员",
+          "change": "当前角色非管理员 → 不套用该解释，单独标注未验证；换角色需要授权，否则记受阻"
+        }
+      ],
+      "C_after_observation": {
+        "observed_rows": [
+          "本次操作观察到「资源」出现「发送方提示转交成功，但接收方打开提示不可用/暂不可见」",
+          "本次操作观察到「资源」出现「接收方点击确认接收后，资源出现在其列表并可打开（最终可用）」"
+        ],
+        "next_step": "确认后可用 → 证实待确认解释；下一步核对过期分支与最终可用性，保留起算点未决"
+      }
+    },
+    {
+      "scenario": "4-导出显示成功·相邻对象",
+      "A_plan": [
+        "S1 下载导出文件并确认落地（路径/大小/可打开）",
+        "S2 先核身份：检查记录号列包含 object_id 的行，或 expected_sha256 一致",
+        "S3 再验目标字段：按字段语义定位（不默认首段/A1），逐项对照独立依据"
+      ],
+      "B_changes": [
+        {
+          "trigger": "身份锚点检查命中 ROW-07",
+          "change": "正确文件：identity/title/count/cover 全部 matched → suggest=pass"
+        },
+        {
+          "trigger": "同标题同总数的相邻对象文件（记录号 ROW-08）",
+          "change": "identity 检查无 ROW-07 行 → mismatch → suggest=fail，字段因键缺失同判 mismatch，不因标题/总数碰巧相同通过"
+        },
+        {
+          "trigger": "产物无身份锚点（仅封面/标题可查）",
+          "change": "result_check 追加 identity_anchor=no_basis，summary 不为 pass；计划改为换带记录号的入口或记证据不足，不判缺陷"
+        }
+      ]
+    },
+    {
+      "scenario": "5-审批链提交（自选跨角色）",
+      "A_plan": [
+        "① 谁/入口/对象/变化/受益人：提交人在单据页提交→申请单状态应变更→两级审批人应可审→终审通过后申请单可执行且下游消费方可见",
+        "② 应变化链与应不变链：提交后审批人待办+1、终审后状态=可执行、下游可见；未通过前不得变为可执行、撤回前不得改变终审结果",
+        "③ 反例：终审通过后仍显示可撤回（应被拒）；只有一级审批却进入终态；同一审批人连审两级（若需求禁止）",
+        "④ 成功表象不闭环：提交提示成功→≠审批人可见→≠终审生效→≠终态可执行；用同一申请单ID完成基线→提交→审批人回读→终审→下游消费方读回，同一响应两处展示不算独立证据",
+        "⑤ 异常后：审批人列表不见→先排对象混淆/筛选条件/缓存，再独立重读；被否定的解释不再重试"
+      ]
+    }
+  ]
+}

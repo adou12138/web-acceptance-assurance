@@ -302,6 +302,12 @@ class KbQueryFixture(unittest.TestCase):
         r2, d2 = self._run(["route", "--text", "   "])
         self.assertNotEqual(r2.returncode, 0)
 
+    def test_route_include_enrichment_flag_accepted_with_local_degrade_note(self):
+        r, d = self._run(["route", "--text", "批量复制问卷到文件夹", "--include-enrichment"])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(d["status"], "ok")
+        self.assertTrue(any("--include-enrichment" in w for w in d.get("warnings", [])))
+
     def test_search_body_beyond_1500_chars_and_help_noise_skipped(self):
         # 长文档：目标词在 2000+ 字之后仍能命中
         r, d = self._run(["search", "--query", "尾段线索词", "--source", "wjx_help"])

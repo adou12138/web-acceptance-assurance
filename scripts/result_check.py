@@ -866,6 +866,55 @@ def load_basis(root: Path, basis: dict, limits: dict) -> dict:
 # 汇总层
 # ---------------------------------------------------------------------------
 
+def _iter_identity_scalars(value):
+    """产出可作对象标识比较的标量文本（数字/字符串；bool/None 不算标识，容器递归展开）。"""
+    if value is None or isinstance(value, bool):
+        return
+    if isinstance(value, (str, int, float)):
+        yield str(value)
+    elif isinstance(value, dict):
+        for v in value.values():
+            yield from _iter_identity_scalars(v)
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            yield from _iter_identity_scalars(v)
+
+
+def _declared_object_ids(spec: dict) -> list:
+    """spec 声明的对象身份：object_id 与 basis.key（文档口径「与 object_id 或 basis 键一致」）。"""
+    basis = spec.get("basis")
+    candidates = [spec.get("object_id"), basis.get("key") if isinstance(basis, dict) else None]
+    ids = []
+    for value in candidates:
+        if value is None or isinstance(value, bool) or not isinstance(value, (str, int, float)):
+            continue
+        text = str(value).strip()
+        if text and text not in ids:
+            ids.append(text)
+    return ids
+
+
+def _has_identity_anchor(artifact: dict, checks: list, object_ids) -> bool:
+    """LH-REASON-13：对象身份锚点判定——expected_sha256，或任一检查的 locator/expected 显式绑定已声明对象标识。
+
+    已声明对象标识 = spec.object_id ∪ spec.basis.key（标量按文本比较，数字 ID 与单元格文本可对齐）；
+    两者都没声明时不臆造身份要求（返回 True）；对象标识以产物内 ID 列/键检查或哈希体现。
+    """
+    if artifact.get("expected_sha256"):
+        return True
+    wanted = {str(x).strip() for x in (object_ids or []) if str(x).strip()}
+    if not wanted:
+        return True
+    for c in checks:
+        if not isinstance(c, dict):
+            continue
+        for key in ("locator", "expected"):
+            for s in _iter_identity_scalars(c.get(key)):
+                if s.strip() in wanted:
+                    return True
+    return False
+
+
 def summarize(items: list) -> dict:
     mismatches = [it["id"] for it in items if it["state"] == MISMATCH]
     unresolved = [it["id"] for it in items if it["state"] not in (MATCHED, MISMATCH)]
@@ -1005,6 +1054,19 @@ def check_result(spec: dict, root: Path) -> tuple:
                 "expected": naming["expected_name"], "actual": actual_name,
                 "state": state, "reason": reason, "evidence_refs": [],
             })
+
+    # 身份锚点（LH-REASON-13）：先于字段核验——没有锚点时标题/总数/相同文本不能证明产物属于该对象
+    object_ids = _declared_object_ids(spec)
+    if not _has_identity_anchor(artifact, checks, object_ids):
+        items.append({
+            "id": "identity_anchor", "locator": {"type": "object_identity"},
+            "expected": object_ids[0] if len(object_ids) == 1 else object_ids, "actual": None,
+            "state": NO_BASIS,
+            "reason": ("未提供对象身份锚点（expected_sha256，或任一检查的 locator/expected 绑定声明的对象标识 "
+                       "object_id/basis.key）：仅凭标题、总数或相同文本不能证明产物属于该对象，字段结论不得当作通过依据；"
+                       "请补带对象标识的键/ID 检查或使用可溯源的 expected_sha256"),
+            "evidence_refs": [artifact["path"]],
+        })
 
     # 依据不足 → 全部 no_basis
     if basis_info.get("error"):

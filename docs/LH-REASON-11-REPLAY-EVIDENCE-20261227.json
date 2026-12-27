@@ -1,0 +1,624 @@
+[
+  {
+    "scenario": "1-批量复制到文件夹",
+    "note": "A 已覆盖源/副本ID、数量与独立性；B 增补共享目录负向对照、默认/自定义标题分支、复制vs导出区分；无库不依赖",
+    "A_no_kb": {
+      "relation_rows": 1,
+      "signal_records": 0,
+      "signal_ids": [],
+      "rows_with_guardrail_block": [],
+      "kb_enrichment": {
+        "status": "unavailable",
+        "reason_code": "not_configured",
+        "product_knowledge_inputs": null,
+        "action_guardrails": null,
+        "rule_backlinks_summary": null,
+        "truncated": null
+      },
+      "signal_digest": {}
+    },
+    "B_with_candidates": {
+      "relation_rows": 3,
+      "signal_records": 3,
+      "signal_ids": [
+        "r-cond",
+        "r-related",
+        "r-distinct"
+      ],
+      "rows_with_guardrail_block": [],
+      "kb_enrichment": {
+        "status": "ok",
+        "reason_code": null,
+        "product_knowledge_inputs": 3,
+        "action_guardrails": [],
+        "rule_backlinks_summary": {
+          "count": 0,
+          "identified_count": 0,
+          "unidentified_count": 0,
+          "note": "规则反链是溯源反向索引，不是关系候选，不计入 relations；仅作回查线索，无结果不能排除风险",
+          "sample": []
+        },
+        "truncated": false
+      },
+      "signal_digest": {
+        "conflicts": 0,
+        "unverified": 3,
+        "omitted_conditions": 1,
+        "distinct_from": 1,
+        "related_actions": 1,
+        "source_changed": 0,
+        "assertion_blocked_relation_ids": 0,
+        "guardrail_record_ids": 0,
+        "counterexample_record_ids": 0
+      }
+    },
+    "C_with_contrary_or_conflict": {
+      "relation_rows": 3,
+      "signal_records": 3,
+      "signal_ids": [
+        "r-cond",
+        "r-related",
+        "r-distinct"
+      ],
+      "rows_with_guardrail_block": [],
+      "kb_enrichment": {
+        "status": "ok",
+        "reason_code": null,
+        "product_knowledge_inputs": 3,
+        "action_guardrails": [],
+        "rule_backlinks_summary": {
+          "count": 0,
+          "identified_count": 0,
+          "unidentified_count": 0,
+          "note": "规则反链是溯源反向索引，不是关系候选，不计入 relations；仅作回查线索，无结果不能排除风险",
+          "sample": []
+        },
+        "truncated": false
+      },
+      "signal_digest": {
+        "conflicts": 0,
+        "unverified": 3,
+        "omitted_conditions": 1,
+        "distinct_from": 1,
+        "related_actions": 1,
+        "source_changed": 0,
+        "assertion_blocked_relation_ids": 0,
+        "guardrail_record_ids": 0,
+        "counterexample_record_ids": 0
+      }
+    },
+    "B_rows": [
+      {
+        "object": "对象A",
+        "action": "批量复制",
+        "condition": "该产品知识尚待确认是否适用",
+        "signals": []
+      },
+      {
+        "object": "对象A",
+        "action": "批量复制",
+        "condition": "适用条件待按本次需求核对",
+        "signals": [
+          {
+            "record_id": "r-cond",
+            "omitted_conditions": [
+              "仅可复制到本账号创建的目录",
+              "默认在标题后追加副本后缀"
+            ],
+            "verified_on_site": false,
+            "claim": "候选说明"
+          },
+          {
+            "record_id": "r-related",
+            "related_actions": [
+              "重开详情",
+              "列表刷新"
+            ],
+            "verified_on_site": false,
+            "claim": "复制后可在详情页重命名"
+          }
+        ]
+      },
+      {
+        "object": "对象A",
+        "action": "批量复制",
+        "condition": "适用条件待按本次需求核对",
+        "signals": [
+          {
+            "record_id": "r-distinct",
+            "distinct_from": [
+              "移动副本与导出副本"
+            ],
+            "verified_on_site": false,
+            "claim": "复制是独立新对象，导出是只读快照"
+          }
+        ]
+      }
+    ],
+    "C_rows_signals": [
+      {
+        "record_id": "r-cond",
+        "omitted_conditions": [
+          "仅可复制到本账号创建的目录",
+          "默认在标题后追加副本后缀"
+        ],
+        "verified_on_site": false,
+        "claim": "候选说明"
+      },
+      {
+        "record_id": "r-related",
+        "related_actions": [
+          "重开详情",
+          "列表刷新"
+        ],
+        "verified_on_site": false,
+        "claim": "复制后可在详情页重命名"
+      },
+      {
+        "record_id": "r-distinct",
+        "distinct_from": [
+          "移动副本与导出副本"
+        ],
+        "verified_on_site": false,
+        "claim": "复制是独立新对象，导出是只读快照"
+      }
+    ],
+    "A_native_relations": [
+      {
+        "object": "对象A",
+        "action": "批量复制",
+        "checkable_result": "固定同一副本对比列表与详情"
+      }
+    ]
+  },
+  {
+    "scenario": "2-转交资源",
+    "note": "A 只验发送成功与能用；B 增加待接收/确认后/失效三态、冲突双方共存、guardrail 阻断错误断言；C 冲突可见",
+    "A_no_kb": {
+      "relation_rows": 1,
+      "signal_records": 0,
+      "signal_ids": [],
+      "rows_with_guardrail_block": [],
+      "kb_enrichment": {
+        "status": "unavailable",
+        "reason_code": "not_configured",
+        "product_knowledge_inputs": null,
+        "action_guardrails": null,
+        "rule_backlinks_summary": null,
+        "truncated": null
+      },
+      "signal_digest": {}
+    },
+    "B_with_candidates": {
+      "relation_rows": 2,
+      "signal_records": 2,
+      "signal_ids": [
+        "r-transfer",
+        "r-transfer-conflict"
+      ],
+      "rows_with_guardrail_block": [
+        "REL-01",
+        "REL-02"
+      ],
+      "kb_enrichment": {
+        "status": "ok",
+        "reason_code": null,
+        "product_knowledge_inputs": 2,
+        "action_guardrails": [
+          {
+            "record_id": "r-guard",
+            "object": "资源",
+            "action": "转交",
+            "guard_action": "must_not_assert",
+            "blocks_dependency": true,
+            "must_not_assert": true,
+            "entry": "目标列表",
+            "claim": "不得断言转出后不可撤回",
+            "target_objects": [],
+            "target_aliases": [],
+            "forbidden_claim_terms": [],
+            "source_refs": [
+              "req:7"
+            ]
+          }
+        ],
+        "rule_backlinks_summary": {
+          "count": 0,
+          "identified_count": 0,
+          "unidentified_count": 0,
+          "note": "规则反链是溯源反向索引，不是关系候选，不计入 relations；仅作回查线索，无结果不能排除风险",
+          "sample": []
+        },
+        "truncated": true
+      },
+      "signal_digest": {
+        "conflicts": 1,
+        "unverified": 2,
+        "omitted_conditions": 1,
+        "distinct_from": 0,
+        "related_actions": 0,
+        "source_changed": 0,
+        "assertion_blocked_relation_ids": 2,
+        "guardrail_record_ids": 1,
+        "counterexample_record_ids": 0
+      }
+    },
+    "C_with_contrary_or_conflict": {
+      "relation_rows": 2,
+      "signal_records": 1,
+      "signal_ids": [
+        "r-transfer"
+      ],
+      "rows_with_guardrail_block": [],
+      "kb_enrichment": {
+        "status": "ok",
+        "reason_code": null,
+        "product_knowledge_inputs": 1,
+        "action_guardrails": [],
+        "rule_backlinks_summary": {
+          "count": 0,
+          "identified_count": 0,
+          "unidentified_count": 0,
+          "note": "规则反链是溯源反向索引，不是关系候选，不计入 relations；仅作回查线索，无结果不能排除风险",
+          "sample": []
+        },
+        "truncated": true
+      },
+      "signal_digest": {
+        "conflicts": 1,
+        "unverified": 1,
+        "omitted_conditions": 1,
+        "distinct_from": 0,
+        "related_actions": 0,
+        "source_changed": 0,
+        "assertion_blocked_relation_ids": 0,
+        "guardrail_record_ids": 0,
+        "counterexample_record_ids": 0
+      }
+    },
+    "B_rows": [
+      {
+        "object": "资源",
+        "action": "转交",
+        "condition": "该产品知识尚待确认是否适用",
+        "signals": []
+      },
+      {
+        "object": "资源",
+        "action": "转交",
+        "condition": "适用条件待按本次需求核对",
+        "signals": [
+          {
+            "record_id": "r-transfer",
+            "omitted_conditions": [
+              "需接收方确认后生效",
+              "超有效期未接收则自动失效"
+            ],
+            "unknowns": [
+              "有效期起算点与边界包含性"
+            ],
+            "verified_on_site": false,
+            "claim": "需接收方在有效期内确认接收后资源才归接收方"
+          },
+          {
+            "record_id": "r-transfer-conflict",
+            "verified_on_site": false,
+            "relation_type": "conflicts_with",
+            "claim": "发送即生效，无需接收方确认"
+          }
+        ]
+      }
+    ],
+    "C_rows_signals": [
+      {
+        "record_id": "r-transfer",
+        "omitted_conditions": [
+          "需接收方在有效期内确认接收后生效",
+          "超有效期未接收则失效"
+        ],
+        "unknowns": [
+          "有效期起算点与边界包含性"
+        ],
+        "verified_on_site": false,
+        "relation_type": "conflicts_with",
+        "claim": "需接收方在有效期内确认接收后资源才归接收方"
+      }
+    ],
+    "A_native_relations": [
+      {
+        "object": "资源",
+        "action": "转交",
+        "checkable_result": "发送方提示转交成功后接收方可打开资源"
+      }
+    ]
+  },
+  {
+    "scenario": "3-列表与详情不一致",
+    "note": "B 的角色解释不自动套用（scope role 不同行）；C 输入刷新后仍不一致的模拟观察后转入写入路径/下游同步追查",
+    "A_no_kb": {
+      "relation_rows": 2,
+      "signal_records": 0,
+      "signal_ids": [],
+      "rows_with_guardrail_block": [],
+      "kb_enrichment": {
+        "status": "unavailable",
+        "reason_code": "not_configured",
+        "product_knowledge_inputs": null,
+        "action_guardrails": null,
+        "rule_backlinks_summary": null,
+        "truncated": null
+      },
+      "signal_digest": {}
+    },
+    "B_with_candidates": {
+      "relation_rows": 4,
+      "signal_records": 2,
+      "signal_ids": [
+        "r-role",
+        "r-sim-refresh"
+      ],
+      "rows_with_guardrail_block": [],
+      "kb_enrichment": {
+        "status": "ok",
+        "reason_code": null,
+        "product_knowledge_inputs": 2,
+        "action_guardrails": [],
+        "rule_backlinks_summary": {
+          "count": 0,
+          "identified_count": 0,
+          "unidentified_count": 0,
+          "note": "规则反链是溯源反向索引，不是关系候选，不计入 relations；仅作回查线索，无结果不能排除风险",
+          "sample": []
+        },
+        "truncated": false
+      },
+      "signal_digest": {
+        "conflicts": 1,
+        "unverified": 2,
+        "omitted_conditions": 0,
+        "distinct_from": 0,
+        "related_actions": 0,
+        "source_changed": 0,
+        "assertion_blocked_relation_ids": 0,
+        "guardrail_record_ids": 0,
+        "counterexample_record_ids": 0
+      }
+    },
+    "C_with_contrary_or_conflict": {
+      "relation_rows": 4,
+      "signal_records": 2,
+      "signal_ids": [
+        "r-role",
+        "r-sim-refresh"
+      ],
+      "rows_with_guardrail_block": [],
+      "kb_enrichment": {
+        "status": "ok",
+        "reason_code": null,
+        "product_knowledge_inputs": 2,
+        "action_guardrails": [],
+        "rule_backlinks_summary": {
+          "count": 0,
+          "identified_count": 0,
+          "unidentified_count": 0,
+          "note": "规则反链是溯源反向索引，不是关系候选，不计入 relations；仅作回查线索，无结果不能排除风险",
+          "sample": []
+        },
+        "truncated": false
+      },
+      "signal_digest": {
+        "conflicts": 1,
+        "unverified": 2,
+        "omitted_conditions": 0,
+        "distinct_from": 0,
+        "related_actions": 0,
+        "source_changed": 0,
+        "assertion_blocked_relation_ids": 0,
+        "guardrail_record_ids": 0,
+        "counterexample_record_ids": 0
+      }
+    },
+    "B_rows": [
+      {
+        "object": "对象A",
+        "action": "重读详情",
+        "condition": "该产品知识尚待确认是否适用",
+        "signals": []
+      },
+      {
+        "object": "对象A",
+        "action": "重读详情",
+        "condition": "role=只读访客",
+        "signals": [
+          {
+            "record_id": "r-role",
+            "verified_on_site": false,
+            "claim": "另一角色下只读视图可能缓存旧名称"
+          }
+        ]
+      },
+      {
+        "object": "对象A",
+        "action": "重读详情",
+        "condition": "适用条件待按本次需求核对",
+        "signals": [
+          {
+            "record_id": "r-sim-refresh",
+            "verified_on_site": false,
+            "relation_type": "conflicts_with",
+            "claim": "刷新后仍不一致可能来自写入路径未同步下游列表"
+          }
+        ]
+      },
+      {
+        "object": "对象A",
+        "action": "列表",
+        "condition": "本次操作观察到「对象A」出现「列表名称X ≠ 详情名称Y（同ID）」",
+        "signals": []
+      }
+    ],
+    "C_rows_signals": [
+      {
+        "record_id": "r-role",
+        "verified_on_site": false,
+        "claim": "另一角色下只读视图可能缓存旧名称"
+      },
+      {
+        "record_id": "r-sim-refresh",
+        "verified_on_site": false,
+        "relation_type": "conflicts_with",
+        "claim": "刷新后仍不一致可能来自写入路径未同步下游列表"
+      }
+    ],
+    "A_native_relations": [
+      {
+        "object": "对象A",
+        "action": "重读详情",
+        "checkable_result": "同一对象ID在列表与详情的名称/属性一致"
+      },
+      {
+        "object": "对象A",
+        "action": "列表",
+        "checkable_result": "核对新状态「列表名称X ≠ 详情名称Y（同ID）」在各适用入口是否一致可见"
+      }
+    ]
+  },
+  {
+    "scenario": "4-自定义模板导出",
+    "note": "B 旧假设仅作待验证候选，封面反例作为 counterexample；C 撤掉旧假设保留反例→按字段语义定位标题",
+    "A_no_kb": {
+      "relation_rows": 1,
+      "signal_records": 0,
+      "signal_ids": [],
+      "rows_with_guardrail_block": [],
+      "kb_enrichment": {
+        "status": "unavailable",
+        "reason_code": "not_configured",
+        "product_knowledge_inputs": null,
+        "action_guardrails": null,
+        "rule_backlinks_summary": null,
+        "truncated": null
+      },
+      "signal_digest": {}
+    },
+    "B_with_candidates": {
+      "relation_rows": 2,
+      "signal_records": 1,
+      "signal_ids": [
+        "r-old-title"
+      ],
+      "rows_with_guardrail_block": [],
+      "kb_enrichment": {
+        "status": "ok",
+        "reason_code": null,
+        "product_knowledge_inputs": 1,
+        "action_guardrails": [],
+        "rule_backlinks_summary": {
+          "count": 0,
+          "identified_count": 0,
+          "unidentified_count": 0,
+          "note": "规则反链是溯源反向索引，不是关系候选，不计入 relations；仅作回查线索，无结果不能排除风险",
+          "sample": []
+        },
+        "truncated": false
+      },
+      "signal_digest": {
+        "conflicts": 0,
+        "unverified": 1,
+        "omitted_conditions": 0,
+        "distinct_from": 0,
+        "related_actions": 0,
+        "source_changed": 0,
+        "assertion_blocked_relation_ids": 0,
+        "guardrail_record_ids": 0,
+        "counterexample_record_ids": 1
+      }
+    },
+    "C_with_contrary_or_conflict": {
+      "relation_rows": 2,
+      "signal_records": 1,
+      "signal_ids": [
+        "r-corrected"
+      ],
+      "rows_with_guardrail_block": [],
+      "kb_enrichment": {
+        "status": "ok",
+        "reason_code": null,
+        "product_knowledge_inputs": 1,
+        "action_guardrails": [],
+        "rule_backlinks_summary": {
+          "count": 0,
+          "identified_count": 0,
+          "unidentified_count": 0,
+          "note": "规则反链是溯源反向索引，不是关系候选，不计入 relations；仅作回查线索，无结果不能排除风险",
+          "sample": []
+        },
+        "truncated": false
+      },
+      "signal_digest": {
+        "conflicts": 0,
+        "unverified": 1,
+        "omitted_conditions": 0,
+        "distinct_from": 0,
+        "related_actions": 0,
+        "source_changed": 0,
+        "assertion_blocked_relation_ids": 0,
+        "guardrail_record_ids": 0,
+        "counterexample_record_ids": 1
+      }
+    },
+    "B_rows": [
+      {
+        "object": "导出物",
+        "action": "自定义模板导出",
+        "condition": "该产品知识尚待确认是否适用",
+        "signals": []
+      },
+      {
+        "object": "导出物",
+        "action": "自定义模板导出",
+        "condition": "适用条件待按本次需求核对",
+        "signals": [
+          {
+            "record_id": "r-old-title",
+            "verified_on_site": false,
+            "claim": "标题总在文档第一行"
+          }
+        ]
+      }
+    ],
+    "C_rows_signals": [
+      {
+        "record_id": "r-corrected",
+        "verified_on_site": false,
+        "claim": "带封面模板下标题位于用户选择的变量占位字段，不固定首行"
+      }
+    ],
+    "A_native_relations": [
+      {
+        "object": "导出物",
+        "action": "自定义模板导出",
+        "checkable_result": "导出文件的字段与用户选择一致、标题与选择一致"
+      }
+    ]
+  },
+  {
+    "scenario": "5-陌生跨角色场景（无库）",
+    "A_no_kb": {
+      "relation_rows": 1,
+      "signal_records": 0,
+      "signal_ids": [],
+      "rows_with_guardrail_block": [],
+      "kb_enrichment": {
+        "status": "unavailable",
+        "reason_code": "not_configured",
+        "product_knowledge_inputs": null,
+        "action_guardrails": null,
+        "rule_backlinks_summary": null,
+        "truncated": null
+      },
+      "signal_digest": {}
+    },
+    "note": "无库独立推导：必须仍产出原生候选与诊断，不得因无增强中断"
+  }
+]
