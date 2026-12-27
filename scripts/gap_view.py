@@ -15,6 +15,10 @@
 投影成一张表，避免"缺口散在四处、无人能一眼看全"。所有条目的 ``gap_id`` 稳定
 （由来源门禁 + 种类 + 目标派生），可复算、可追溯。
 
+verification_routing（1.4 增补，1.5 修正分类口径）：对 uncovered/unconfirmed 逐条派生验证路径提示
+（main_only / main_then_figma / main_then_api / clarify_or_review / recover_or_record_gap），
+并声明升级条件、禁止重复调用条件与结果后行为；**只提示不判定、不改分账、不压档**。
+
 req_issue 机械汇入（增量1-1）：applicability 中裁定为 deferred/insufficient_evidence
 且原因属"需求未定义"类时，生成**需求问题候选**（``--emit-req-issues`` 落盘）。
 候选只是"需求评审待确认事项"，不判产品缺陷——两账不混。候选按显式需求引用聚合；
@@ -50,7 +54,7 @@ except Exception:  # noqa: BLE001
     _PG = None
 
 SCHEMA_VERSION = "1.1"
-TOOL_VERSION = "gap_view/1.3"
+TOOL_VERSION = "gap_view/1.5"
 
 # 缺产物时在 workspace 中查找的默认文件名（与既有单源产物同名，不另造）
 DEFAULT_FILES = {
@@ -1056,6 +1060,196 @@ def _frontier_from_exploration(gate_payload):
     return frontier if isinstance(frontier, dict) else None
 
 
+# 验证路径提示（只提示，不判定、不改分账、不压档）。规则保守：默认先由主体补证；
+# 只有主体无法取得该证据、且专项能补新差异/关键证据时，才给出专项升级候选。
+# 分类口径（1.5 修正）：结构化字段（kind/attribute）与明确阻塞事实优先，关键词仅辅助；
+# 无法判定时退回 general 由主体结合业务判断。不把“无数据”“未提供设计稿”“待确认”
+# 等歧义表述直接当环境阻塞或需求歧义。
+UI_EVIDENCE_ATTRIBUTES = {"visual", "usability", "accessibility", "compatibility",
+                          "performance", "content"}
+UI_EVIDENCE_KINDS = {"ui_quality_gap"}
+UI_EXPLORATION_VIEWS = {"界面样式", "交互易用性", "基础无障碍", "性能"}
+SERVER_EVIDENCE_KINDS = {"server_gap"}
+UI_EVIDENCE_KEYWORDS = ("界面", "样式", "视觉", "响应式", "断点", "视口", "键盘", "焦点",
+                        "对比度", "触控", "无障碍", "可访问", "溢出", "排版", "动效", "首响",
+                        "布局", "截断", "文案", "易用", "交互", "兼容", "首屏", "CLS",
+                        "卡顿", "重叠", "遮挡")
+SERVER_EVIDENCE_KEYWORDS = ("保存", "持久化", "落库", "写入", "接口", "服务端", "后台",
+                            "数据库", "越权", "权限", "重复提交", "幂等", "并发", "事务",
+                            "回调", "导入", "导出", "一致性", "缓存", "同步")
+INPUT_EVIDENCE_KEYWORDS = (
+    # 账号
+    "缺账号", "无账号", "缺少账号", "缺少测试账号", "无测试账号", "缺少可用账号",
+    "缺测试账号", "无可用账号", "未提供测试账号",
+    # 权限/环境/工具（真实外部阻塞）
+    "缺权限", "无权限", "缺少权限", "权限不足", "无操作权限",
+    "缺环境", "无环境", "环境不可用", "环境无法访问", "无法访问环境",
+    "站点无法访问", "页面无法访问", "服务不可用",
+    "缺工具", "缺少工具", "工具不可用",
+    # 仅显式“测试数据”缺失算阻塞；业务上的“无数据/空状态”是待验证状态，不是环境阻塞
+    "缺测试数据", "缺少测试数据", "无测试数据", "测试数据缺失", "未提供测试数据",
+)
+# 需求事实类歧义只认真实的“需求未定义/矛盾/歧义”措辞；普通“待确认/不清楚”可能是
+# 测试条件（如“恢复时间待确认”），不得抢在账号/环境阻塞之前判为需求歧义。
+CLARIFY_EVIDENCE_KEYWORDS = tuple(DEFAULT_REQ_ISSUE_KEYWORDS) + (
+    "需求歧义", "需求冲突", "需求不一致", "需求不明确",
+)
+
+ROUTING_RULES = {
+    "ui_quality": {
+        "route": "main_then_figma",
+        "escalate_to": "figma-ui-parity",
+        "main_action": ("主体先按视觉/易用/无障碍/兼容/性能五视角与可量化测量直接核实并留证；"
+                        "已有充分测量或证据可复用则不重复测。"),
+        "use_specialist_when": ("主体无法取得该 UI 质量证据，且命中六类升级信号、需求明确 UI 质量义务，"
+                                "或专项能补新的界面差异/关键测量证据。"),
+        "do_not_use_specialist_when": ("主体已取得充分测量并可复核（已有充分测量则复用），"
+                                       "或目标非 Web（原生 App/小程序等）等不适用场景。"),
+        "preconditions": [
+            "交互/写操作策略由该 skill 在本轮向用户取得；只读授权不等于交互选择",
+            "保留完整 50 维定义与 notRun，只引用实际测得子集；无设计稿不得写还原度",
+        ],
+    },
+    "server_side": {
+        "route": "main_then_api",
+        "escalate_to": "api-test",
+        "main_action": ("主体先按用户可见结果核实（正常操作、重开详情/新会话、已授权现成导出）；"
+                        "结论只写到所见层次，不凭提示推断落库。"),
+        "use_specialist_when": ("主体可见层无法判定所需服务端行为（落盘/越权/幂等/并发/回调/"
+                                "跨通道一致性），且已有过文档审查的正式契约/接口清单或等价正式依据；"
+                                "正式 layer=api TC 只决定结果归属，不替代契约审查。"),
+        "do_not_use_specialist_when": ("主体已用独立读回/重开/导出充分证实且无更高层疑点；"
+                                       "无已审查契约或等价正式依据（R1 不允许行为执行，不得凭记忆造接口；"
+                                       "正式 layer=api TC 本身不补足契约审查）。"),
+        "preconditions": [
+            "R1：契约先过文档审查（正式 layer=api TC 不替代契约审查）",
+            "R2：写操作与清理逐次取得本次授权",
+            "结果按 runbook-gates §3 定位：正式 TC 回填一次，不另建 EXP",
+        ],
+    },
+    "requirement_ambiguity": {
+        "route": "clarify_or_review",
+        "escalate_to": None,
+        "main_action": ("先对照需求原文与可用知识库原文澄清歧义；必要时走 requirement-review；"
+                        "不凭假设判实现缺陷。"),
+        "use_specialist_when": "不派执行专项：缺的是需求事实或判据，不是测量手段。",
+        "do_not_use_specialist_when": "无。",
+        "preconditions": ["把歧义和能区分解释的最小场景交用户/需求方确认"],
+    },
+    "input_or_environment": {
+        "route": "recover_or_record_gap",
+        "escalate_to": None,
+        "main_action": ("写清缺的条件与最小恢复动作；能自主解决的先解决（如换授权内可用入口），"
+                        "不能则保留缺口。"),
+        "use_specialist_when": "不派专项伪造证据。",
+        "do_not_use_specialist_when": "无。",
+        "preconditions": [],
+    },
+    "general": {
+        "route": "main_only",
+        "escalate_to": None,
+        "main_action": ("主体在现有授权内用真实操作与独立读回补齐证据；已有充分证据/测量则复用。"
+                        "路由只是提示：无法由结构化属性或明确事实判定时，由主体结合业务上下文判断"
+                        "是待测页面状态（如空数据/空态）、UI 质量还是环境阻塞。"),
+        "use_specialist_when": ("仅当现场事实显示该缺口属于 UI 质量或服务端判据且主体无法取得时，"
+                                "按对应专项条件升级。"),
+        "do_not_use_specialist_when": "主体可直接核实或已有充分证据时，不因缺口存在而调用专项。",
+        "preconditions": [],
+    },
+}
+
+ROUTING_AFTER_RESULT = {
+    "pass": "只关闭本 gap 及其明确断言语义，不自动覆盖同一 REQ 的其他承诺；回填后重跑 gap_view 确认缺口消失。",
+    "fail": ("保留首败、正常对照与证据；按 observation_to_lead/缺陷流程处理，"
+             "并扩展相邻入口、状态或数据，把新增验证纳入下一批。"),
+    "unresolved": "warn/pending/notRun/dataMissing 保持缺口，不算通过；写明未验证层次、补测条件与下次动作。",
+    "new_difference": ("专项发现计划外业务差异：作为新观察/候选登记并调整后续风险面与批次，"
+                       "不得只留在附件或直接算已覆盖。"),
+    "no_new_evidence": "专项未带来新差异或关键证据且主体已充分验证：记录不重复调用的理由，停止追加专项。",
+}
+
+
+def _routing_decision(entry):
+    """把一条缺口归到验证路径家族，返回 (key, routing_basis)。
+
+    优先级：结构化字段（open_question/attribute/kind/探索视角）与明确阻塞事实；
+    关键词只在结构化信息不足时作辅助；无法判定返回 general + fallback，交主体判断。
+    advisory 项返回 (None, "advisory")，不进入路径提示。
+    """
+    kind = str(entry.get("kind") or "")
+    if entry.get("advisory_only") or kind == "verification_suggestion_unresolved":
+        return None, "advisory"
+    target = str(entry.get("target") or "")
+    reason = str(entry.get("reason") or "")
+    text = f"{kind} {target} {reason}"
+    attr = str(entry.get("attribute") or "").strip().lower()
+    if kind.startswith("open_question"):
+        return "requirement_ambiguity", "structured"
+    if any(k in reason for k in CLARIFY_EVIDENCE_KEYWORDS):
+        return "requirement_ambiguity", "requirement_fact"
+    if any(k in text for k in INPUT_EVIDENCE_KEYWORDS):
+        return "input_or_environment", "blocking_fact"
+    if attr in UI_EVIDENCE_ATTRIBUTES or kind in UI_EVIDENCE_KINDS:
+        return "ui_quality", "structured"
+    if (str(entry.get("source_gate") or "") == "exploration"
+            and kind == "missing_view" and target in UI_EXPLORATION_VIEWS):
+        return "ui_quality", "structured"
+    if attr == "security" or kind in SERVER_EVIDENCE_KINDS:
+        return "server_side", "structured"
+    ui_hits = sum(1 for k in UI_EVIDENCE_KEYWORDS if k in text)
+    server_hits = sum(1 for k in SERVER_EVIDENCE_KEYWORDS if k in text)
+    if ui_hits > server_hits:
+        return "ui_quality", "keyword"
+    if server_hits > ui_hits:
+        return "server_side", "keyword"
+    return "general", "fallback_main_judgment"
+
+
+def _verification_routing(buckets):
+    """从三类分账派生验证路径提示；只读、只提示，不改变任何缺口计数或结论。"""
+    items = []
+    counts = {"total": 0, "advisory_skipped": 0, "by_route": {}, "by_evidence_kind": {}}
+    for bucket_name in ("uncovered", "unconfirmed"):
+        for entry in buckets.get(bucket_name) or []:
+            key, basis = _routing_decision(entry)
+            if key is None:
+                counts["advisory_skipped"] += 1
+                continue
+            rule = ROUTING_RULES[key]
+            item = {
+                "gap_id": entry["gap_id"],
+                "bucket": entry["bucket"],
+                "source_gate": entry.get("source_gate"),
+                "kind": entry.get("kind"),
+                "target": entry.get("target"),
+                "evidence_kind": key,
+                "route": rule["route"],
+                "escalate_to": rule["escalate_to"],
+                "routing_basis": basis,
+                "advisory_only": True,
+            }
+            refs = entry.get("requirement_refs")
+            if refs:
+                item["requirement_refs"] = list(refs)
+            items.append(item)
+            counts["total"] += 1
+            counts["by_route"][rule["route"]] = counts["by_route"].get(rule["route"], 0) + 1
+            counts["by_evidence_kind"][key] = counts["by_evidence_kind"].get(key, 0) + 1
+    return {
+        "schema": "gap-verification-routing/1",
+        "advisory_only": True,
+        "policy": ("只给验证路径建议，不判缺陷、不改分账、不压档、不替代证据：先由主体补证，"
+                   "主体已能充分验证或已有可复用测量时不调专项；只有主体无法取得该证据，"
+                   "且专项能发现新差异、消解原本无法判断的问题或补充关键证据时才升级。"
+                   "分类优先用结构化属性与明确阻塞事实，关键词仅辅助；"
+                   "routing_basis=fallback_main_judgment 表示需主体结合业务上下文判断。"),
+        "rules": ROUTING_RULES,
+        "after_result": ROUTING_AFTER_RESULT,
+        "counts": counts,
+        "items": items,
+    }
+
+
 def _attribution_check(payload, known_gap_ids):
     """校验漏网归因的反查链接（runbook-gates §5「漏网归因」）。
 
@@ -1192,6 +1386,7 @@ def build(coverage=None, state=None, exploration=None, attack=None, cases=None,
     buckets = {"uncovered": [], "unconfirmed": [], "not_applicable": []}
     for item in entries:
         buckets.setdefault(item["bucket"], []).append(item)
+    verification_routing = _verification_routing(buckets)
 
     # 口径②（2026-12-11 定案）：真缺口（uncovered）补「补测动作＋期限」字段＋字段级守卫。
     # 字段级守卫只校验**已给值**的形态（动作非空、期限为 ISO 日期）——
@@ -1387,6 +1582,14 @@ def build(coverage=None, state=None, exploration=None, attack=None, cases=None,
         disclosure.append(
             f"前沿指纹：{len(frontier['novel_fingerprints'])} 个未见状态待展开"
             "（见 frontier 字段，只披露不压档）")
+    routing_counts = verification_routing["counts"]
+    if routing_counts["total"] or routing_counts["advisory_skipped"]:
+        by_route = "、".join(f"{key}={value}" for key, value in
+                            sorted(routing_counts["by_route"].items())) or "无"
+        disclosure.append(
+            f"验证路径提示：{routing_counts['total']} 条缺口已给建议路径（{by_route}）；"
+            "只提示不判定、不改分账、不压档，先主体补证、满足条件才升级专项"
+            "（见 verification_routing）")
 
     return {
         "schema_version": SCHEMA_VERSION,
@@ -1445,6 +1648,7 @@ def build(coverage=None, state=None, exploration=None, attack=None, cases=None,
             "uncovered_without_remediation": uncovered_no_remediation,
             "field_issue_gap_ids": sorted(set(uncovered_field_issues)),
         },
+        "verification_routing": verification_routing,
         "disclosure": disclosure,
         "note": ("派生视图：三类分账只做聚合，不判缺陷、不改任何门禁结论上限；"
                  "gap_id 由来源门禁+种类+目标稳定派生，可复算；"
@@ -1557,6 +1761,10 @@ def main(argv=None):
           f" · 字段问题 {c['uncovered_remediation_field_issues']}")
     for line in view["disclosure"]:
         print(f"披露：{line}")
+    routing = view["verification_routing"]["counts"]
+    if routing["total"]:
+        print(f"验证路径提示：{routing['total']} 条缺口（只提示不判定；"
+              f"见 gap-view.json 的 verification_routing）")
     return 0
 
 

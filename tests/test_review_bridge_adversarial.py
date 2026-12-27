@@ -114,3 +114,4 @@ class RequirementIssueHandoffTests(unittest.TestCase):
     def test_absent_issues_is_backward_compatible(self):
         out = self.bridge.build_adversarial_handoff(REVIEW, NEGATIVE_OK)
         self.assertFalse(any(d["origin"] == "requirement_issues" for d in out["adv_candidates"]))
+        self.assertTrue(any("requirement-issues" in note for note in out["notes"]))

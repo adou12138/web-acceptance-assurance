@@ -24,7 +24,7 @@
 - `contract_parser.py` — ShowDoc / OpenAPI 3.x / Swagger 2.0，JSON + YAML，`$ref` 与嵌套递归展开。
 - `contract_model.py` — 契约模型。
 - `field_semantics.py` — 字段语义识别。
-- `applicability.py` — 适用性矩阵与 N/A 理由（`OP_MATRIX` / `NA_REASON`）。
+- `applicability.py` — 默认全开条件判定与 N/A 理由（`_dim_conditions`；旧 `OP_MATRIX` / `NA_REASON` 仅为遗留兼容常量，不参与判定）。
 - `pattern_engine.py` — 缺陷模式匹配。
 - `case_generator.py` — 契约驱动用例生成。
 - `business_scenarios.py` — AF 生成 + 七项门禁 + prompt 注入业务流程位置与 L5 知识。

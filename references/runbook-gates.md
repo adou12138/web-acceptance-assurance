@@ -87,7 +87,7 @@
 
 | 跳 | 进门条件（机械） | 交接产物（标准路径） | 完成后主动引导 |
 |---|---|---|---|
-| 1 需求评审 | 收到需求正文/文档（载荷检查通过） | `<task>/review-result.json`（review_check 通过） | 报告 blocking/待确认/go_ahead 摘要，并提示“下一步：用例生成（确认 go_ahead 范围）” |
+| 1 需求评审 | 收到需求正文/文档（载荷检查通过） | `<task>/review-result.json`（review_check 通过）＋`requirement-issues.json`（必填伴随文件，空数组也须显式提供） | 报告 blocking/待确认/go_ahead 摘要，并提示“下一步：用例生成（确认 go_ahead 范围）” |
 | 2 用例生成 | `review-result.json` 存在且 review_check 通过 | `<task>/cases-<short>.json`（case_data.validate 零 error + 门禁无 failed） | 报告门禁结果与可执行范围，提示“下一步：执行（需页面 URL 与本轮授权）” |
 | 3 用例执行 | cases 门禁无 failed（机械校验），探索清单已初始化并允许含 NOT_RUN 候选 | 台账/证据/报告（statistics 为准） | 报告结论上限与未执行原因 |
 
@@ -99,11 +99,37 @@
 
 **有输入先盘点**：材料到手后先跑 `python scripts/input_inventory.py --inputs <文件或目录…> --out input-inventory.json`（可加 `--capabilities runtime-capabilities.json`，把「有材料但取不到」与「有材料但没用」分开），再在 execute 阶段 `phase_gate submit --inventory input-inventory.json` 登记。`unconsumed_input`（手里有材料却没消费）与 `declined_without_reason`（声明不用却没写理由）会压结论上限；未登记只在 warnings 披露。脚本只认 Figma URL/导出物、OpenAPI/Swagger、`.har` 三类，ShowDoc/Confluence 等登录态材料仍靠人工登记——不得因脚本没识别到就当作材料不存在。
 
-## 3. 执行归属（layer 五类）
+## 3. 执行归属（layer 五类）与结果定位
 
-- `ui` / `component` / `integration` → 主体浏览器台账（`execution_ledger`，单写者）；
-- `layer=api` 的 TC → 接口执行（api-test 链路或按 HTTP 客户端执行），结果以 `tc_id/status/证据路径` 形式**由主体会话回填主体台账**（api 只产结果文件，不写 execution_ledger——单写者纪律）；
-- figma 页面侧链路仅在“专家主动升级”（下节）或用户显式要求时执行，其报告既作附件，也须按下节状态映射回写探索清单；未回写的 figma fail 不计入技术结论，且必须在报告中列为外部结论缺口。
+**主体始终负责端到端需求验证；专项只补它才能补的缺失证据。** 先判断缺哪条证据、哪一层能证明（用户可见结果 / 服务端行为 / 界面质量维度）；主体能直接核实的（正常操作、重开详情、已授权现成数据导出）不派给专项，已有充分测量则复用，不重复跑。缺正式契约不新增专项行为执行例外（保留 api-test R1；正式 `layer=api` TC 只决定结果归属，不替代契约审查）；主体可按用户可见操作核实明确承诺，结论只写到所见层次，不据此推断数据库落盘，无依据的只列未证实部分。
+
+**先识别证据缺口，再选验证路径**：每轮收尾与交付前运行 `python scripts/gap_view.py --workspace <dir> --cases <cases.json> --out gap-view.json`，对 `uncovered`/`unconfirmed` 的每条缺口看 `verification_routing`（只提示，不判缺陷、不改分账、不压档；每条带 `routing_basis`，`fallback_main_judgment` 表示规则无法确定、交给主体结合业务判断）：
+- `main_then_figma`：先由主体五视角/可量化测量补证，已有充分测量则复用；仅当主体无法取得该 UI 证据、且专项能发现新的界面差异、消解无法判断的质量问题或补关键测量时，才调用 `figma-ui-parity` 页面侧（本轮策略确认；保留完整 50 维与 `notRun`，无稿不写还原度）。
+- `main_then_api`：先由主体用重开详情/新会话/已授权导出核实用户可见层；仅当所需服务端行为或一致性主体无法判定，且已有过文档审查的正式契约/接口清单或等价正式依据时，才调用 `api-test` 补独立判据（R1/R2；正式 `layer=api` TC 只决定结果归属，不替代契约审查；结果按 §3 定位回填一次）。
+- `clarify_or_review`：需求歧义/未决问题，先对照原文与知识库原文澄清或走 `requirement-review`，不派执行专项、不凭假设判缺陷。
+- `recover_or_record_gap`：缺账号/权限/环境/工具或显式测试数据，写最小恢复动作并保留缺口，不派专项伪造证据；业务上的“无数据/空状态”是待验证页面状态，不算缺测试数据。
+- `main_only`：主体在授权内直接补证；主体能充分验证或已有充分证据/测量时，**不重复调用任何专项**（也不因缺口存在而调用）。路由无法由结构化属性或明确事实判定时（如只写“未提供设计稿”“无数据”“待确认”），由主体结合业务上下文判断是待测状态、UI 质量、需求歧义还是环境阻塞；不得仅凭单个词把可测业务状态记为阻塞。
+专项结果回来后回填并重跑 `gap_view`，先回答三问再按 `after_result` 调整后续：①这次专项改变了哪个业务判断（哪条断言/需求从不确定变为成立或不成立）？②还剩什么无法证明（未验证层次/未测维度）？③下一步最有价值的验证动作是什么（补测、扩展相邻状态/入口，或停止并保留缺口）？PASS 只关闭本条及其明确断言；FAIL 保留首败/对照并扩展相邻入口、状态与下一批；`warn/pending/notRun/dataMissing` 保持缺口，不算通过；发现计划外业务差异须登记新观察/候选并调整后续风险面与批次，不得只留在附件或直接算已覆盖；`no_new_evidence` 记录不重复调用专项的理由并停止追加。
+
+- `ui` / `component` / `integration` → 主体浏览器台账（`execution_ledger`，单写者）。
+- `layer=api` 的 TC → 接口执行（api-test 链路或按 HTTP 客户端执行），结果以 `tc_id/status/证据路径` 形式**由主体会话回填主体台账**（api 只产结果文件，不写 execution_ledger——单写者纪律）。
+- 接口行为执行只在有已审查的正式契约/接口清单或等价正式依据时进入；正式 `layer=api` TC 只决定结果归属与回填位置，不替代契约审查；页面重开只能证明用户可见结果，不等于数据库落盘。
+**业务交付产物核对（承诺含下载/导出/统计/打印时）**：①先 `execution_ledger.py begin` 取本轮尝试标识，执行获准动作并保留来源、导出任务与文件的对应证据；下载目录同名旧文件、其他问卷/上一批导出/生成未完成不得冒用，仅文件名/时间戳不足以确认归属。②用 `scripts/result_check.py check --spec <本轮校验描述.json> --root <工作目录> --out <结果.json>` 核对：spec 由宿主按已有 TC/任务和证据生成（不是新增必填表），预期来自当前明确承诺、获准源数据或经核对的模板规则；输出 `schema=result-check/1`，每项 `id/locator/expected/actual/state/reason/evidence_refs`，`matched/mismatch/unavailable/unreadable/ambiguous/no_basis` 六态分账，汇总同时保留 `mismatches` 与 `unresolved`。③该脚本只返回建议和证据，不调用正式 `finish`；主体核对真实 attempt/case/对象/产物摘要后按原 `finish` 契约一次写入：`matched/mismatch` 映射 `check,actual,matched:boolean,evidence_verified:true`（仅确有对应证据才标 true），未判定项不转真假断言、放入 actual/原因/缺口说明；无明确失败但有必需项未核用 BLOCKED 及合法 cause，未开始任务保持未执行、不向 FINISH 传 NOT_RUN；已有确定失败按原 FAIL 约束处理，不因另一未测项抹去失败。④收尾报告区分「操作成功、产物取得、目标字段核验、用户需求满足」；页面覆盖与产物覆盖是不同维度，不替换现有分母，只列已确认适用、已核验、未核验及理由，不知道总体不报全量百分比。
+- figma 页面侧链路在「专家主动升级」（下节）、用户显式要求，或需求明确要求 UI 质量属性且主体判断只有该专项能补缺失证据时执行；主体已能充分测量则复用而不重复调用。报告既作附件，也须按下列定位规则回写探索清单或相关 TC。未回写或无法定位的 fail 不计入技术结论，且须在报告中列为外部结论缺口。交互安全策略由该 skill 在本轮向用户取得，不沿用主控或其他运行的选择。
+
+**结果定位（一条结果能证明什么）**——先定位，再计覆盖：
+
+- **正式 TC 已有承载者**：补证、失败与证据都回填该 TC，**同一动作不再另建 EXP**（防 TC 与 EXP 双计）；同一 TC 含多条断言时，回写须写明具体断言（或 REQ/AC）及报告内结果位置，不得只凭文件名或自由文本宣称“已覆盖”。
+- **计划外独立验证目标**（无对应 TC/AC）：按原探索路径新建 EXP；没有 REQ 对应的计划外异常同样走原探索路径，不硬编需求编号。
+- **无法唯一定位到 TC/AC**：只作旁证，不计自动覆盖；报告列明“未归属/未采信”并保留不采信理由。实质矛盾未解决时不能因“不采信”而消失，仍须可见并压“待核实”。
+- **三件事分开**：执行过（本轮运行记录 + 结果位置）、结论成立（该断言有 PASS/FAIL）、满足需求（该 REQ/AC 全部承诺均有依据）。已执行失败算“做过”不算“满足”；专项 `warn` 保留原意，不能单独证明 AC 通过；`pending/notRun/dataMissing` 只有在承诺范围内才形成缺口，范围内未测不得算覆盖。
+- 一次动作只归属一次；多条独立断言分别写各自结果，不按文件数、附件数或条目数重复计数。
+
+**专项证据采信（附件不是执行证明）**：
+
+- 拟采信的专项结论须有本轮可定位的原始 check/执行记录：对象、环境或构建、实际动作、实际值、适用判据、报告内结果位置，并核对证据文件非空。上一版本报告、空文件、只有问题单没有成功明细的，不贡献“成功/通过”结论，最多作线索。
+- 非空与结果核对只施加于**拟采信的专项证据**，不追溯修改历史批次；优先复用现有证据索引与关联。机器不可解析的交主体核对，核对不了记待确认，不新增通用转换器。
+- 核对边界是已计划义务、已声明运行和已有报告，不承诺自动发现所有孤立附件；附件存在但未回写/未定位，仍按缺口披露。
 
 ## 4. 专家主动升级
 
@@ -120,9 +146,13 @@
 | 点击后首响慢（≥2000ms 口径） | 7.44 |
 | 断点溢出 / 多视口错位 | 7.4 |
 
-升级动作必须留痕：报告标注“升级理由 + 起始主体信号 + 六态口径”；未命中信号即不升级。检出维度全景见 `references/bug-detection-map.md`。
+升级动作必须留痕：报告标注“升级理由 + 起始主体信号 + 六态口径”；未命中信号且无明确 UI 质量义务/主体测量不足时不按深查升级；明确 UI 质量义务下的页面侧补证按 §3 路径执行，不冒用深查回写前缀。检出维度全景见 `references/bug-detection-map.md`。
 
 **升级后的回写契约（避免双份结论/双重执行）**：原主体条目改为 `BLOCKED`，理由写“已升级 figma-ui-parity 7.xx，结果见 EXP-<新条目>”；另建一条同属性新条目承载 figma 结论，状态按映射 `pass→PASS`、`fail→FAIL`（自动进入复现候选）、`warn→PASS` 但观察保留 warn 原文、`pending/notRun/dataMissing→BLOCKED` 并写明缺口，`observation` 前缀 `source=figma-ui-parity:7.xx`，`evidence_paths` 指向 figma 报告。主体不再重复执行该视角；门禁只按 `PASS/FAIL` 计覆盖。
+
+**局部验证不冒用深查标记**：`source=figma-ui-parity:7xx` 只用于本节原六类信号升级的回写契约，`EXP-SIG-` 复测也不得被替代。需求级局部 UI 核查、按维度子集引用或 API 结果只作为原 TC/AC 的补充证据（定位见 §3），不得使用深查前缀；写成 `source=figma-ui-parity:partial:7xx` 等非深查标记同样不豁免抽样复测。同一页面同一状态：API 证据、局部 UI 证据均不能豁免界面深查，只有本节的合格升级记录或 `EXP-SIG-` 单变量复测有效。冒用深查前缀等同于伪造豁免，按未回写处理。
+
+**无设计稿页面侧边界**：可由明确 UI 义务触发（或主体测量不足且专项能补新差异/关键证据时主动升级），但主体已有充分测量则复用、不重复调用；保留完整 50 维度定义与 `notRun`；`--dimensions` 是维度定义文件路径，不是按维度执行筛选，不得裁剪定义文件缩小分母或挪动覆盖口径。只引用实际测得子集，不宣称“按需执行/按需维度”或据此声称降本；不能满足的义务由主体实测或报缺口。无运行证据不得写通过；无设计稿生成的标题、摘要与结论不得出现“还原度”，措辞门禁拦截后不得出报告（`meta.designProvided` 仅布尔 `true` 视为已提供设计稿；缺失或字符串等未确认状态同样按未确认处理，普通页面走查报告不受影响）。
 
 ## 5. 批次结论门禁与反馈对账
 
@@ -132,7 +162,7 @@
 
 **攻击面门禁（与探索门禁并列，不可替代）**：跑 `scripts/attack_coverage.py --ledger <台账> --plan <对抗 plan> --residual-note "<未破的攻击面>" --enforce`。压上限的是：`path_type`/`method` 缺失、全为 positive、`independent` 拿不出通道与证据、一条独立判据都没有、高风险风险面没有任何可证伪预测、结论将达「通过」却未声明未破攻击面、未提交 ATK（含提交为空）且未说明理由、假设空话不可核对（已 broken 的只披露）、高风险面单一方法且全部 held 既未复打也无理由、通过档残余声明仍是自由文本。**密度、方法多样性整体、计划外风险面、风险面关联率只作披露**（单一方法的 N6 例外见上一段）。——配额能被凑，构造凑不出来；计划外发现（`surfaces_beyond_plan`）计为产出，但须 `--amend-note` 纳入后续计划，否则发现会被丢掉。**路径类型不限于功能**：`ui_content`（界面与文案）、`usability`（操作逻辑）、`accessibility`（无障碍）、`data_consistency`（三通道对账）、`regression`（影响面回归）都是合法攻击维度，如实登记不得被压上限。字段要能被机械核对——`surf_id` 须与 plan 风险面清单一致、`oracle_source=independent` 须点名独立通道并带证据、`method` 须落方法库枚举，填一个占位字符不算做过。台账若为自建格式而无法被 `execution_ledger` 校验，报告中必须明写“未走台账门禁”并接受上限限制。**用例数与通过率不作为结论依据**。产物自带 `schema` 与 `tool_version`（判据口径版本，改判定 `verdict_ceiling`/`gaps` 的改动必须 +1）：同一份台账跨版本可能得到不同上限，归档引用时须写明是哪一版判的，`summary` 的首屏会把该版本带进攻击覆盖项的说明里——版本缺失即视为"跨版本重判差异无法归因"，不得当作风平浪静的通过。
 
-**独立专项须登记 high SURF**：声明本轮要做接口专项、figma 50 维还原或 Agent 专项时，必须在对抗 plan 里为该专项登记一条 `risk=high` 的 SURF 面（声明即重要性断言；不重要的应裁不适用/阻塞并写理由，不得标 medium 躲义务）。理由：这三类产物不在探索清单内，不登记 high 则 `attack_coverage` 的 `required_surfaces` 看不到它，"说了要做却没做"没有机械后果。规则见 `references/adversarial-testing.md` 的「独立专项的义务登记」。
+**独立专项须登记 high SURF**：显式声明本轮要做接口专项、figma 50 维还原或 Agent 专项时，必须在对抗 plan 里为该专项登记一条 `risk=high` 的 SURF 面（声明即重要性断言；不重要的应裁不适用/阻塞并写理由，不得标 medium 躲义务）。理由：这三类产物不在探索清单内，不登记 high 则 `attack_coverage` 的 `required_surfaces` 看不到它，"说了要做却没做"没有机械后果。规则见 `references/adversarial-testing.md` 的「独立专项的义务登记」。**普通局部补证**附于原义务、TC 或 EXP，不以调用次数另建高风险面，也不得用改名规避原高风险规则；是否对外交付不是风险标准。
 
 **风险假设与回归影响面（均为裁决前置，缺一压上限）**：风险假设写进 `assumptions.json`（`reviewed` + 每条 `assumption/basis/falsify_action/result`），空清单也要显式声明已审阅，`result=open` 的项必须复测或转成风险条目；回归影响面写进 `regression.json`（`changed_areas` + 带 `basis` 的候选，或 `no_impact_reason`），有变更却零候选同样压上限。两者由 `phase_gate.py check-verdict --assumptions --regression` 机械校验。
 
@@ -140,7 +170,7 @@
 
 **测量证据与键盘遍历（schema 1.1）**：清单用 `schema_version: "1.1"` 时，视觉/无障碍的 PASS 必须挂结构化测量产物（`ui_measure.js` 记录或 `ui_metrics.py` 判定），且至少一条已记录的 `EXP-KBD-` 键盘遍历条目；缺失分别进 `gate.measurement_gaps` / `gate.keyboard_recorded=false` 并压待核实。理由是这两类信号量化仪器测不出、截图也证明不了「看过了」——「没升级」可能只是「没看」。测不了走 `not_evaluable`/BLOCKED 诚实出口，不伪造测量 JSON；纯接口批次裁 `accessibility=not_applicable` 后免键盘遍历。`1.0` 清单只披露不压档（旧批次兼容）。
 
-**未命中信号也要留复测痕迹（schema 1.1）**：上表「未命中信号即不升级」不能只凭一句自我判断——走得越粗，信号越不会出现，于是越不升级越不用细看。清单为 1.1 时，只要有界面/易用/无障碍条目（页面×状态单元），就必须对 `gate.signal_probe.sampled` 的抽样单元逐单元留痕迹：该单元有以 `source=figma-ui-parity:7` 开头的 PASS/FAIL 回写条目即免复测，否则须登记一条 `EXP-SIG-` 条目（PASS/FAIL + 证据 + `falsify_action`，属性含 visual/usability/accessibility 之一，observation 写明六类信号逐条结论）。抽样由脚本按站点+版本哈希定，改不了也挑不掉；`gate.signal_probe.missing` 非空即压待核实。三点纪律：① **一条升级只免它自己那一页**，别指望在最容易的页升一次就洗掉整批；② 控件遍历/键盘遍历条目**不能替代**信号复测（记的是控件清单，不是信号结论），把页面条目改名成 `EXP-TRAV-` 绕不开；另编页面写 `EXP-SIG-` 也不建池，指向未盘点单元的复测会列进 `orphan_probed`；③ 抽样是下限保证而非全站覆盖率，`pool_exhausted` 为真时说明盘点只有这几个页面——报告按 `coverage_note` 如实写，不得写「全站无信号」。整体免测只剩一种：清单无界面/易用/无障碍条目（纯接口批次，`gate.signal_probe.reason=no_page_units`）。真正看过且确认无信号时，这条复测就是「我看过」的凭据。
+**未命中信号也要留复测痕迹（schema 1.1）**：上表「未命中信号不按深查升级」不能只凭一句自我判断（需求级页面侧局部补证见 §3，不豁免本抽样）——走得越粗，信号越不会出现，于是越不升级越不用细看。清单为 1.1 时，只要有界面/易用/无障碍条目（页面×状态单元），就必须对 `gate.signal_probe.sampled` 的抽样单元逐单元留痕迹：该单元有以 `source=figma-ui-parity:7` 开头的 PASS/FAIL 回写条目即免复测，否则须登记一条 `EXP-SIG-` 条目（PASS/FAIL + 证据 + `falsify_action`，属性含 visual/usability/accessibility 之一，observation 写明六类信号逐条结论）。抽样由脚本按站点+版本哈希定，改不了也挑不掉；`gate.signal_probe.missing` 非空即压待核实。三点纪律：① **一条升级只免它自己那一页**，别指望在最容易的页升一次就洗掉整批；② 控件遍历/键盘遍历条目**不能替代**信号复测（记的是控件清单，不是信号结论），把页面条目改名成 `EXP-TRAV-` 绕不开；另编页面写 `EXP-SIG-` 也不建池，指向未盘点单元的复测会列进 `orphan_probed`；③ 抽样是下限保证而非全站覆盖率，`pool_exhausted` 为真时说明盘点只有这几个页面——报告按 `coverage_note` 如实写，不得写「全站无信号」。整体免测只剩一种：清单无界面/易用/无障碍条目（纯接口批次，`gate.signal_probe.reason=no_page_units`）。真正看过且确认无信号时，这条复测就是「我看过」的凭据。
 
 **反馈对账**：拿到外部反馈/缺陷列表时，先按“类别 → 落在哪个测试维度（positive/boundary/exception/permission/combo/ui_content/usability/accessibility/data_consistency/regression）”做对账表：每条反馈标注“本轮已覆盖（对应 TC/PATH）或未覆盖（归因：路径豁免/控件未盘点/模式未列）”；对账结果并入本批次设计决策——未覆盖高发区按 `methodology.md` 的「异常路径构造四问」「bug 高发模式补集」「支撑设施控件盘点」补设计，或按 `case-data-contract.md` 的 not_applicable 对象形态补举证。报告中呈现时按 `output-templates.md` 的「报告歧义对账」节输出。
 
@@ -224,6 +254,8 @@
 ### 1. 理解输入与建立基线
 
 先复用用户已提供的路径、网址、启动方式、账号角色、环境、变更和授权，避免重复追问。读取可用需求、入口、依赖、测试、CI 和历史缺陷，记录版本/提交、目标环境、角色、外部服务、数据与已知限制。
+
+- **计划前知识查询（主动发现型；已确认项目匹配且配置 `QA_KB_HOME` 时）**：先写“仅凭需求会测什么”，再按 对象+动作+入口 跑 `business_knowledge.py relations-from-kb`，逐条读关系行的 `knowledge_signals[]`（每元素对应一条真实记录，`record_id`/`source_refs` 可回查）：`omitted_conditions` 补边界；`distinct_from` 做不同概念的正常对照；`related_actions` 找同一对象下游读取点；`unknowns`/`verified_on_site=false` 是依据不足信号，先 `read` 回查原文；`relation_type=conflicts_with` 列互斥解释不择一。落点写进现有计划/TC：`来源标识 → 原计划缺什么 → 增删/调整哪个步骤 → 如何区分 → 实际证据或待执行原因`；无关信号注明不采用原因，不机械建例。详见 `references/autonomous-testing.md` 知识信号判读条。
 
 - 有仓库：先做定向只读检查，确认现有框架和命令；无运行目标时推断启动方式，必要时在授权范围内启动。
 - 仅网址：直接做授权黑盒验证，不要求必须先克隆仓库；数据库与源码不可见时明确证据边界。

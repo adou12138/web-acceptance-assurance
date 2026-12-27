@@ -50,7 +50,7 @@
 2. **环境选择拦截**（`smoke_runner.select_smoke_env()` / `personal_config._select_env()`）——`--env` / `WJX_ENV` / 配置 `default_env` 指定的环境**不存在时报错并 exit(2)**，不再回退到第一个环境：静默换环境等于整轮测了另一个环境（域名/账号/租户/数据全不同），产物上看不出来，而跨环境纪律依赖「选中即正确」。未指定环境时仍取第一个（与旧行为一致）。
 3. **覆盖率门禁（反静默缺漏）**（`api_test_runner.coverage_gate()`，收尾阶段）——应测维度由 `applicability.py` 自动推导——**该自动推导只在「生成用例 → `case_runner`」链路成立**（`case_runner.py` 读用例文件里的 `coverage_plan`）；**七步深度流程里自写用例跑 `api_test_runner.py` 时需自行声明 `COVERAGE_PLAN`**，该路径未引入 `applicability`，未声明则门禁打印跳过并返回；**只有 `PASS`/`FAIL`/`PRECONDITION_UNMET` 才算"执行过"**（`PRECONDITION_UNMET` 确实发了请求拿到响应，只是结论既非通过也非失败；不计入会让"跑过但被前置挡住"的维度被误报成覆盖率缺口），`SKIPPED`/`N/A` 不计入已覆盖，杜绝"把没测当成测了"；缺口记 `COV-*`【缺陷(覆盖率缺口)】进台账并高亮，**逐条与维度两级产生**——已生成却未执行的用例在跳过前先记一条（`case_runner._skip_uncovered()`），收尾门禁再兜底整维度缺失，两级不可互相替代；`WJX_STRICT_COVERAGE=1` 升级为 exit(2)；**只锁参与维度**（默认全开后的 `coverage_plan`），不再有「选测」这一档——选测不进分母，等于声明了却不参与。族名与用例维度不一致时（AF1/AF2/AF3 vs 声明 AF）统一走 `case_coverage.dim_matches()`：数字后缀属同族，字母续缀属另一维度，`A` 不会被 `AB` 冒充覆盖。
 
-选测维度本轮零用例时，产物 `uncovered_optional_detail` 逐条给出原因，不只是维度字母：
+兼容字段 `uncovered_optional_detail`：选测档取消后 `optional_plan` 恒为空、通常无条目；若有生成器零产出归因，仍按以下原因分类读取，不只是维度字母：
 
 | 原因 | 含义 | 该怎么读 |
 |---|---|---|

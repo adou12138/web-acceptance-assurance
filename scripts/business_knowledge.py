@@ -9,6 +9,9 @@ import argparse
 import hashlib
 import json
 import sys
+import os
+import re
+import sys
 from pathlib import Path
 
 SCHEMA = "business-knowledge/1"
@@ -157,50 +160,199 @@ def _relation_text(obj, action, entry):
     return head
 
 
+def _norm_kb_text(value):
+    return re.sub(r"\s+", "", str(value or "").lower())
+
+
+def _guardrail_match_for_relation(guard, row):
+    """纯函数判定行动护栏对关系候选的约束：返回 (match_reason 或 None, assertion_blocked)。
+
+    只作约束标注，不判 PASS/FAIL，不改 confirmed/verified_dependency。
+    """
+    hay = _norm_kb_text(" ".join([
+        str(row.get("object") or ""), str(row.get("action") or ""), str(row.get("entry") or ""),
+        str(row.get("relation") or ""), str(row.get("checkable_result") or ""),
+        " ".join(str(x) for x in (row.get("hypotheses") or [])),
+        " ".join(str(x) for x in (row.get("basis") or [])),
+    ]))
+    row_obj = _norm_kb_text(row.get("object"))
+    for term in (guard.get("forbidden_claim_terms") or []):
+        nt = _norm_kb_text(term)
+        if nt and nt in hay:
+            return "forbidden_claim_term:" + str(term), True
+    t_objs = list(guard.get("target_objects") or [])
+    if guard.get("object") and guard.get("object") not in t_objs:
+        t_objs.append(guard.get("object"))
+    t_objs += list(guard.get("target_aliases") or [])
+    blocking = bool(guard.get("blocks_dependency") or guard.get("must_not_assert"))
+    for to in t_objs:
+        nt = _norm_kb_text(to)
+        if not nt or len(nt) < 2:
+            continue
+        in_obj = bool(row_obj and (nt in row_obj or (len(row_obj) >= 2 and row_obj in nt)))
+        in_act_entry = nt in _norm_kb_text(str(row.get("entry") or "") + " " + str(row.get("action") or ""))
+        if (in_obj or in_act_entry) and (blocking or guard.get("guard_action")):
+            return "guard_object_scope", blocking
+    return None, False
+
+
+def _merge_item_extras(row, item):
+    """把适配层带入的反例/正常对照/区分验证/关联入口挂到关系行；无输入时不新增键（兼容旧输出）。"""
+    if row is None or not isinstance(item, dict):
+        return
+    for field in ("counterexamples", "normal_controls"):
+        vals = item.get(field)
+        if not isinstance(vals, list) or not vals:
+            continue
+        dst = row.setdefault(field, [])
+        for v in vals:
+            if not isinstance(v, dict):
+                continue
+            v2 = {k: val for k, val in v.items() if not str(k).startswith("_")}
+            if not str(v2.get("condition") or "").strip() or not str(v2.get("expected") or "").strip():
+                continue
+            v2["observed_result"] = None
+            if v2 not in dst:
+                dst.append(v2)
+    dcs = []
+    if item.get("discriminating_check"):
+        dcs.append(str(item["discriminating_check"]))
+    for x in (item.get("discriminating_checks") or []):
+        if x and str(x) not in dcs:
+            dcs.append(str(x))
+    for x in dcs:
+        if x not in row.setdefault("discriminating_checks", []):
+            row["discriminating_checks"].append(x)
+    for x in (item.get("related_entries") or []):
+        s = str(x or "").strip()
+        if s and s != row.get("entry"):
+            if s not in row.setdefault("related_entries", []):
+                row["related_entries"].append(s)
+    # LH-KB-09：知识信号按记录归属挂到关系行。每元素对应一条知识记录，冲突双方各自成元素，
+    # 不互相覆盖；去重键=记录标识（缺标识时用稳定来源锚点，防误合并）。信号只描述来源状态，
+    # 不改变行的 confirmed/verified_dependency/applicability 结论。
+    for sig in (item.get("knowledge_signals") or []):
+        if not isinstance(sig, dict):
+            continue
+        dst = row.setdefault("knowledge_signals", [])
+        rid = sig.get("record_id")
+        refs = tuple(sorted(str(x) for x in (sig.get("source_refs") or [])))
+        if rid not in (None, ""):
+            key = ("id", rid)
+        elif refs:
+            # 缺标识时用稳定来源锚点合并（施工单 §1.2 认可的合并键）
+            key = ("refs", refs)
+        else:
+            # 无 id 且无锚点：无任何稳定身份可用，禁止合并（防误合并），逐条独立保留
+            key = None
+        if key is not None and any(
+                (("id", s.get("record_id")) if s.get("record_id") not in (None, "")
+                 else (("refs", tuple(sorted(str(x) for x in (s.get("source_refs") or []))))
+                       if (s.get("source_refs") or []) else None)) == key
+                for s in dst):
+            continue
+        dst.append(dict(sig))
+
+
 def discover_relations(facts):
     """E1-02 业务关系发现：按六类来源收集关系候选并保留来源，防止遗失或冒充实证。
 
     输出全部是待确认候选（`verified_dependency=False`）：通用词表方向单列在
     `generic_reminders`，不当作已验证的真实依赖；没有来源的关系不生成。
+
+    可选增量字段（保持旧调用兼容）：
+    - `source_refs`：脱敏后的来源引用（如本地 KB 路径/文档 ID），只作定位，不等于已验证；
+    - `hypothesis`：由知识或观察提出的待验证假设，非事实、非断言；
+    - `condition`/`role`/`terminal`：显式给出的适用范围。显式范围与既有"尚待确认"提示分离：
+      同一 对象+操作+入口+可核对结果 下，显式条件/角色/终端不同则各自成条，不互相覆盖确认状态；
+      未给显式范围的旧输入沿用原四元组去重。同一范围多来源合并引用与依据；若既有已确认来源
+      又有未确认来源，保留冲突标记且不升级为 confirmed。KB 适配默认 confirmed=false。
     """
     facts = facts if isinstance(facts, dict) else {}
     relations, index = [], {}
     provided = []
+    confirm_flags = {}
+
+    def _refs(value):
+        if value in (None, "", [], {}):
+            return []
+        vals = value if isinstance(value, (list, tuple)) else [value]
+        out = []
+        for v in vals:
+            s = str(v or "").strip()
+            if s and s not in out:
+                out.append(s)
+        return out
+
+    def _scope(item):
+        if not isinstance(item, dict):
+            return None
+        sc = {}
+        for k in ("condition", "role", "terminal"):
+            v = item.get(k)
+            if v not in (None, "") and str(v).strip():
+                sc[k] = str(v).strip()
+        return sc or None
 
     def add(source, obj, action="", entry="", condition="", checkable="",
-            basis="", confirmed=False, relation=None):
+            basis="", confirmed=False, relation=None, explicit_scope=None,
+            source_refs=None, hypothesis=None, applicability_hint=None, source_label=None):
         obj = str(obj or "").strip()
         if not obj:
-            return
+            return None
         action = str(action or "").strip()
         entry = str(entry or "").strip()
         condition = str(condition or "").strip() or "本次需求确认该关系适用时"
         checkable = str(checkable or "").strip() or f"在「{entry or '相关入口'}」核对「{obj}」的实际结果"
-        key = (obj, action, entry, checkable)
+        sc = {k: str(v).strip() for k, v in (explicit_scope or {}).items()
+              if v not in (None, "") and str(v).strip()}
+        # 只有显式给出的范围进入分组键；旧输入无显式范围时仍是原四元组去重
+        if sc:
+            key = (obj, action, entry, checkable, tuple(sorted(sc.items())))
+        else:
+            key = (obj, action, entry, checkable)
         row = index.get(key)
         if row is None:
             row = {
                 "id": f"REL-{len(relations) + 1:02d}", "object": obj,
                 "relation": relation or _relation_text(obj, action, entry),
                 "action": action, "entry": entry, "condition": condition,
+                "condition_source": "explicit" if "condition" in sc else "default_hint",
+                "given_condition": sc.get("condition"),
+                "scope": sc,
+                "applicability_hint": applicability_hint,
                 "checkable_result": checkable, "sources": [], "source_labels": [],
-                "basis": [], "applicability": "to_confirm",
-                "verified_dependency": False,
+                "basis": [], "source_refs": [], "hypothesis": None, "hypotheses": [],
+                "confirmation_states": {}, "applicability": "to_confirm",
+                "verified_dependency": False, "confirmation_conflict": False,
                 "note": "待按本次产品能力确认是否适用；不是已验证依赖，也不是缺陷结论",
             }
             relations.append(row)
             index[key] = row
         if source not in row["sources"]:
             row["sources"].append(source)
-            row["source_labels"].append(RELATION_SOURCES[source])
+            row["source_labels"].append(source_label or RELATION_SOURCES[source])
         text = str(basis or "").strip()
         if text and text not in row["basis"]:
             row["basis"].append(text)
-        if confirmed:
-            row["applicability"] = "confirmed"
-            row["status"] = "confirmed_product_knowledge"
-        else:
-            row.setdefault("status", "candidate")
+        for r in _refs(source_refs):
+            if r not in row["source_refs"]:
+                row["source_refs"].append(r)
+        hyp = str(hypothesis or "").strip()
+        if hyp:
+            if hyp not in row["hypotheses"]:
+                row["hypotheses"].append(hyp)
+            if row["hypothesis"] is None:
+                row["hypothesis"] = hyp
+        state = "confirmed" if confirmed else "to_confirm"
+        prev = row["confirmation_states"].get(source)
+        row["confirmation_states"][source] = (
+            "conflict" if prev and prev != state else state)
+        flag = confirm_flags.setdefault(row["id"], {"confirmed": False, "unconfirmed": False})
+        flag["confirmed" if confirmed else "unconfirmed"] = True
+        if applicability_hint is not None and row["applicability_hint"] is None:
+            row["applicability_hint"] = applicability_hint
+        return row
 
     def each(source, value):
         if value in (None, "", [], {}):
@@ -231,7 +383,9 @@ def discover_relations(facts):
         provided.append("requirement")
         add("requirement", req.get("object"), action=req.get("action"), entry=req.get("entry", ""),
             condition=req.get("condition", ""), checkable=req.get("checkable_result", ""),
-            basis="当前需求：" + str(req.get("basis") or req.get("text") or "")[:160])
+            basis="当前需求：" + str(req.get("basis") or req.get("text") or "")[:160],
+            explicit_scope=_scope(req), source_refs=req.get("source_refs"),
+            hypothesis=req.get("hypothesis"))
     elif isinstance(req, list):
         row_items = each("requirement", req)
         for item in row_items:
@@ -241,7 +395,9 @@ def discover_relations(facts):
                 add("requirement", item.get("object"), action=item.get("action"),
                     entry=item.get("entry", ""), condition=item.get("condition", ""),
                     checkable=item.get("checkable_result", ""),
-                    basis="当前需求：" + str(item.get("basis") or item.get("text") or "")[:160])
+                    basis="当前需求：" + str(item.get("basis") or item.get("text") or "")[:160],
+                    explicit_scope=_scope(item), source_refs=item.get("source_refs"),
+                    hypothesis=item.get("hypothesis"))
 
     # 2) 实际页面入口
     for item in each("page_entries", facts.get("page_entries")):
@@ -258,7 +414,9 @@ def discover_relations(facts):
                 condition=item.get("condition") or "实际页面入口可访问且当前角色可见",
                 checkable=item.get("checkable_result") or
                 ("在「" + str(entry) + "」能看到或操作「" + str(obj) + "」的当前状态"),
-                basis="实际页面入口：" + str(entry or obj))
+                basis="实际页面入口：" + str(entry or obj),
+                explicit_scope=_scope(item), source_refs=item.get("source_refs"),
+                hypothesis=item.get("hypothesis"))
 
     # 3) 真实业务数据变化
     for item in each("data_changes", facts.get("data_changes")):
@@ -278,9 +436,13 @@ def discover_relations(facts):
                 ("各适用入口读取到「" + str(obj) + "」变化后的值或明确保持不变"),
                 basis="真实业务数据变化：" + str(obj) + " / " + change
                       + (f"（{item.get('before')} → {item.get('after')}）"
-                         if item.get("before") is not None or item.get("after") is not None else ""))
+                         if item.get("before") is not None or item.get("after") is not None else ""),
+                explicit_scope=_scope(item), source_refs=item.get("source_refs"),
+                hypothesis=item.get("hypothesis"))
 
     # 4) 已确认的产品知识（未确认的仍记为待确认）
+    # KB 适配默认 confirmed=false；只有显式 confirmed=True 且带 evidence 才保留旧确认语义，
+    # 路径/匹配成功/流程审批态/来源引用都不自动升级为已确认或已验证依赖。
     for item in each("product_knowledge", facts.get("product_knowledge")):
         if not isinstance(item, dict):
             continue
@@ -288,20 +450,33 @@ def discover_relations(facts):
         entries = item.get("entries") or ([item.get("entry")] if item.get("entry") else [])
         surface = str(item.get("surface") or item.get("key_paths") or "").strip()
         confirmed = bool(item.get("confirmed") is True and str(item.get("evidence") or "").strip())
+        action = item.get("action") or "相关业务面"
+        explicit_cond = str(item.get("condition") or "").strip()
+        scope = _scope(item)
+        # 实际给出的适用条件（explicit_cond）与默认提示分离：默认提示只写 condition/applicability_hint，
+        # 不进入分组键，也不冒充适用条件。
+        cond_text = explicit_cond or ("该产品知识已确认适用于本次需求" if confirmed else "该产品知识尚待确认是否适用")
+        hint = None if confirmed else "该产品知识尚待确认是否适用：适用条件未核实前只作线索，不作断言依据"
+        refs = item.get("source_refs")
+        hyp = item.get("hypothesis")
         if not entries:
-            add("product_knowledge", obj, action="相关业务面", entry="",
-                condition="该产品知识已确认适用于本次需求" if confirmed else "该产品知识尚待确认是否适用",
-                checkable=item.get("checkable_result") or ("核对「" + str(obj) + "」在本次需求中的实际表现"),
-                basis="产品知识：" + str(obj) + ("（" + surface[:120] + "）" if surface else "")
-                      + ("；已确认依据：" + str(item.get("evidence")) if confirmed else "；未提供已确认依据"),
-                confirmed=confirmed)
+            _r = add("product_knowledge", obj, action=action, entry="",
+                     condition=cond_text,
+                     checkable=item.get("checkable_result") or ("核对「" + str(obj) + "」在本次需求中的实际表现"),
+                     basis="产品知识：" + str(obj) + ("（" + surface[:120] + "）" if surface else "")
+                           + ("；已确认依据：" + str(item.get("evidence")) if confirmed else "；未提供已确认依据"),
+                     confirmed=confirmed, explicit_scope=scope, source_refs=refs,
+                     hypothesis=hyp, applicability_hint=hint, source_label=item.get("source_label"))
+            _merge_item_extras(_r, item)
         for entry in entries:
-            add("product_knowledge", obj, action=item.get("action", "相关业务面"), entry=entry,
-                condition="该产品知识已确认适用于本次需求" if confirmed else "该产品知识尚待确认是否适用",
-                checkable=item.get("checkable_result") or ("核对「" + str(obj) + "」在「" + str(entry) + "」的实际表现"),
-                basis="产品知识：" + str(obj) + " → " + str(entry)
-                      + ("；已确认依据：" + str(item.get("evidence")) if confirmed else "；未提供已确认依据"),
-                confirmed=confirmed)
+            _r = add("product_knowledge", obj, action=action, entry=entry,
+                     condition=cond_text,
+                     checkable=item.get("checkable_result") or ("核对「" + str(obj) + "」在「" + str(entry) + "」的实际表现"),
+                     basis="产品知识：" + str(obj) + " → " + str(entry)
+                           + ("；已确认依据：" + str(item.get("evidence")) if confirmed else "；未提供已确认依据"),
+                     confirmed=confirmed, explicit_scope=scope, source_refs=refs,
+                     hypothesis=hyp, applicability_hint=hint, source_label=item.get("source_label"))
+            _merge_item_extras(_r, item)
 
     # 5) 相关历史缺陷模式（只作风险提示，不是本次缺陷结论）
     for item in each("historical_defects", facts.get("historical_defects")):
@@ -313,13 +488,16 @@ def discover_relations(facts):
         elif isinstance(item, dict):
             obj = item.get("object") or item.get("pattern") or item.get("defect")
             pattern = item.get("pattern") or item.get("defect") or ""
-            add("historical_defects", obj, action=item.get("action", "历史缺陷模式提示"),
+            _r = add("historical_defects", obj, action=item.get("action", "历史缺陷模式提示"),
                 entry=item.get("entry", "相关入口"),
                 condition=item.get("condition") or "该历史模式可能适用于本次变更范围时",
                 checkable=item.get("checkable_result") or
                 "核对本次是否出现同类失效表现（需本次证据，不沿用历史结论）",
                 basis="历史缺陷模式：" + str(pattern or obj)
-                      + ("；入口：" + str(item.get("entry")) if item.get("entry") else ""))
+                      + ("；入口：" + str(item.get("entry")) if item.get("entry") else ""),
+                explicit_scope=_scope(item), source_refs=item.get("source_refs"),
+                hypothesis=item.get("hypothesis"))
+            _merge_item_extras(_r, item)
 
     # 6) 当前操作发现的新状态和新对象
     for item in each("observed_states", facts.get("observed_states")):
@@ -337,7 +515,9 @@ def discover_relations(facts):
                 checkable=item.get("checkable_result") or
                 ("核对新状态「" + str(state) + "」在各适用入口是否一致可见"),
                 basis="当前操作观察：" + str(obj) + " 出现 " + str(state)
-                      + ("（入口：" + str(entry) + "）" if entry else ""))
+                      + ("（入口：" + str(entry) + "）" if entry else ""),
+                explicit_scope=_scope(item), source_refs=item.get("source_refs"),
+                hypothesis=item.get("hypothesis"))
 
     generic = []
     if facts.get("change"):
@@ -352,13 +532,58 @@ def discover_relations(facts):
                 "verified_dependency": False,
             })
 
+    # 确认状态收口：同一分组内既有已确认来源又有未确认来源时保留冲突，不压成已确认
+    for row in relations:
+        fl = confirm_flags.get(row["id"], {})
+        if fl.get("confirmed") and fl.get("unconfirmed"):
+            row["applicability"] = "to_confirm"
+            row["status"] = "candidate"
+            row["confirmation_conflict"] = True
+            row["note"] = ("同一对象/操作/入口/可核对结果与显式范围下既有已确认来源又有未确认来源；"
+                           "保留双方意见，不合并为已确认，需按本次需求核实")
+        elif fl.get("confirmed"):
+            row["applicability"] = "confirmed"
+            row["status"] = "confirmed_product_knowledge"
+            row["confirmation_conflict"] = False
+        else:
+            row["applicability"] = "to_confirm"
+            row["status"] = row.get("status") or "candidate"
+            row["confirmation_conflict"] = False
+        if row.get("given_condition") is None:
+            row["given_condition"] = row.get("scope", {}).get("condition")
+        if row.get("applicability_hint") is None and row["applicability"] != "confirmed":
+            row["applicability_hint"] = "适用条件未给出或尚待确认；需按本次需求核实，不作为已验证依赖"
+
+    guard_list = facts.get("guardrails") or []
+    if isinstance(guard_list, dict):
+        guard_list = [guard_list]
+    for g in guard_list:
+        if not isinstance(g, dict) or g.get("rule_status") == "excluded":
+            continue
+        gid = str(g.get("record_id") or g.get("id") or "")
+        for row in relations:
+            reason, blocked = _guardrail_match_for_relation(g, row)
+            if not reason:
+                continue
+            eg = {
+                "guardrail_id": gid or None, "guard_action": g.get("guard_action"),
+                "blocks_dependency": bool(g.get("blocks_dependency")),
+                "must_not_assert": bool(g.get("must_not_assert")),
+                "match_reason": reason, "claim": str(g.get("claim") or "")[:200],
+            }
+            lst = row.setdefault("guardrail_constraints", [])
+            if eg not in lst:
+                lst.append(eg)
+            if blocked:
+                row["assertion_blocked_by_guardrail"] = True
+
     used = {}
     for row in relations:
         for source in row["sources"]:
             used[source] = used.get(source, 0) + 1
     missing = [{"source": source, "label": label, "reason": "未提供该来源信息"}
                for source, label in RELATION_SOURCES.items() if source not in provided]
-    return {
+    out = {
         "schema": _RELATIONS_SCHEMA, "tool_version": TOOL_VERSION,
         "relations": relations, "count": len(relations),
         "source_coverage": {source: {"label": label, "provided": source in provided,
@@ -370,6 +595,303 @@ def discover_relations(facts):
                    "通用词表方向单列于 generic_reminders 且 verified_dependency=false；"
                    "没有来源的关系不生成；缺来源按 sources_missing 披露。"),
     }
+    if guard_list:
+        out["guardrails_considered"] = sum(1 for g in guard_list if isinstance(g, dict) and g.get("rule_status") != "excluded")
+        out["assertion_blocked_relation_ids"] = [r["id"] for r in relations if r.get("assertion_blocked_by_guardrail")]
+    return out
+
+
+# LH-KB-09 P0-1：两类查询信号白名单。键存在才输出（缺失≠空≠false≠unknown，禁止真值过滤丢 false）。
+_KB_SIGNAL_FIELDS = ("relation_type", "unknowns", "omitted_conditions", "distinct_from",
+                     "related_actions", "verified_on_site", "observed_result")
+
+
+def _knowledge_signal(it):
+    """把一条知识记录的发现/冲突信号压成可归属元素：每元素对应一条真实记录。
+
+    保留：记录标识、kind/basis_type、适用性、作用域、来源锚点及状态（evidence 变化摘要）、
+    六字段（键存在才带，false/空列表/unknown 原样保留）。反例/正常对照/区分验证/关系端点
+    已在 pk 行级映射，此处不复制（已有字段复用）。confirmed/verified_on_site 只说明来源状态，
+    不是本次结论；本函数不产生任何确认升级。
+    """
+    if not isinstance(it, dict):
+        return None
+    sig = {
+        "record_id": it.get("id"),
+        "kind": it.get("kind"),
+        "basis_type": it.get("basis_type"),
+        "applicability": it.get("applicability"),
+        "scope": dict(it.get("scope") or {}),
+        "source_refs": list(it.get("source_refs") or []),
+    }
+    claim = str(it.get("claim") or "").strip()
+    if claim:
+        # 真实记录原文（不截断改写）：同关系行多信号共存时提供可区分内容，无 id/锚点记录的唯一可辨依据
+        sig["claim"] = claim
+    states = sorted({str(e.get("source_state")) for e in (it.get("evidence") or [])
+                     if isinstance(e, dict) and e.get("source_state") not in (None, "unchanged")})
+    if states:
+        sig["source_states"] = states
+    for f in _KB_SIGNAL_FIELDS:
+        if f in it:
+            sig[f] = it[f]
+    return sig
+
+
+def product_knowledge_from_related(envelope, max_items=12):
+    """把共享引擎 related 输出映射为 discover_relations 输入（product_knowledge 与 historical_defects 分流）。
+
+    纪律：
+    - confirmed 恒为 False，标签显式写“知识库增强候选（未确认）”，不冒用“已确认的产品知识”标签；
+    - rule_status=excluded 只进 meta['excluded']（也兼容 related 顶层 excluded 列表），不产生正向候选与 guardrail；
+    - blocks_dependency/must_not_assert 只进 meta['action_guardrails']，不当作正向业务关系混入 pk，
+      由 discover_from_related 标注到受影响关系行的 guardrail_constraints/assertion_blocked_by_guardrail；
+    - kind=counterexample（无阻断标记）只进 meta['counterexamples'] 作反例素材，不转成正向产品规则；
+    - 仅 confirmed_in_source_dataset=true 且源未变化的 failure_pattern 转 meta['historical_defects']（风险提示）；
+      未确认或源已变的失效模式单列 meta['unconfirmed_failure_patterns']，不冒充产品规则。
+    - LH-KB-09：正向候选每条挂 knowledge_signals[]（每元素对应一条知识记录，见 _knowledge_signal）；
+      超出 max_items / 形状非法的未映射记录进 meta['unmapped_records']（标识+原因），不静默消失。
+    """
+    env_obj = envelope or {}
+    meta = {
+        "related_status": env_obj.get("status"),
+        "dataset_id": env_obj.get("dataset_id"),
+        "generation": env_obj.get("generation"),
+        "truncated": bool(env_obj.get("truncated")),
+        "excluded": [], "source_changed_items": [], "held_note": list(env_obj.get("warnings") or []),
+        "action_guardrails": [], "historical_defects": [], "unconfirmed_failure_patterns": [],
+        "counterexamples": [], "unmapped_records": [],
+    }
+    seen_ex = set()
+    for ex in env_obj.get("excluded") or []:
+        if isinstance(ex, dict) and ex.get("id") not in seen_ex:
+            seen_ex.add(ex.get("id"))
+            meta["excluded"].append({"id": ex.get("id"), "exclusion_reason": ex.get("exclusion_reason")})
+    out = []
+    _items = [x for x in (env_obj.get("items") or [])]
+    for _idx, it in enumerate(_items):
+        if not isinstance(it, dict):
+            if it is not None:
+                meta["unmapped_records"].append({"record_id": None, "reason": "条目非对象形状，无法归属"})
+            continue
+        if it.get("rule_status") == "excluded":
+            if it.get("id") not in seen_ex:
+                seen_ex.add(it.get("id"))
+                meta["excluded"].append({"id": it.get("id"), "exclusion_reason": it.get("exclusion_reason")})
+            continue
+        if it.get("blocks_dependency") or it.get("must_not_assert") or it.get("guard_action"):
+            meta["action_guardrails"].append({
+                "record_id": it.get("id"), "object": it.get("object"), "action": it.get("action"),
+                "guard_action": it.get("guard_action") or "must_not_assert",
+                "blocks_dependency": bool(it.get("blocks_dependency")),
+                "must_not_assert": bool(it.get("must_not_assert")),
+                "entry": it.get("entry"), "claim": it.get("claim"),
+                "target_objects": list(it.get("target_objects") or []),
+                "target_aliases": list(it.get("target_aliases") or []),
+                "forbidden_claim_terms": list(it.get("forbidden_claim_terms") or []),
+                "source_refs": list(it.get("source_refs") or []),
+            })
+            continue
+        sc = dict(it.get("scope") or {})
+        changed_states = sorted({e.get("source_state") for e in (it.get("evidence") or [])
+                                 if e.get("source_state") not in (None, "unchanged")})
+        cond_parts = [f"{k}={v}" for k, v in sorted(sc.items()) if v not in (None, "")]
+        if it.get("applicability"):
+            cond_parts.append("applicability=" + str(it.get("applicability")))
+        if changed_states:
+            meta["source_changed_items"].append({"id": it.get("id"), "source_states": changed_states})
+            cond_parts.append("原文指纹/锚点已变化(" + ",".join(changed_states) + ")，须先 read 回读最新原文")
+        if it.get("human_reviews"):
+            cond_parts.append("含本机人工复核意见（仍需核对适用条件）")
+        condition = "；".join(cond_parts) or "适用条件待按本次需求核对"
+        claim = str(it.get("claim") or "").strip()
+        disc = str(it.get("discriminating_check") or "").strip()
+        kind = str(it.get("kind") or "relation")
+        basis_type = str(it.get("basis_type") or "inferred")
+        obj_val = it.get("object") or it.get("term") or ""
+        if not isinstance(obj_val, str):
+            obj_val = str(obj_val)
+
+        if kind == "counterexample":
+            # 反例是用于证伪正向直觉的检验素材，绝不能转成一条正向 product_knowledge 规则
+            meta["counterexamples"].append({
+                "record_id": it.get("id"), "object": obj_val, "action": it.get("action") or "反例核对",
+                "entry": it.get("entry") or "", "condition": condition,
+                "expected": claim,
+                "checkable_result": it.get("checkable_result") or disc or "按反例条件构造数据并回读核对实际结果",
+                "basis_type": basis_type, "source_refs": list(it.get("source_refs") or []),
+            })
+            continue
+
+        if kind == "failure_pattern":
+            is_confirmed_case = (
+                basis_type == "confirmed_defect"
+                and (it.get("confirmed_in_source_dataset") is True or it.get("origin") == "imported_confirmed_defect")
+                and not changed_states and not it.get("migration_hold")
+            )
+            fp_row = {
+                "object": obj_val or "历史失效模式",
+                "pattern": claim,
+                "action": it.get("action") or "历史缺陷模式提示",
+                "entry": it.get("entry") or "相关入口",
+                "condition": condition + "；历史缺陷模式仅作风险回归提示，不作为本次已发生缺陷结论",
+                "checkable_result": it.get("checkable_result") or disc or "核对本次是否出现同类失效表现（需本次证据）",
+                "source_refs": list(it.get("source_refs") or []),
+                "hypothesis": claim + ("；最有区分度一步验证：" + disc if disc else ""),
+            }
+            if is_confirmed_case:
+                meta["historical_defects"].append(fp_row)
+            else:
+                meta["unconfirmed_failure_patterns"].append({"id": it.get("id"), "reason": "未达确认条件或源已变化，不进 historical_defects", "object": obj_val})
+            continue
+
+        hyp_text = f"[增强候选 {kind}/{basis_type}] {claim}"
+        if it.get("exclusion_reason"):
+            hyp_text += "；排除理由：" + str(it.get("exclusion_reason"))
+        if disc:
+            hyp_text += "；最有区分度一步验证：" + disc
+        pk = {
+            "object": obj_val,
+            "action": it.get("action") or "相关业务操作",
+            "entry": it.get("entry") or "",
+            "condition": condition,
+            "checkable_result": it.get("checkable_result") or disc or "回读 source_refs 原文核对本次适用条件",
+            "hypothesis": hyp_text,
+            "source_refs": list(it.get("source_refs") or []),
+            "confirmed": False,
+            "source_label": "知识库增强候选（未确认）",
+        }
+        if sc.get("role") not in (None, ""):
+            pk["role"] = str(sc["role"])
+        if sc.get("platform") not in (None, ""):
+            pk["terminal"] = str(sc["platform"])
+        if it.get("counterexamples"):
+            pk["counterexamples"] = [dict(x) for x in it.get("counterexamples") if isinstance(x, dict)]
+        if it.get("normal_controls"):
+            pk["normal_controls"] = [dict(x) for x in it.get("normal_controls") if isinstance(x, dict)]
+        _dcs = []
+        if it.get("discriminating_check"):
+            _dcs.append(str(it["discriminating_check"]))
+        for _x in (it.get("discriminating_checks") or []):
+            if _x and str(_x) not in _dcs:
+                _dcs.append(str(_x))
+        if _dcs:
+            pk["discriminating_checks"] = _dcs
+        _entries = []
+        for _x in ([it.get("entry")] if it.get("entry") else []) + list(it.get("read_entries") or []):
+            if _x and str(_x) not in _entries:
+                _entries.append(str(_x))
+        _rel_ent = [x for x in _entries if x != pk["entry"]]
+        if _rel_ent:
+            pk["related_entries"] = _rel_ent
+        sig = _knowledge_signal(it)
+        if sig is not None:
+            pk["knowledge_signals"] = [sig]
+        out.append(pk)
+        if len(out) >= max_items:
+            # 超限未映射记录不静默消失：记录标识与原因（截断由结果级 truncated 汇总）
+            for rest_it in _items[_idx + 1:]:
+                if isinstance(rest_it, dict):
+                    meta["unmapped_records"].append({
+                        "record_id": rest_it.get("id"),
+                        "reason": f"超出 max_items={max_items} 截断，未参与本次候选",
+                    })
+            break
+    return out, meta
+
+
+def related_from_engine(object_q, kb_root=None, action=None, entry=None, limit=8, home=None, project=None):
+    """通过本机 H/kb.py 只读子进程取 related；不联网、不发接口请求，不导入 R 内核。"""
+    import subprocess
+    raw_home = str(home if home is not None else (os.environ.get("QA_KB_HOME") or "")).strip()
+    if not raw_home:
+        raise ValueError("未配置有效 QA_KB_HOME 或 --home，无法读取共享增强引擎")
+    h = Path(raw_home).resolve()
+    if not (h / "kb.py").is_file():
+        raise ValueError("未配置有效 QA_KB_HOME 或 --home，无法读取共享增强引擎")
+    if not kb_root and not project and not (os.environ.get("KB_PATH") or "").strip():
+        raise ValueError("需显式给 --kb/KB_PATH 或 --project，禁止隐式查其它项目专属库")
+    argv = [str(h / "kb.py"), "related", "--object", str(object_q), "--limit", str(int(limit))]
+    if action:
+        argv += ["--action", str(action)]
+    if entry:
+        argv += ["--entry", str(entry)]
+    if kb_root:
+        argv += ["--kb", str(kb_root)]
+    if project:
+        argv += ["--project", str(project)]
+    env = dict(os.environ)
+    env["QA_KB_ENGINE_KERNEL"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
+    r = subprocess.run([sys.executable, "-B"] + argv, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", env=env, timeout=60)
+    try:
+        env_obj = json.loads(r.stdout)
+    except ValueError as exc:
+        raise ValueError("共享引擎 related 未输出有效 JSON（rc=%d）：%s" % (r.returncode, r.stderr[:160])) from exc
+    if not isinstance(env_obj, dict) or env_obj.get("schema") != "kb-query/1":
+        raise ValueError("共享引擎 related 协议非 kb-query/1")
+    return env_obj
+
+
+def discover_from_related(object_q, related_envelope=None, kb_root=None, action=None, entry=None,
+                          home=None, facts=None, limit=8):
+    """related → product_knowledge → discover_relations 候选回放/探索适配（只返回既有 relations 结果+适配说明）。"""
+    env_obj = related_envelope if related_envelope is not None else related_from_engine(
+        object_q, kb_root=kb_root, action=action, entry=entry, limit=limit, home=home)
+    pk, meta = product_knowledge_from_related(env_obj, max_items=limit * 2)
+    merged_facts = dict(facts or {})
+    base_pk = list(merged_facts.get("product_knowledge") or [])
+    merged_facts["product_knowledge"] = base_pk + pk
+    base_hd = list(merged_facts.get("historical_defects") or [])
+    if base_hd or meta["historical_defects"]:
+        merged_facts["historical_defects"] = base_hd + meta["historical_defects"]
+    # 独立 kind=counterexample 项挂到对象相交的正向候选上（对象不相交时单列 kb_enrichment.counterexample_inputs 与下列清单）
+    standalone_ce_used = []
+    for ce in meta["counterexamples"]:
+        co = str(ce.get("object") or "").strip()
+        matched_any = False
+        for pitem in pk:
+            po = str(pitem.get("object") or "").strip()
+            if co and po and (co in po or (len(po) >= 2 and po in co)):
+                pitem.setdefault("counterexamples", []).append({
+                    "condition": ce.get("condition") or "满足该候选触发条件时",
+                    "expected": ce.get("expected"), "basis_type": ce.get("basis_type") or "inferred",
+                    "source_note": "来自独立 counterexample 候选 " + str(ce.get("record_id")),
+                })
+                matched_any = True
+        if matched_any:
+            standalone_ce_used.append(ce.get("record_id"))
+    base_g = list(merged_facts.get("guardrails") or [])
+    merged_facts["guardrails"] = base_g + meta["action_guardrails"]
+    result = discover_relations(merged_facts)
+    backlinks = env_obj.get("rule_backlinks") or []
+    result["kb_enrichment"] = {
+        "status": env_obj.get("status"), "dataset_id": env_obj.get("dataset_id"),
+        "generation": env_obj.get("generation"), "product_knowledge_inputs": len(pk),
+        "historical_defect_inputs": len(meta["historical_defects"]),
+        "excluded_by_rule_status": meta["excluded"], "source_changed_items": meta["source_changed_items"],
+        "action_guardrails": meta["action_guardrails"],
+        "unconfirmed_failure_patterns": meta["unconfirmed_failure_patterns"],
+        "standalone_counterexamples": meta["counterexamples"],
+        "standalone_counterexample_record_ids_matched": standalone_ce_used,
+        "assertion_blocked_relation_ids": list(result.get("assertion_blocked_relation_ids") or []),
+        "all_candidates_not_confirmed": True,
+        # LH-KB-09 结果级：截断、未映射清单、反链摘要（反链只是溯源索引，不是业务关系，不进 relations）
+        "truncated": meta.get("truncated", False),
+        "unmapped_records": meta["unmapped_records"],
+        "rule_backlinks_summary": {
+            "count": len(backlinks),
+            "note": "规则反链是溯源反向索引，不是关系候选，不计入 relations",
+            "sample": [
+                {"source": b.get("source"), "id": b.get("id"), "rel_path": b.get("rel_path")}
+                for b in backlinks[:5] if isinstance(b, dict)
+            ],
+        },
+    }
+    return result
+
 
 
 def main(argv=None):
@@ -396,6 +918,16 @@ def main(argv=None):
     d = sub.add_parser("relations", help="从六类来源发现待确认业务关系候选（保留来源）")
     d.add_argument("--input", required=True, help="关系来源 JSON 文件")
     d.add_argument("--out")
+    e_kb = sub.add_parser("relations-from-kb", help="调用共享引擎 related 并接入 discover_relations（全部候选、不确认）")
+    e_kb.add_argument("--object", required=True)
+    e_kb.add_argument("--action", default=None)
+    e_kb.add_argument("--entry", default=None)
+    e_kb.add_argument("--kb", default=None)
+    e_kb.add_argument("--project", default=None)
+    e_kb.add_argument("--home", default=None)
+    e_kb.add_argument("--limit", type=int, default=8)
+    e_kb.add_argument("--facts", default=None, help="可选：额外六类来源 facts JSON 文件（合并传入，不建台账）")
+    e_kb.add_argument("--out")
     args = ap.parse_args(argv)
     try:
         if args.cmd == "select":
@@ -428,6 +960,20 @@ def main(argv=None):
                                     json.loads(args.entries) if args.entries.strip().startswith("[") else args.entries.split(","), obs)
         elif args.cmd == "relations":
             result = discover_relations(json.loads(Path(args.input).read_text(encoding="utf-8-sig")))
+        elif args.cmd == "relations-from-kb":
+            extra_facts = json.loads(Path(args.facts).read_text(encoding="utf-8-sig")) if args.facts else None
+            env_obj = related_from_engine(args.object, kb_root=args.kb, action=args.action, entry=args.entry,
+                                          limit=args.limit, home=args.home, project=args.project)
+            if env_obj.get("status") not in ("ok", "partial"):
+                result = {"schema": _RELATIONS_SCHEMA, "status": env_obj.get("status"),
+                          "kb_enrichment": {"related_status": env_obj.get("status"),
+                                            "enrichment_state": env_obj.get("enrichment_state"),
+                                            "warnings": env_obj.get("warnings", [])},
+                          "relations": [], "count": 0,
+                          "limits": "增强层未就绪或未命中时不虚构关系；原文查询仍可正常使用。"}
+            else:
+                result = discover_from_related(args.object, related_envelope=env_obj, action=args.action,
+                                               entry=args.entry, facts=extra_facts, limit=args.limit)
         else:
             ap.print_help()
             return 2

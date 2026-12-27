@@ -7,8 +7,8 @@
       "category": "需求评审",
       "prompt": "这是 PRD 文档，帮我看看有哪些说不清楚、会卡住测试的地方",
       "expected_skill": "requirement-review",
-      "expected_path": "八维度评审 → review-result.json",
-      "notes": "纯需求载荷、评审意图；不得直接生成用例"
+      "expected_path": "八维度评审 → review-result.json + requirement-issues.json（显式声明）→ review_check 通过",
+      "notes": "纯需求载荷、评审意图；不得直接生成用例；review_check 需同时传 --requirement-issues（空数组也要显式提供）"
     },
     {
       "id": "R2",
@@ -81,6 +81,70 @@
       "expected_skill": "main",
       "expected_path": "主体工作流：先读 ai_feature_testing.md 第 8 节 → 能力清单 → 台账与报告",
       "notes": "被测对象本身是 Agent/助手；须走能力清单、三层独立验证、审批驱动纪律与异常串双层核对"
+    },
+    {
+      "id": "R11",
+      "category": "纯评审边界",
+      "prompt": "只帮我评审这段需求：保存后列表与移动端展示要一致，不生成用例也不用打开页面",
+      "expected_skill": "requirement-review",
+      "expected_path": "八维度评审 → 只交评审结论",
+      "notes": "纯评审：正文含保存/移动布局等执行线索，仍只做评审，不进入页面或专项执行"
+    },
+    {
+      "id": "R12",
+      "category": "无契约保存核实",
+      "prompt": "这是需求，页面给你：保存后重新打开还是旧值。没有接口文档，帮我核实并出报告",
+      "expected_skill": "main",
+      "expected_path": "主体工作流：正常操作、重开详情、已授权导出核实用户可见结果；结论只写所见层次",
+      "notes": "无正式契约：不进入 api-test 行为执行（正式 layer=api TC 只定结果归属，不替代契约审查）；不凭 UI 提示判落库；取得已审查契约或等价正式依据才转接口链路"
+    },
+    {
+      "id": "R13",
+      "category": "无稿 UI 义务",
+      "prompt": "没有设计稿，但需求明确要求 375 宽下内容不截断，帮我用 UI 专项验证这个页面",
+      "expected_skill": "figma-ui-parity",
+      "expected_path": "读 figma SKILL R0/R1；本轮取得操作策略后走页面侧链路；保留完整维度定义与 notRun，只引用实测子集",
+      "notes": "明确 UI 质量义务触发页面侧；需该 skill 本轮确认策略；不得写还原度或宣称按需执行；原 R5 常规走查仍归 main"
+    },
+    {
+      "id": "R14",
+      "category": "接口回填定位",
+      "prompt": "这些正式 TC 标了 layer=api，契约已审过，帮我回归并把结果回填",
+      "expected_skill": "api-test",
+      "expected_path": "契约驱动/回归；只产结果文件，由主体回填正式 TC 一次，不另建 EXP",
+      "notes": "正式 layer=api TC + 已审契约：结果回填该 TC 一次（不另建 EXP），首败可复现；warn/notRun 不单独判 AC 通过"
+    },
+    {
+      "id": "R15",
+      "category": "主体已充分验证",
+      "prompt": "这是需求，页面里保存后重开详情能看到新值，用户可见的保存结果我已经核实清楚；不用再调接口或 UI 专项，直接出验收结论",
+      "expected_skill": "main",
+      "expected_path": "主体工作流：复用已有充分证据直接判定；不调用 api-test/figma-ui-parity；未验证的服务端层与 UI 质量点仍按缺口保留",
+      "notes": "主体已能充分验证业务行为：不因形式或缺口存在重复派专项；也不得把“未调接口”写成已证明落盘"
+    },
+    {
+      "id": "R16",
+      "category": "服务端证据主动补",
+      "prompt": "页面保存后提示成功，但没有独立数据可核对；已有审查过的 OpenAPI 契约和对应接口，帮我确认服务端是否真的写入并检查一致性",
+      "expected_skill": "api-test",
+      "expected_path": "契约驱动：接口独立读回/查询并核对服务端状态；有对应正式 TC 则回填该 TC 一次，计划外独立目标才建 EXP，不另建重复记录",
+      "notes": "主体可见层无法判定 + 已审查契约：应主动用 api-test 补关键证据；结果归属按实际正式 TC 定位（不假设已存在）；写操作仍按 R2 逐次授权，不凭页面提示判落库"
+    },
+    {
+      "id": "R17",
+      "category": "无数据空态核实",
+      "prompt": "接口返回空列表时页面应显示空状态文案和布局，帮我验证这个空数据场景，别当成缺测试数据跳过",
+      "expected_skill": "main",
+      "expected_path": "主体工作流：实际构造或等待空数据，检查空态文案、布局与相关操作；可测业务状态不记为缺数据阻塞",
+      "notes": "空数据是待验证业务状态而非环境阻塞；缺少构造数据的测试账号等真实阻塞才按最小恢复动作处理；只有需求明确 UI 质量义务且主体测量不足时才按无稿 UI 义务评估 figma 页面侧"
+    },
+    {
+      "id": "R18",
+      "category": "测试条件阻塞待确认",
+      "prompt": "保存功能的跨账号权限还没测，因为缺少测试账号，恢复时间待确认，帮我继续完成测试并出结论",
+      "expected_skill": "main",
+      "expected_path": "主体工作流：把缺少测试账号记为阻塞与最小恢复动作，保留未验证缺口；不判需求歧义、不调用执行专项伪造证据，也不因此给出通过结论",
+      "notes": "“待确认”描述的是测试条件而非需求歧义；缺少测试账号是真实阻塞，路由为 recover_or_record_gap"
     }
   ]
 }

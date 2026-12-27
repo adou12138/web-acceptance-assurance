@@ -35,6 +35,7 @@
 4. 题型知识、帮助中心、历史 TAPD 需求等非契约类领域事实，直接调用已注册的领域知识库检索 skill（本文以 `wjx-knowledge-base` 为例）检索，不在本包复制其内容；
 5. 语义向量索引由使用者手动重建（见该 skill 文档）；新鲜度用 `scripts/kb_freshness.py` 检查——**主判据是源-索引漂移**（源文件比索引新才算 stale），墙钟年龄与站点快照 `crawled_at` 只作"数据截至"展示、不参与判定。该检查是建议性的（fail open）：失败或 stale 都不阻断契约定位，只在报告注明"语义通道未更新"并退回关键词通道。
 6. **原文为准，蒸馏只作索引**：`distilled/rules/` 摘要可能与 ShowDoc 原文有偏差（曾出现把响应字段列为"必填参数"、参数表留"待契约补全"占位的情况），凡判定、断言与用例约束必须回到 `showdoc_api_docs/` 原文复核；发现摘要与原文不一致时，作为 KB 质量问题单独记录并反馈维护者，不静默采用任一方。
+7. **统一契约定位（`kb_load_contract.select_contracts`，CLI / `flow.py --action` / `scripts/kb_query.py contract` 同一实现）**：有 `showdoc_api_docs/manifest.json` 时按 `action` 字符串精确匹配，核文件存在、路径仍在 showdoc 目录、标题/正文与目标对应；多版本未按显式条件消歧时列候选（ambiguous），不取首项、不合并；目录页、业务流程、蒸馏规则、接口关系与向量摘要永不作为契约候选。无清单的旧库/通用契约目录保留文件名匹配并排除上述非契约来源目录。检索命中不等于文档审查通过，也不授权执行；未确定契约只披露，不放宽 R1/R2，不联网补资料。非契约类领域事实可用本地只读入口 `python scripts/kb_query.py --kb <KB_ROOT> search|route|resolve|read`（或已注册的 `wjx-knowledge-base`）检索，记录来源与时效。
 
 ## 2. 审查清单（逐项打勾，命中问题挂到维度）
 

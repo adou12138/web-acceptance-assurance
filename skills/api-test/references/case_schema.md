@@ -22,7 +22,7 @@
   "op_type": "创建",
   "is_intl": false,
   "coverage_plan": ["A","B","C","D","H","K","Y","AE","AB","AC"],
-  "optional_plan": ["E","F","G","I","J","L","N","Q","V","W","AD"],
+  "optional_plan": [],
   "na_proofs": [{"dim":"AA","reason":"创建接口无列表数据，分页筛选不适用"}],
   "matched_patterns": [{"id":"P07","name":"空值被错误接受或错误拒绝","dimension":"B","cases":20}],
   "base_params": {"creater":"admin","title":"春季活动主页","page_type":0,"publish":true, "...": "..."},
@@ -30,8 +30,8 @@
 }
 ```
 
-- `coverage_plan`：**必测**维度，执行时自动装进 `COVERAGE_PLAN`，覆盖率门禁据此拦截缺口。
-- `optional_plan`：建议覆盖的选测维度，**不进硬门禁**（避免选测项没用例刷出假警报）。
+- `coverage_plan`：本轮**参与判定**的维度（默认全开），执行时自动装进 `COVERAGE_PLAN`，覆盖率门禁据此拦截缺口。
+- `optional_plan`：兼容字段，当前恒为空数组（选测档已取消；旧版选测维度不再另列，不适用理由看 `na_proofs`）。
 - `na_proofs`：不适用维度的自动证明（第 1.5 步要求"N/A 必须列出证明已判断"）。
 - `method` / `body_kind` / `content_type` / `raw_body_field` / `response_kind` / `param_locations`：**请求形态**，全部「非默认才写」——纯 POST + JSON + 全 body 的契约不会出现这些键（`cases_hash` 是整份文档的哈希，多写一个默认值键会让所有已批准套件与回归基线失效）。
   - `method`：`GET/POST/PUT/DELETE/PATCH/HEAD/OPTIONS`，缺省 POST；

@@ -73,20 +73,21 @@ _CONCLUSION_FIELDS = ("title", "summary", "conclusion", "note")
 
 
 def scan_restore_claims(report):
-    """无设计稿时，报告标题/结论不得出现「还原度」。
+    """未确认提供设计稿时，报告标题/结论不得出现「还原度」。
 
-    只在 meta.designProvided is False 时启用：None/True 表示未提供该事实、
-    或确有设计稿，此时不做断言（避免误伤有设计稿的还原度报告）。这是机械
-    门禁，不依赖 agent 自觉——缺设计稿的走查报告一旦写「还原度」，
-    读者会误以为做过设计稿比对。
+    只有 meta.designProvided 为布尔 True 才视为确有设计稿；False、缺失、字符串
+    "false"/"true" 等非布尔 true 状态都不得作出还原度结论（未知状态仍可生成普通
+    页面走查报告，只要不宣称还原度）。这是机械门禁，不依赖 agent 自觉——缺设计稿
+    的走查报告一旦写「还原度」，读者会误以为做过设计稿比对。
     """
     if not isinstance(report, dict):
         return {"checked": 0, "flagged": [], "pass": True}
     meta = report.get("meta")
-    if not isinstance(meta, dict) or meta.get("designProvided") is not False:
+    if isinstance(meta, dict) and meta.get("designProvided") is True:
         return {"checked": 0, "flagged": [], "pass": True}
     flagged, checked = [], 0
-    targets = [("meta." + f, meta.get(f)) for f in _CONCLUSION_FIELDS]
+    meta_values = meta if isinstance(meta, dict) else {}
+    targets = [("meta." + f, meta_values.get(f)) for f in _CONCLUSION_FIELDS]
     targets += [(f, report.get(f)) for f in _CONCLUSION_FIELDS]
     for field, value in targets:
         if not isinstance(value, str) or not value.strip():

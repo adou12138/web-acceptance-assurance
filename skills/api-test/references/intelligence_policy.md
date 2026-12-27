@@ -96,7 +96,7 @@ environment.type == "test"      且     environment.write_enabled == true
 ## 6. 覆盖率门禁（反静默缺漏）
 
 - 门禁的"应测维度"来自 `case_generator` 自动推导的 `coverage_plan`，不再依赖人手声明；
-- 只锁**必测**维度；选测维度放 `optional_plan`，不进硬门禁（防假警报）；
+- 只锁**参与判定**的维度（默认全开）；选测档已取消，`optional_plan` 仅保留空数组兼容旧读取；
 - **只有 `PASS` / `FAIL` / `PRECONDITION_UNMET` 才算"执行过"**：后者确实请求并收到响应，但前置条件未满足，不表示通过；`SKIPPED` / `N/A` 不计入已覆盖，避免把"没测"当成"测了"；
 - 缺口记为 `COV-` 前缀的【缺陷(覆盖率缺口)】进入台账并高亮，分两级产生：
   - **逐条级**（`case_runner._skip_uncovered()`）：用例已生成却未执行时，跳过前先记 `COV-<用例id>`；
@@ -118,7 +118,7 @@ L4 并发、事件和页面基线 → L5 历史缺陷回归。
 
 `plan.md` 的渲染可独立重跑：`scripts/plan_render.py --plan intelligent_test_plan.json --cases generated_cases.json --contract-path <契约路径> --out plan.md`——`--contract-path` 仅把契约路径展示进计划里便于对照，不参与解析；省略 `--out` 则打印到 stdout。
 
-**待确认问题**由既有素材汇总而成，不新增事实：`blocked`（阻塞项）、`inferred_items`（低置信度字段）、`dependency_unknowns`（依赖定不位）、`uncovered_optional_detail`（选测零产出原因）、`payload_skipped`（被排除的安全载荷）。执行前处理这页清单，比跑完再返工便宜。
+**待确认问题**由既有素材汇总而成，不新增事实：`blocked`（阻塞项）、`inferred_items`（低置信度字段）、`dependency_unknowns`（依赖定不位）、`uncovered_optional_detail`（兼容旧字段；选测档取消后通常为空）、`payload_skipped`（被排除的安全载荷）。执行前处理这页清单，比跑完再返工便宜。
 
 **显式依赖的取数纪律**（`scripts/dependency_scan.py`，契约通道）：
 

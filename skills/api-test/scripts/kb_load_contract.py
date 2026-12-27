@@ -104,6 +104,203 @@ def find_by_vector_index(kb_root, token):
     return hits
 
 
+_NON_CONTRACT_DIRS = {"distilled", "business_flows", "api_relations", "wjx_help",
+                      "tapd_launched", "wjx_site", "_vector_index"}
+
+
+def _safe_under(base, path):
+    try:
+        base_r = os.path.realpath(base)
+        return os.path.commonpath([base_r, os.path.realpath(path)]) == base_r
+    except (OSError, ValueError):
+        return False
+
+
+def _legacy_contract_hits(kb_root, token):
+    """无 showdoc 清单的旧库/普通契约目录：只按文件名匹配，且排除已知非契约来源目录。
+
+    目录页、蒸馏规则、业务流程、接口关系与向量摘要不能再被当作契约候选。
+    """
+    out = []
+    for p in find_by_filesystem(kb_root, token):
+        rel = os.path.relpath(p, kb_root).replace(os.sep, "/")
+        parts = rel.split("/")
+        proj = parts[1:] if parts and parts[0] == "project" else parts
+        if proj and proj[0] in _NON_CONTRACT_DIRS:
+            continue
+        if any(seg in _EXCLUDE_DIRS for seg in parts):
+            continue
+        out.append(os.path.normpath(p))
+    return sorted(set(out))
+
+
+def select_contracts(kb_root, action=None, keyword=None):
+    """统一的接口契约定位（CLI、flow.resolve_contract_from_kb、kb_query contract 共用）。
+
+    规则：
+    - 有 `showdoc_api_docs/manifest.json`：按清单选择。action 模式只认 manifest 的
+      `action` 字符串精确匹配；校验文件存在、真实路径仍在 showdoc 目录内、标题/正文
+      与目标对应（标题带其它 action 编号时拒绝）。多份候选不取首项、不合并 → ambiguous。
+      目录页、业务流程、蒸馏规则、接口关系、向量摘要永不作为契约候选。
+    - 无 manifest 的旧库/通用契约目录：保留文件名匹配，但排除上述非契约来源目录。
+    返回 dict：status(ok|ambiguous|no_match|partial|unavailable)、candidates、
+    warnings、advisory、truncated、collected_at。检索命中不等于文档审查通过或授权执行。
+    """
+    result = {"status": "no_match", "candidates": [], "warnings": [],
+              "advisory": "契约定位只给候选与定位依据，不等于文档审查通过，也不授权执行；"
+                          "蒸馏摘要、流程、关系与向量摘要不能替代契约原文。",
+              "truncated": False, "collected_at": None}
+    token = str(action if action not in (None, "") else (keyword if keyword not in (None, "") else "")).strip()
+    if not token:
+        result["warnings"].append("未提供 action 或 keyword")
+        result["status"] = "unavailable"
+        return result
+    root = os.path.abspath(str(kb_root))
+    src_dir = os.path.join(root, "project", "showdoc_api_docs")
+    if not os.path.isdir(src_dir):
+        alt = os.path.join(root, "showdoc_api_docs")
+        src_dir = alt if os.path.isdir(alt) else None
+    manifest = os.path.join(src_dir, "manifest.json") if src_dir else None
+    action_mode = action not in (None, "")
+
+    if src_dir and manifest and os.path.isfile(manifest):
+        try:
+            with open(manifest, "r", encoding="utf-8-sig") as fh:
+                mf = json.load(fh)
+        except Exception as exc:  # noqa: BLE001
+            result["status"] = "partial"
+            result["warnings"].append("showdoc manifest 不可读（%s）；不退回模糊选择" % exc)
+            return result
+        docs = mf.get("docs") if isinstance(mf, dict) else None
+        if not isinstance(docs, list):
+            result["status"] = "partial"
+            result["warnings"].append("showdoc manifest 缺少 docs 数组；不退回模糊选择")
+            return result
+        if isinstance(mf, dict) and mf.get("generated_at"):
+            result["collected_at"] = str(mf.get("generated_at"))
+        matches, missing = [], []
+        for d in docs:
+            if not isinstance(d, dict):
+                continue
+            if action_mode:
+                if str(d.get("action") or "").strip() != token:
+                    continue
+            else:
+                hay = " ".join(str(d.get(k) or "") for k in ("title", "action", "id", "category")).lower()
+                if token.lower() not in hay:
+                    continue
+            did = str(d.get("id") or "")
+            file_rel = str(d.get("file") or "").strip()
+            if not file_rel:
+                missing.append(did)
+                continue
+            if os.path.isabs(file_rel):
+                result["warnings"].append("manifest 条目 %s 的 file 是绝对路径，已拒绝" % did)
+                continue
+            p = os.path.normpath(os.path.join(src_dir, file_rel))
+            if not _safe_under(src_dir, p):
+                result["warnings"].append("manifest 条目 %s 的 file 越出 showdoc_api_docs，已拒绝" % did)
+                continue
+            if not os.path.isfile(p):
+                missing.append(did)
+                result["warnings"].append("manifest 条目 %s 的文件不存在：%s" % (did, file_rel))
+                continue
+            title = str(d.get("title") or "")
+            needs_review = False
+            basis = []
+            if action_mode:
+                title_ids = re.findall(r"\[(\d{4,})\]", title)
+                if title_ids and token not in title_ids:
+                    result["warnings"].append(
+                        "manifest 条目 %s 标题编号 %s 与 action=%s 不一致，不自动选作契约"
+                        % (did, ",".join(title_ids), token))
+                    continue
+                title_has = token in title
+                name_has = token in os.path.basename(p)
+                body_has = False
+                if not (title_has or name_has):
+                    try:
+                        with open(p, "r", encoding="utf-8", errors="replace") as fh:
+                            body = fh.read()
+                        body_has = token in body
+                    except OSError as exc:  # noqa: BLE001
+                        result["warnings"].append("契约文件读取失败 %s：%s" % (did, exc))
+                        missing.append(did)
+                        continue
+                if title_has:
+                    basis.append("title")
+                if name_has:
+                    basis.append("filename")
+                if body_has:
+                    basis.append("body")
+                if not basis:
+                    needs_review = True
+                    basis.append("manifest.action")
+                    result["warnings"].append(
+                        "manifest 条目 %s 的标题/文件名/正文均未出现 action=%s，已标 needs_review" % (did, token))
+                basis.insert(0, "manifest.action")
+            else:
+                hay_t = title.lower()
+                basis.append("title" if token.lower() in hay_t else "keyword")
+            matches.append({
+                "path": p, "id": did or None, "title": title, "action": d.get("action") or None,
+                "category": d.get("category") or None,
+                "match_basis": "+".join(basis), "needs_review": needs_review,
+                "rel_path": os.path.relpath(p, root).replace(os.sep, "/"),
+            })
+        matches.sort(key=lambda c: (c["path"], c["id"] or ""))
+        if len(matches) > 50:
+            result["truncated"] = True
+            matches = matches[:50]
+        result["candidates"] = matches
+        if matches:
+            if len(matches) == 1:
+                result["status"] = "ok"
+                result["candidates"][0]["resolution"] = "selected"
+                result["candidates"][0]["match_basis"] = matches[0]["match_basis"]
+            else:
+                result["status"] = "ambiguous"
+                for c in result["candidates"]:
+                    c["resolution"] = "candidate"
+                result["advisory"] = (
+                    "命中 %d 份契约候选，不取首项、不合并；请按显式版本/分类/action 条件消歧后再用，"
+                    "定位本身不等于文档审查通过或授权执行。" % len(matches))
+        else:
+            result["status"] = "partial" if missing else "no_match"
+            if missing:
+                result["warnings"].append("清单中有匹配条目但文件缺失或不可读（%d 项），未自动改用模糊候选" % len(missing))
+            else:
+                result["warnings"].append(
+                    "showdoc 契约清单中未找到精确匹配的契约%s"
+                    % ("（action=%s）" % token if action_mode else "（keyword=%s）" % token))
+        return result
+
+    # 无 showdoc 清单（旧库或通用契约目录）：文件名匹配，排除非契约来源
+    hits = _legacy_contract_hits(root, token)
+    cands = [{
+        "path": p, "id": None, "title": os.path.basename(p), "action": action or None,
+        "category": None, "match_basis": "legacy_filename", "needs_review": False,
+        "rel_path": os.path.relpath(p, root).replace(os.sep, "/"),
+    } for p in hits]
+    if len(cands) > 50:
+        result["truncated"] = True
+        cands = cands[:50]
+    result["candidates"] = cands
+    if len(cands) == 1:
+        result["status"] = "ok"
+        cands[0]["resolution"] = "selected"
+    elif len(cands) > 1:
+        result["status"] = "ambiguous"
+        for c in cands:
+            c["resolution"] = "candidate"
+        result["advisory"] = ("按文件名命中 %d 份候选（无清单可核对契约性质），不自动取首项、不合并；"
+                              "请显式选择并核验其为接口契约原文。" % len(cands))
+    else:
+        result["status"] = "no_match"
+        result["warnings"].append("未按文件名找到匹配的契约文档")
+    return result
+
+
 def extract_endpoints(md_text):
     """从契约 markdown 提取『接口地址』实际 URL。
 
@@ -245,26 +442,27 @@ def main():
         sys.exit(2)
     print("== 使用 KB 根目录（来源：%s）: %s ==" % (src, kb_root))
 
-    # 1) 优先文件系统精确匹配
-    fs_hits = find_by_filesystem(kb_root, token)
-    fs_norm = {os.path.normpath(p) for p in fs_hits}
+    # 统一契约选择（与 flow.resolve_contract_from_kb / kb_query contract 共用同一函数）：
+    # 有 showdoc 清单按 action/keyword 精确选，排除流程/蒸馏/关系/向量摘要；无清单走文件名兼容但排除非契约来源。
+    if args.action:
+        sel = select_contracts(kb_root, action=args.action)
+    else:
+        sel = select_contracts(kb_root, keyword=args.keyword)
+    for w in sel.get("warnings") or []:
+        sys.stderr.write("[契约定位] %s\n" % w)
+    all_hits = []
+    for c in sel.get("candidates") or []:
+        p = c.get("path")
+        if p and os.path.isfile(p) and p not in all_hits:
+            all_hits.append(p)
+    all_hits = sorted(all_hits)
 
-    # 2) 向量索引兜底（补充文件系统未命中项）
-    vi_hits = find_by_vector_index(kb_root, token)
-    vi_paths = []
-    for rel_path, _title in vi_hits:
-        # rel_path 可能是相对 KB 根或相对 project 的路径，两种都试
-        cand = os.path.join(kb_root, rel_path)
-        if not os.path.isfile(cand):
-            cand = os.path.join(kb_root, "project", rel_path)
-        if os.path.isfile(cand) and os.path.normpath(cand) not in fs_norm:
-            vi_paths.append(cand)
-
-    all_hits = sorted(set(os.path.normpath(p) for p in (fs_hits + vi_paths)))
-
+    print("== 契约定位状态: %s ==" % sel.get("status"))
     print("== 命中契约文档 (%d) ==" % len(all_hits))
     for p in all_hits:
         print("  " + p)
+    if sel.get("status") == "ambiguous":
+        print("  （多候选未自动选择：%s）" % sel.get("advisory"))
 
     if args.endpoint:
         print("\n== 契约内『接口地址』抽取 ==")

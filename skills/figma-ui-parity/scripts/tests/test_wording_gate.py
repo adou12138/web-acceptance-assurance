@@ -4,8 +4,10 @@
 单条件（只查禁止词）会误杀「提示『保存成功』」这类合格描述；
 所以除「命中禁止词」外，还必须验证「没有任何可核对的具体性信号」。
 """
+import importlib.util
 import json
 import subprocess
+import unittest.mock as mock
 import sys
 import tempfile
 import unittest
@@ -90,10 +92,19 @@ class TestRestoreClaimGate(unittest.TestCase):
                   "meta": {"designProvided": True}}
         self.assertTrue(WG.scan_restore_claims(report)["pass"])
 
-    def test_missing_design_flag_is_not_guessed(self):
-        got = WG.scan_restore_claims({"title": "还原度"})
-        self.assertEqual(got["checked"], 0)
-        self.assertTrue(got["pass"])
+    def test_unknown_design_state_blocks_restore_claim(self):
+        """设计稿状态缺失或非布尔 true 时不允许宣称还原度；普通走查报告不受影响。"""
+        for meta in (None, {}, {"designProvided": "false"}, {"designProvided": "true"},
+                     {"designProvided": 1}):
+            report = {"title": "首页还原度对比报告"}
+            if meta is not None:
+                report["meta"] = meta
+            got = WG.scan_restore_claims(report)
+            self.assertFalse(got["pass"], meta)
+            self.assertEqual(got["flagged"][0]["field"], "title", meta)
+        ordinary = WG.scan_restore_claims({"title": "页面走查报告"})
+        self.assertEqual(ordinary["checked"], 1)
+        self.assertTrue(ordinary["pass"])
 
     def test_assemble_accepts_design_provided(self):
         with tempfile.TemporaryDirectory() as td:
@@ -107,6 +118,83 @@ class TestRestoreClaimGate(unittest.TestCase):
             doc = json.loads(rp.read_text(encoding="utf-8"))
         self.assertIs(doc["meta"]["designProvided"], False)
         self.assertFalse(doc["meta"]["restoreClaimGate"]["pass"])
+
+    def test_generate_reports_blocks_restore_claim_without_design(self):
+        with tempfile.TemporaryDirectory() as td:
+            rp = Path(td) / "report.json"
+            rp.write_text(json.dumps({"title": "x", "meta": {"designProvided": False},
+                                      "defects": []}), encoding="utf-8")
+            out = Path(td) / "reports"
+            r = subprocess.run([sys.executable, str(SCRIPTS / "generate_reports.py"),
+                                "--input", str(rp), "--outdir", str(out),
+                                "--title", "首页还原度对比报告"],
+                               capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(r.returncode, 3, r.stderr[-300:])
+            self.assertIn("还原度", r.stderr)
+            self.assertFalse((out / "report.html").exists())
+            self.assertFalse((out / "report.json").exists())
+
+    def test_generate_reports_blocks_restore_claim_when_design_state_unknown(self):
+        """designProvided 缺失或为字符串时不得放行「还原度」结论。"""
+        for meta in (None, {}, {"designProvided": "false"}, {"designProvided": "true"}):
+            with tempfile.TemporaryDirectory() as td:
+                payload = {"title": "x", "defects": []}
+                if meta is not None:
+                    payload["meta"] = meta
+                rp = Path(td) / "report.json"
+                rp.write_text(json.dumps(payload), encoding="utf-8")
+                out = Path(td) / "reports"
+                r = subprocess.run([sys.executable, str(SCRIPTS / "generate_reports.py"),
+                                    "--input", str(rp), "--outdir", str(out),
+                                    "--title", "首页还原度对比报告"],
+                                   capture_output=True, text=True, encoding="utf-8")
+                self.assertEqual(r.returncode, 3, (meta, r.stderr[-300:]))
+                self.assertIn("还原度", r.stderr)
+                self.assertFalse((out / "report.html").exists())
+
+    def test_generate_reports_allows_restore_claim_with_design(self):
+        with tempfile.TemporaryDirectory() as td:
+            rp = Path(td) / "report.json"
+            rp.write_text(json.dumps({"title": "x", "meta": {"designProvided": True},
+                                      "defects": []}), encoding="utf-8")
+            out = Path(td) / "reports"
+            r = subprocess.run([sys.executable, str(SCRIPTS / "generate_reports.py"),
+                                "--input", str(rp), "--outdir", str(out),
+                                "--title", "首页还原度对比报告"],
+                               capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(r.returncode, 0, r.stderr[-300:])
+            self.assertTrue((out / "report.html").exists())
+
+    def test_generate_reports_allows_plain_report_when_design_state_unknown(self):
+        with tempfile.TemporaryDirectory() as td:
+            rp = Path(td) / "report.json"
+            rp.write_text(json.dumps({"title": "x", "defects": []}), encoding="utf-8")
+            out = Path(td) / "reports"
+            r = subprocess.run([sys.executable, str(SCRIPTS / "generate_reports.py"),
+                                "--input", str(rp), "--outdir", str(out),
+                                "--title", "页面走查报告"],
+                               capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(r.returncode, 0, r.stderr[-300:])
+            self.assertTrue((out / "report.html").exists())
+
+
+class TestRestoreClaimGuardFailsClosed(unittest.TestCase):
+    def test_guard_unavailable_blocks_report(self):
+        """门禁不可用时必须 fail closed，不能把标题里的「还原度」放过去。"""
+        path = SCRIPTS / "generate_reports.py"
+        spec = importlib.util.spec_from_file_location("generate_reports_guard_test", path)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = mod
+        try:
+            spec.loader.exec_module(mod)
+            with mock.patch.dict(sys.modules, {"wording_gate": None}):
+                allowed, fields, error = mod.restore_claim_guard(
+                    {"meta": {"designProvided": False}, "title": "首页还原度对比报告"})
+            self.assertFalse(allowed)
+            self.assertEqual(fields, [])
+            self.assertIn("措辞门禁不可用", error)
+        finally:
+            sys.modules.pop(spec.name, None)
 
 
 if __name__ == "__main__":

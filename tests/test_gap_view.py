@@ -932,5 +932,115 @@ class ReentryCandidatesTests(unittest.TestCase):
                 view["reentry_candidates"]["counts"]["candidates"], 2)
 
 
+class VerificationRoutingTests(unittest.TestCase):
+    """缺口 → 验证路径提示：只提示不判定，主体优先、专项有条件升级。"""
+
+    def _view(self):
+        coverage = {"gaps": [
+            {"kind": "ui_quality_gap", "layer": "L2", "target": "问卷编辑页键盘交互",
+             "reason": "无障碍检查未覆盖", "next_action": "补测", "deadline": "2027-01-10"},
+            {"kind": "server_gap", "layer": "L2", "target": "保存后服务端持久化",
+             "reason": "保存接口返回与最终落库未核对",
+             "next_action": "补测", "deadline": "2027-01-10"},
+        ]}
+        cases = {
+            "applicability": {
+                "functional": {"state": "deferred", "reason": "次轮补测"},
+                "security": {"state": "insufficient_evidence",
+                             "reason": "缺少测试账号，无法验证跨账号权限"},
+            },
+            "open_questions": [
+                {"id": "Q-1", "question": "保存失败提示何时出现？", "status": "open"},
+            ],
+            "verification_suggestions": [
+                {"id": "V-1", "suggestion": "可补一轮移动端真机核验",
+                 "basis": "行业方法建议"},
+            ],
+        }
+        return gv.build(coverage=coverage, cases=cases)
+
+    def test_routing_maps_gaps_without_changing_accounts(self):
+        view = self._view()
+        routing = view["verification_routing"]
+        self.assertTrue(routing["advisory_only"])
+        self.assertEqual(routing["schema"], "gap-verification-routing/1")
+        self.assertEqual(view["counts"]["uncovered"], 2)
+        self.assertEqual(view["counts"]["unconfirmed"], 4)
+        items = {item["target"]: item for item in routing["items"]}
+        self.assertEqual(items["问卷编辑页键盘交互"]["evidence_kind"], "ui_quality")
+        self.assertEqual(items["问卷编辑页键盘交互"]["route"], "main_then_figma")
+        self.assertEqual(items["问卷编辑页键盘交互"]["escalate_to"], "figma-ui-parity")
+        self.assertEqual(items["保存后服务端持久化"]["evidence_kind"], "server_side")
+        self.assertEqual(items["保存后服务端持久化"]["route"], "main_then_api")
+        self.assertEqual(items["保存后服务端持久化"]["escalate_to"], "api-test")
+        self.assertEqual(items["security"]["evidence_kind"], "input_or_environment")
+        self.assertEqual(items["security"]["routing_basis"], "blocking_fact")
+        self.assertIsNone(items["security"]["escalate_to"])
+        self.assertEqual(items["Q-1"]["evidence_kind"], "requirement_ambiguity")
+        self.assertEqual(items["Q-1"]["route"], "clarify_or_review")
+        self.assertEqual(items["functional"]["route"], "main_only")
+        self.assertEqual(items["functional"]["routing_basis"], "fallback_main_judgment")
+        self.assertEqual(routing["counts"]["advisory_skipped"], 1)
+        self.assertNotIn("V-1", items)
+        self.assertEqual(routing["counts"]["total"], 5)
+
+    def test_missing_ui_views_route_to_ui_quality(self):
+        view = gv.build(exploration={"missing_views": ["界面样式", "基础无障碍", "交互易用性", "性能"]})
+        kinds = {item["target"]: item["evidence_kind"]
+                 for item in view["verification_routing"]["items"]}
+        self.assertEqual(set(kinds), {"界面样式", "基础无障碍", "交互易用性", "性能"})
+        self.assertEqual(set(kinds.values()), {"ui_quality"})
+
+    def test_ambiguous_wording_is_not_misrouted(self):
+        """审查反例：无设计稿/无数据/待确认不得被误判成环境阻塞或需求歧义。"""
+        view = gv.build(
+            coverage={"gaps": [
+                {"kind": "ui_quality_gap", "layer": "L2", "target": "375宽布局",
+                 "reason": "未提供设计稿，要求375宽内容不截断但未测"},
+                {"kind": "ui_quality_gap", "layer": "L2", "target": "空状态页面",
+                 "reason": "无数据时空状态文案与布局未测"},
+                {"kind": "element_uncovered", "layer": "L2", "target": "空列表提交",
+                 "reason": "无数据时未测"},
+                {"kind": "element_uncovered", "layer": "L2", "target": "页面",
+                 "reason": "未提供设计稿，页面质量待查"},
+            ]},
+            cases={"applicability": {
+                "security": {"state": "insufficient_evidence",
+                             "reason": "缺少测试账号，恢复时间待确认"},
+            }},
+        )
+        items = {item["target"]: item for item in view["verification_routing"]["items"]}
+        self.assertEqual(items["375宽布局"]["evidence_kind"], "ui_quality")
+        self.assertEqual(items["375宽布局"]["route"], "main_then_figma")
+        self.assertEqual(items["空状态页面"]["evidence_kind"], "ui_quality")
+        self.assertEqual(items["空状态页面"]["route"], "main_then_figma")
+        # 仅“无数据/未提供设计稿”无明确证据类型时交主体判断，不误判环境阻塞
+        self.assertEqual(items["空列表提交"]["evidence_kind"], "general")
+        self.assertEqual(items["空列表提交"]["routing_basis"], "fallback_main_judgment")
+        self.assertEqual(items["页面"]["evidence_kind"], "general")
+        # “缺少测试账号”是真实阻塞，“待确认”不得抢判为需求歧义
+        self.assertEqual(items["security"]["evidence_kind"], "input_or_environment")
+        self.assertEqual(items["security"]["route"], "recover_or_record_gap")
+        self.assertEqual(items["security"]["routing_basis"], "blocking_fact")
+
+    def test_routing_rules_state_both_sides_of_specialist_decision(self):
+        view = self._view()
+        routing = view["verification_routing"]
+        self.assertIn("不因缺口存在而调用专项",
+                      routing["rules"]["general"]["do_not_use_specialist_when"])
+        self.assertIn("无已审查契约或等价正式依据",
+                      routing["rules"]["server_side"]["do_not_use_specialist_when"])
+        self.assertIn("不替代契约审查",
+                      routing["rules"]["server_side"]["use_specialist_when"])
+        self.assertIn("已有充分测量", routing["rules"]["ui_quality"]["do_not_use_specialist_when"])
+        self.assertIn("主体已取得充分测量", routing["rules"]["ui_quality"]["do_not_use_specialist_when"])
+        self.assertIn("不自动覆盖同一 REQ", routing["after_result"]["pass"])
+        self.assertIn("不得只留在附件", routing["after_result"]["new_difference"])
+        # 提示字段只是派生标注，不进入三类缺口分账
+        for bucket in ("uncovered", "unconfirmed"):
+            for entry in view[bucket]:
+                self.assertNotIn("verification_routing", entry)
+
+
 if __name__ == "__main__":
     unittest.main()

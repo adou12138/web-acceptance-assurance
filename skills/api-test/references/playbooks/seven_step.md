@@ -34,7 +34,7 @@ WJX_BASE_URL=https://实际地址/实际路径 python scripts/api_test_runner.py
 ## 2. 每步易漏速记（细则以 `workflow_steps.md` 为准）
 
 - 1.5：**AB 不体现在操作类型里**（历史缺陷占比约 8.4%，第二高发）；测 AB 先拿页面基线（人工页面操作 / 浏览器自动化抓取 / 设计稿三选一），无基线的 AB 项记缺口、**不得凭空填预期值**。
-- 2：AD 事件回调为选测、不进硬门禁（`applicability.OP_MATRIX`）；AE 六种操作类型必测（默认理由 `applicability.NA_REASON["AE"]`）；国际版维度默认全 N/A；AF 不计入 31 类（M10）。
+- 2：维度默认全开，按 `applicability._dim_conditions` 的契约事实逐条判参与/不适用（旧 `OP_MATRIX`/选测档不再参与判定）；AD 事件回调有事件/回调特征时参与，否则不适用并给理由；国际版维度默认全 N/A；AF 不计入 31 类（M10）。
 - 3：5xx 一律记问题（R5）；4xx 语义与业务码一致性见 `framework.md` §9.7；按维度 helper 清单见 `workflow_steps.md` §3。
 - 5：环境性异常（连接失败/限流）先归 ENV、重试隔离，不计业务缺陷（R3）。
 - 6：复测正文加随机串 + 间隔 ≥0.4s；并发线程各用独立资源**禁止共享同一 ID**；不可删资源记环境残留清单；统一 flow 清理另需 `environment.type=test` + `write_enabled=true` + 显式开关，只删带本轮 `run_id`/`case_id` 所有权的资源。

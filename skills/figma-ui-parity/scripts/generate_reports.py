@@ -640,6 +640,31 @@ figcaption{{font-size:12px;color:#57606a;overflow-wrap:anywhere}}
     )
 
 
+def restore_claim_guard(payload):
+    """未确认设计稿时的「还原度」措辞门禁：返回 (allowed, flagged_fields, error)。
+
+    只有 meta.designProvided 为布尔 True 才放行还原度表述；false、缺失或字符串等
+    未知状态同样必须过措辞门禁（普通页面走查报告不受影响，只是不得宣称还原度）。
+    门禁自身不可用或返回异常时 fail closed，宁可不生成报告，也不放出可能误导的
+    「还原度」结论。
+    """
+    meta = payload.get("meta") if isinstance(payload, dict) else None
+    if isinstance(meta, dict) and meta.get("designProvided") is True:
+        return True, [], None
+    try:
+        import wording_gate
+        claim = wording_gate.scan_restore_claims(payload)
+    except Exception as exc:  # 门禁不可用必须阻断，不能放行
+        return False, [], f"措辞门禁不可用：{type(exc).__name__}: {exc}"
+    if not isinstance(claim, dict) or claim.get("pass") is not True:
+        flagged = []
+        if isinstance(claim, dict):
+            flagged = [str(item.get("field") or "?") for item in claim.get("flagged") or []
+                       if isinstance(item, dict)]
+        return False, flagged, None
+    return True, [], None
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="生成 HTML / JSON / CSV 三格式对比报告")
     ap.add_argument("--input", required=True, type=Path, help="上游报告 JSON")
@@ -675,6 +700,17 @@ def main() -> int:
 
     payload = dict(payload)
     payload["title"] = args.title
+    # 无设计稿措辞门禁在出报告前机械拦截：一旦标题/摘要/结论写出「还原度」，不得生成三件套；
+    # 门禁自身异常时 fail closed（返回 3），不放行可能误导的报告。
+    _allowed, _fields, _guard_error = restore_claim_guard(payload)
+    if not _allowed:
+        if _guard_error:
+            print("无设计稿报告措辞门禁无法执行，拒绝出报告：" + _guard_error, file=sys.stderr)
+        else:
+            print("无设计稿报告不得出现『还原度』（命中字段：{}）：请改写标题/摘要/结论，"
+                  "或确认设计稿已提供后再出报告。".format(", ".join(_fields) or "?"),
+                  file=sys.stderr)
+        return 3
     payload["generatedAt"] = datetime.now().isoformat(timespec="seconds")
     payload["defects"] = defects
     payload["summary"] = dict(payload.get("summary") or {})

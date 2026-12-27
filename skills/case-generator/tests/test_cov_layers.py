@@ -6,6 +6,7 @@ import json
 import sys
 from pathlib import Path
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _util import CASES_12, SCRIPTS, load  # noqa: E402
@@ -99,6 +100,16 @@ class CovLayersTests(unittest.TestCase):
                                          if ob.get("layer") != "L1"]
         report = run_gate(cases)
         self.assertIn("COV-LAYERS", failed_ids(report))
+
+    def test_dependency_unavailable_blocks_instead_of_warning(self):
+        """coverage_matrix 不可用时 L2/L4 未判定必须 BLOCK，不能以 WARN 放行。"""
+        cases = copy.deepcopy(self.cases)
+        with mock.patch.dict(sys.modules, {"coverage_matrix": None}):
+            report = run_gate(cases)
+        self.assertIn("COV-LAYERS", failed_ids(report))
+        self.assertEqual(report["status"], "fail")
+        why = " ".join(i.get("why", "") for i in check(report, "COV-LAYERS")["issues"])
+        self.assertIn("coverage_matrix 不可用", why)
 
     def test_valid_pairwise_witness_passes(self):
         pw = load_pairwise()

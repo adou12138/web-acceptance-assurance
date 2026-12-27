@@ -24,6 +24,8 @@ description: 砺衡专家包内 skill：测试用例生成。requirement-review 
 
 **覆盖义务先行**：新用例集必须写顶层 `coverage_obligations[]`（`id/layer/kind/target/source/required/tc_ids`），先按 AC 拆出元素、边界、条件组合、状态边与权限义务，再用真实用例绑定；`coverage_flags` 只是派生摘要。没有义务就只能靠用例自报覆盖，COV-LAYERS 直接判 BLOCK。历史资产须在 `meta.legacy_source` 登记 `schema_version/migrated_at/owner` 才降为告警。详见 `references/design-spec.md` §9.1/§10。
 
+**关系与历史知识只作假设来源**：从已选关系补正常对照、应保持不变项与跨入口核对；历史需求、帮助文档、蒸馏或流程里的推断写作待验证假设（不作为正式预期），正式断言仍取本次需求与已审查契约原文；接口类约束仍须回到契约原文，蒸馏只作索引。
+
 覆盖缺口单列在顶层 `coverage_gaps[]`（`gap_id/kind/target/reason/obligation`，可选 `severity/required/status/closed_by`；`case_data.validate` 硬校验，含占位词拦截）：绑不到场景的证据、功能点未覆盖、能力不支持、预算超限一律记缺口，**不得挂到无关场景凑数**。未关闭缺口会按类别压回对应覆盖层并让 COV-LAYERS 失败；缺口渲染进 19 列 Excel 的「覆盖缺口」附页（主表仍逐字 19 列）。
 
 ## 方法论参考（`references/methodology/`）

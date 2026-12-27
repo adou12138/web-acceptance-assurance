@@ -56,8 +56,9 @@ def main():
         return 2
     report = json.load(open(args.report, encoding="utf-8"))
 
-    meta = report.get("meta", {}) or {}
-    coverage = meta.get("coverage", {}) or {}
+    meta = report.get("meta") if isinstance(report.get("meta"), dict) else {}
+    coverage = meta.get("coverage") if isinstance(meta.get("coverage"), dict) else {}
+    design_provided = meta.get("designProvided") is True
     defects = report.get("defects") or report.get("styleDiffs") or []
     if isinstance(defects, dict):
         defects = defects.get("styleDiffs") or defects.get("defects") or []
@@ -68,7 +69,9 @@ def main():
         r = run([sys.executable, args.smoke])
         smoke_pass = (r.returncode == 0)
 
-    gates_passed = bool(coverage) and coverage.get("fullCoverage", False) is not False
+    # 严格布尔：fullCoverage / designProvided 非布尔 true（缺失、null、字符串）一律不算已查证，
+    # 与措辞门禁同源，避免 "false"/null 元数据被当作已满覆盖。
+    gates_passed = bool(coverage) and coverage.get("fullCoverage") is True and design_provided
     coverage_rate = float(coverage.get("coverageRate", 0.0) or 0.0)
     verified = bool(gates_passed) and (smoke_pass is True) and coverage_rate >= 0.7
 
@@ -82,9 +85,9 @@ def main():
             "playwright": os.environ.get("PLAYWRIGHT_VERSION", "unknown"),
         },
         "pipeline": {
-            "designExtracted": True,
+            "designExtracted": design_provided,
             "pageExtractedVia": args.page_via,
-            "compareRan": True,
+            "compareRan": design_provided,
             "gatesPassed": gates_passed,
             "smokeChainPassed": smoke_pass,
             "coverageRate": round(coverage_rate, 4),

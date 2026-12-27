@@ -337,6 +337,21 @@ class SignalProbeTest(MeasurementEvidenceTest):
         self.assertEqual(self.exp.summarize(data)["gate"]["signal_probe"]["deep_ids"],
                          ["EXP-V-1"])
 
+    def test_api_and_partial_ui_evidence_do_not_waive_signal_probe(self):
+        # 同页同状态三组对照：API 证据与局部 UI 证据都不得豁免界面深查，只有原升级记录生效
+        data = self._data("1.1")
+        data["items"][0]["observation"] = "source=api-test:data_consistency 保存后重读一致"
+        probe = self.exp.summarize(data)["gate"]["signal_probe"]
+        self.assertEqual(probe["deep_ids"], [])
+        self.assertTrue(probe["missing"])
+        data["items"][0]["observation"] = "source=figma-ui-parity:partial:7.43 仅核键盘到达"
+        probe = self.exp.summarize(data)["gate"]["signal_probe"]
+        self.assertEqual(probe["deep_ids"], [])
+        self.assertTrue(probe["missing"])
+        data["items"][0]["observation"] = "source=figma-ui-parity:7.43 键盘走查结论"
+        probe = self.exp.summarize(data)["gate"]["signal_probe"]
+        self.assertEqual(probe["deep_ids"], ["EXP-V-1"])
+
     def test_probe_entries_on_fresh_pages_cannot_displace_sample(self):
         # 另编两个页面写两条 EXP-SIG- 不得挤掉真样本：复测条目不建池
         data = self._data("1.1")

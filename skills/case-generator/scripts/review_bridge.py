@@ -356,6 +356,9 @@ def build_adversarial_handoff(review, negative_assertions=None, requirement_issu
             "note": "",
         })
 
+    if requirement_issues is None:
+        notes.append("未提供需求可疑点（--requirements-input）：本次 ADV 草稿不含 origin=requirement_issues；"
+                     "评审已产出 requirement-issues.json 时应传入")
     drafts.extend(map_requirement_issues(requirement_issues, start_index=len(drafts) + 1))
     return {"adv_candidates": drafts, "notes": notes,
             "reminder": "候选草稿须按 references/oracle-contract.md 补 SURF/ORC 并冻结来源指纹后方可执行"}

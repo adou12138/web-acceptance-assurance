@@ -1,6 +1,6 @@
 ---
 name: "figma-ui-parity"
-description: "以 Figma 设计稿为基准执行 UI 还原、视觉回归、响应式、可访问性、性能与交互可用性检查，双向盘点设计与页面元素并输出 HTML、JSON、CSV 报告。有 Figma 设计稿或导出物时走本 skill；无设计稿的常规页面走查由砺衡主体五视角承担，仅当砺衡专家按信号主动升级或用户显式要求页面侧 50 维深查时才使用本 skill 的页面侧链路。仅 UI 一致性单项：综合测试/完整验收任务由砺衡主体工作流承接（agents 主文件），不得由本 skill 吞并全流程。"
+description: "以 Figma 设计稿为基准执行 UI 还原、视觉回归、响应式、可访问性、性能与交互可用性检查，双向盘点设计与页面元素并输出 HTML、JSON、CSV 报告。有 Figma 设计稿或导出物时走本 skill；无设计稿的常规页面走查由砺衡主体五视角承担；若需求明确要求 UI 质量属性（视口/断点/键盘/对比度/性能等）且主体判断只有本 skill 能补该缺失证据/新差异，也可由主体评估后走页面侧链路（保留 50 维分母、只引用实际测得子集、不得写还原度）；主体已有充分测量则复用、不重复调用；原有信号升级与用户显式要求仍有效，交互安全策略每次由本 skill 在本轮向用户取得。仅 UI 一致性单项：综合测试/完整验收任务由砺衡主体工作流承接（agents 主文件），不得由本 skill 吞并全流程。"
 version: 4.48.0
 author: TestCase
 agent_created: true
@@ -122,8 +122,10 @@ python scripts/start_test.py \
 | 手上有什么 | 主链路 | 必跳阶段 | 必须标注 |
 |---|---|---|---|
 | **设计稿 + 页面** | 第 1–9 步（`start_test.py` → 各阶段） | 无 | 按实际执行填覆盖率 |
-| **只有页面 URL** | `python scripts/run_parity_pipeline.py --workdir ./parity-test --page-url "<页面URL>" --page-json ./parity-test/page.json --safety-policy "<本轮已确认模式>" --report ./parity-test/report.json --outdir ./parity-test/reports`（**不传** `--design-json` / `--figma-png`） | 第 2 步设计侧建模；字段比对与像素 diff 自动跳过并留痕 | 7.1–7.8、7.23 记 `notRun:未提供设计稿`；**报告标题与结论不得写"还原度"**。（**整合标注 v1.14.0**：本链路默认由砺衡专家按「专家主动升级」触发，或用户显式要求页面侧深查时使用；常规无设计稿走查走砺衡主体五视角） |
+| **只有页面 URL** | `python scripts/run_parity_pipeline.py --workdir ./parity-test --page-url "<页面URL>" --page-json ./parity-test/page.json --safety-policy "<本轮已确认模式>" --report ./parity-test/report.json --outdir ./parity-test/reports`（**不传** `--design-json` / `--figma-png`） | 第 2 步设计侧建模；字段比对与像素 diff 自动跳过并留痕 | 7.1–7.8、7.23 记 `notRun:未提供设计稿`；**报告标题与结论不得写"还原度"**。（**整合标注 v1.14.0**：本链路由砺衡专家按「专家主动升级」、用户显式要求页面侧深查，或需求明确 UI 质量义务且主体评估只有本专项能补缺失证据时触发；常规无设计稿走查走主体五视角） |
 | **只有设计稿导出（PNG/JSON）** | 第 1–2 步（设计侧建模 + 字段换算） | 页面提取、交互、运行期、性能 | 除设计侧外全部 `notRun` |
+
+**需求级页面侧补证（不新增执行开关）**：仅在需求有明确 UI 质量义务、主体已有测量不足且只有本 skill 能补该缺失证据，或主体判断本 skill 能发现新的界面差异、消解原本无法判断的 UI 质量问题、补充关键测量证据时进入页面侧链路；主体已能充分验证或已有充分测量则复用、不重复调用。保留完整 50 维度定义（`--dimensions` 是维度定义文件路径，不是按维度执行筛选，不得裁剪定义文件缩分母或改覆盖口径）；未测得维度记 `notRun`，报告只引用实际测得子集，不宣称“按需执行/按需维度”或据此称降本。无设计稿时标题/摘要/结论不得写“还原度”，措辞门禁拦截后不得出报告（仅 `meta.designProvided` 为布尔 `true` 才视为已提供设计稿；缺失或字符串等未确认状态同样不得写“还原度”）；无本轮运行证据不得写通过。结论六态、交互策略与写操作授权按本轮用户选择执行，不沿用其他运行。
 
 缺 Figma URL 不等于流程中止（按上表继续页面侧链路）；只有连页面 URL 都没有时才停止。确定性主链路走 `run_parity_pipeline.py`，单脚本仅用于补跑或排障。`--page-json` 需先由第 3 步的页面盘点产出（`collect_page_inventory.js` 经 MCP `browser_evaluate` 或 `run_official_extraction.cjs` 注入，**不是独立 CLI**）；尚未产出时 pipeline 会把依赖它的阶段标 `notRun`。**`--safety-policy` 默认值 `safe` 仅 CLI 兜底、不代表已授权**——直接调 pipeline 必须显式传入本轮经 `AskUserQuestion` 确认的模式，选 `all` 还须显式加 `--test-environment-confirmed`，管线入口直接校验，缺失即 rc=2 拒绝执行。路径变量：`PARITY_WORK_DIR=./parity-test`、`REPORT_DIR=./parity-test/reports`、`BASELINE_DIR=./parity-test/baseline`、`AUTH_DIR=./parity-test/.auth`；写操作台账固定在 `PARITY_WORK_DIR/write_ops_ledger.json`。
 
@@ -157,7 +159,7 @@ python scripts/start_test.py \
 5. **安全策略**：四档（`all` / `safe` / `mockWrites` / `staticOnly`）必须当场 `AskUserQuestion`，不沿用历史；选项权威 `references/setup-guide.md`，执行边界权威 `references/button-audit.md`。
 6. **权威顺序**：各领域 references > 本文件；工作流完整口径 = `references/workflow_steps.md`。
 7. **版本一致**：frontmatter `version` 必须等于 `scripts/check_environment.py` 的 `VERSION`（测试强制）。
-8. **结论红线**：缺设计稿不得写「还原度」；不得声称像素级通过或「通过 WCAG AA」；未确认的临时基线只作参考。
+8. **结论红线**：缺设计稿或设计稿状态未确认（仅布尔 `true` 视为已提供）不得写「还原度」；不得声称像素级通过或「通过 WCAG AA」；未确认的临时基线只作参考。历史页面截图与帮助文档配图只提示入口/状态，不是本轮设计稿，不能支持还原度结论。
 
 ### 阶段契约卡（1–9）
 

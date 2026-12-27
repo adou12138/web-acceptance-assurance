@@ -446,8 +446,11 @@ class GateRunner:
         try:
             import coverage_matrix as cm
         except Exception as exc:  # noqa: BLE001
-            self.record("COV-LAYERS", "L2 业务分层 / L4 探索性", "WARN",
-                        [{"case_id": "_layers_", "why": f"coverage_matrix 不可用（{exc}），L2/L4 未判定"}],
+            # 依赖不可用不是用例缺陷，但 L2/L4 整块未判定时不得以 WARN 放行：
+            # gate warning 仍会被 execution_ledger 当作可执行前置接受。
+            self.record("COV-LAYERS", "L2 业务分层 / L4 探索性", "BLOCK",
+                        [{"case_id": "_layers_",
+                          "why": f"coverage_matrix 不可用（{exc}），L2/L4 无法判定；依赖缺失不等同可跳过"}],
                         "矩阵可用")
             return
         matrix = cm.build_matrix(cases, self.policy)

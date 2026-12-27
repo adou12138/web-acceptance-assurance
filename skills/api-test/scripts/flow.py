@@ -448,13 +448,74 @@ def retest_report(baseline_path, results, doc=None):
                                current_cases=doc.get("cases") if isinstance(doc, dict) else None)
 
 
+
+_SHARED_NO_VALUE = object()
+
+
+def _shared_contract_lookup(action, root):
+    """共享引擎选约适配（可选、无 R 根目录依赖，仅依赖 QA_KB_HOME/kb.py）。
+
+    返回 ("return", path_or_None) / ("continue", None) / ("fallback", None)。
+    多义与选择器不可用直接返回 None（不换宽松匹配）；仅启动/超时/坏 JSON 故障才回同根本地 select_contracts。
+    """
+    if os.environ.get("QA_KB_ENGINE_KERNEL") == "1":
+        return "fallback_local_quiet", None
+    home = (os.environ.get("QA_KB_HOME") or "").strip()
+    if not home:
+        return "fallback_local_quiet", None
+    kb_script = os.path.join(home, "kb.py")
+    if not os.path.isfile(kb_script):
+        return "fallback", None
+    import subprocess
+    env = dict(os.environ)
+    env["QA_KB_ENGINE_KERNEL"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
+    try:
+        timeout = max(1.0, float(os.environ.get("QA_KB_SHARED_TIMEOUT", "45")))
+    except ValueError:
+        timeout = 45.0
+    try:
+        r = subprocess.run([sys.executable, "-B", kb_script, "contract", "--action", str(action),
+                            "--kb", str(root)],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           env=env, timeout=timeout)
+        data = json.loads(r.stdout) if r.stdout.strip().startswith("{") else None
+    except Exception:
+        return "fallback", None
+    if not isinstance(data, dict) or data.get("schema") != "kb-query/1":
+        return "fallback", None
+    st = data.get("status")
+    items = data.get("items") or []
+    if st == "ok" and r.returncode != 0:
+        print("共享选约返回 status=ok 但进程退出码非零（rc=%s），不按成功结果采用" % r.returncode, file=sys.stderr)
+        return "fallback", None
+    if st == "ok" and len(items) == 1 and items[0].get("path") and os.path.isfile(items[0]["path"]):
+        p = items[0]["path"]
+        # 同根核验：所选契约须位于请求根目录下，防跨库串选
+        rp, rroot = os.path.realpath(str(p)), os.path.realpath(str(root))
+        if rp != rroot and not rp.startswith(rroot + os.sep):
+            print("共享选约返回路径不在请求知识库内，拒绝采用", file=sys.stderr)
+            return "return", None
+        return "return", p
+    if st == "ambiguous":
+        print("共享知识库选约 action=%s 多义，不自动取首项" % action, file=sys.stderr)
+        return "return", None
+    if st == "no_match":
+        return "continue", None
+    # unavailable / partial / 其它非唯一确定状态：不改用宽松匹配
+    print("共享选约返回 status=%s，不降级宽松匹配" % st, file=sys.stderr)
+    return "return", None
+
+
 def resolve_contract_from_kb(action, kb=None):
-    """用 kb_load_contract 的能力按 action 在知识库里定位契约文件。
+    """用 kb_load_contract 的统一选择函数按 action 在知识库里定位契约文件。
 
     解析顺序与 kb_load_contract.main 一致：显式 --kb > KB_PATH 环境变量 >
     与 skill 同级的默认候选（default_kb_candidates 的 docstring 声明
-    "实际仅 KB_PATH 生效"，依赖此回退）。全部不可用时返回 None，
-    由调用方按 doc_review 登记节的降级纪律处理，不猜测契约。
+    "实际仅 KB_PATH 生效"，依赖此回退）。只接受唯一可确定的契约候选：
+    多候选/歧义/仅非契约文档（流程、蒸馏、关系、目录页、向量摘要）时返回 None，
+    不取首项、不合并；由调用方按 doc_review 登记节的降级纪律处理。
     """
     try:
         import kb_load_contract as KB
@@ -472,15 +533,34 @@ def resolve_contract_from_kb(action, kb=None):
     for root in roots:
         if not root or not os.path.isdir(root):
             continue
+        shared_decision, shared_path = _shared_contract_lookup(action, root)
+        if shared_decision == "return":
+            return shared_path
+        if shared_decision == "continue":
+            continue
+        if shared_decision == "fallback":
+            print("契约定位（%s）：共享选约异常，已按同根本地 select_contracts 降级" % root, file=sys.stderr)
         try:
-            hits = KB.find_by_filesystem(root, str(action)) or []
+            sel = KB.select_contracts(root, action=str(action))
         except Exception as exc:  # noqa: BLE001
             # 目录存在但读取失败（权限/编码/并发锁）与"确实没有该契约"必须可区分：
             # 前者静默当成空会让调用方误判"知识库无记录"，掩盖环境问题。
             print("知识库检索失败（%s）：%s" % (root, exc), file=sys.stderr)
             continue
-        if hits:
-            return hits[0] if isinstance(hits[0], str) else str(hits[0])
+        for w in sel.get("warnings") or []:
+            print("契约定位（%s）：%s" % (root, w), file=sys.stderr)
+        status = sel.get("status")
+        cands = sel.get("candidates") or []
+        if status == "ok" and len(cands) == 1:
+            p = cands[0].get("path")
+            if p and os.path.isfile(p):
+                return p
+            continue
+        if status == "ambiguous":
+            print("知识库中 action=%s 有 %d 份契约候选，不自动取首项，请显式指定契约或消歧：%s"
+                  % (action, len(cands), "；".join(c.get("rel_path") or c.get("path") or "" for c in cands)),
+                  file=sys.stderr)
+            return None
     return None
 
 
@@ -976,8 +1056,8 @@ def build_intelligence_artifacts(contract_path, out_dir, action=None, history=No
             print("   - [%s] %s" % (_sc.get("check", "?"), _sc.get("message", "")),
                   file=sys.stderr)
     if applicability.get("op_unconfirmed"):
-        print("[applicability] 操作类型待确认：接口名未命中任何操作关键词，本次按「查询」"
-              "保守出计划、E 维（终态/幂等）已降选测——错向的用例会成片假 FAIL，"
+        print("[applicability] 操作类型待确认：接口名未命中操作关键词或列表信号，本次暂按「查询」"
+              "保守出计划并标 op_unconfirmed=true——写操作专属维度（如幂等/终态）可能少判，"
               "请人工确认真实操作类型后重判", file=sys.stderr)
     assets = [register("contract", contract_path, trust="high")]
     if ui_baseline:
@@ -1442,7 +1522,8 @@ def _main(argv=None):
           (doc.get("name"), doc.get("action"), doc.get("op_type"), doc.get("is_intl")))
     print("生成用例 %d 条 -> %s" % (len(doc.get("cases") or []), cases_path))
     print("COVERAGE_PLAN（门禁必测）: %s" % ", ".join(doc.get("coverage_plan") or []))
-    print("建议覆盖（选测）: %s" % ", ".join(doc.get("optional_plan") or []))
+    if doc.get("optional_plan"):
+        print("兼容 optional_plan（旧选测字段，选测档已取消）: %s" % ", ".join(doc.get("optional_plan") or []))
     print("命中缺陷模式 %d 条: %s" % (len(doc.get("matched_patterns") or []),
                                  ", ".join("%s(%d)" % (m["id"], m["cases"]) for m in doc.get("matched_patterns") or [])))
     print("=" * 70)

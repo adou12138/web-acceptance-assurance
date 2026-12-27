@@ -5,6 +5,7 @@
 """
 import importlib.util
 from pathlib import Path
+import re
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -59,6 +60,20 @@ class RequirementIssueDeclaredTests(unittest.TestCase):
                   ("missing", "conflict", "hidden_assumption", "business_sanity")]
         errors, _ = self.mod.check_requirement_issues(issues)
         self.assertEqual(errors, [])
+
+
+class ReviewCheckDocsCommandTests(unittest.TestCase):
+    """SKILL 文档给出的 review_check 命令必须带 --requirement-issues，否则照抄必失败。"""
+
+    def test_documented_commands_pass_requirement_issues(self):
+        skill = ROOT / "skills" / "requirement-review" / "SKILL.md"
+        text = skill.read_text(encoding="utf-8")
+        matches = list(re.finditer(r"review_check\.py --input", text))
+        self.assertTrue(matches, "SKILL 未给出 review_check 命令")
+        for match in matches:
+            window = text[match.start():match.start() + 260]
+            self.assertIn("--requirement-issues", window,
+                          f"review_check 命令缺 --requirement-issues：{window[:120]}")
 
 
 if __name__ == "__main__":

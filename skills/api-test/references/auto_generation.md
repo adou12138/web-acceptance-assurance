@@ -18,7 +18,7 @@ skill 的知识（31 维度框架、21 条缺陷模式、适用性矩阵、断�
 |---|---|
 | `contract_parser.py` | 解析 ShowDoc Markdown / OpenAPI / JSON 契约 → 统一 Contract；从备注抽约束（最长 N 字符、默认值、枚举、禁用词） |
 | `field_semantics.py` | 字段名+类型+备注 → 语义标签（time/url/id/status/enum/page/size/amount/html/count/i18n…）→ 建议断言 helper |
-| `applicability.py` | 自动判业务域/操作类型/是否国际版 → 各维度必测/选测/不适用 → **自动产出 COVERAGE_PLAN 与 N/A 证明** |
+| `applicability.py` | 自动判业务域/操作类型/是否国际版 → 各维度参与/不适用 → **自动产出 COVERAGE_PLAN 与 N/A 证明** |
 | `pattern_engine.py` | 缺陷模式清单 21 条中的 19 条编码为 `match(contract)` + `gen(contract)` 规则，自动匹配并生成对应用例；另 2 条「内容安全」与「组合非法」分别由安全载荷清单和组合生成器覆盖；引擎另含 UI1 / AA 两条清单外专项 |
 | `case_signature.py` | 用例签名：`(维度, 参数, 期望)` 规范化后哈希，**判等而非打分**——判重、折叠、同请求不同期望的矛盾检测都走它（`case_generator` 与 `business_scenarios` 共用的单一来源） |
 | `case_generator.py` | 编排以上 + 字段级变异（必填缺失/类型错/枚举越界/长度边界/内容注入）→ 声明式用例 JSON；默认写入共享资产归档；产物带 `duplicate_report` 与 `expectation_conflicts`，`--dedup` 才真折叠 |
@@ -143,8 +143,8 @@ python scripts/case_runner.py --cases cases.json --out-prefix chain_
 
 设 `WJX_STRICT_COVERAGE=1` 可把缺口升级为 `exit(2)` 硬拦截。
 
-> **只锁必测**：`coverage_plan` 只含必测维度；选测维度放 `optional_plan`（建议，不进硬门禁），
-> 否则选测项没用例会刷出一堆假警报。
+> **只锁参与维度**：`coverage_plan` 含本轮参与判定的维度（默认全开）；选测档已取消，
+> `optional_plan` 仅保留为空数组兼容旧消费方，未达条件的维度由 `na_proofs` 逐项说明。
 
 ## 已知边界（诚实声明）
 

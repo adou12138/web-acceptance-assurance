@@ -108,7 +108,7 @@ python scripts/execution_ledger.py summary <本轮目录> <cases.json> <context.
 | 残余风险声明 | `residual-declaration.json` | `items:[{id,status}]`，status∈unbroken/broken/not_verified | `attack_coverage.py --residual-declaration` |
 | 探索清单 | `exploration.json` | `schema_version` / `context` / `items[]` / `attribute_rulings` | `exploration_state.py`、`phase_gate.py complete --exploration` |
 | 探索门禁结论 | 探索清单输出的整份报告（含顶层 `gate`） | `gate.verdict_ceiling` / `missing_views` / `thin_views` / `view_cells` | `phase_gate.py complete --exploration`、`render_report_html.py --dataset` |
-| 统一缺口视图 | `gap-view.json` | 三类分账（`uncovered`/`unconfirmed`/`not_applicable`）+ `req_issue_candidates` + 归因反查（`attributions`/`attribution_gaps`）+ `frontier`；另含 `coverage_status`/`missing_sources`/`sources_present` 与 `dirty_case_ids`/`pending_dirty_case_ids`/`dirty_case_resolutions`；`gap_id` 由来源门禁+种类+目标稳定派生 | `delivery_bundle.py`（可选角色 `gap_view`）、报告「发现缺口」；dirty 复核可选 `--execution`、`--phase-state`、`--dirty-dispositions` |
+| 统一缺口视图 | `gap-view.json` | 三类分账（`uncovered`/`unconfirmed`/`not_applicable`）+ `req_issue_candidates` + 归因反查（`attributions`/`attribution_gaps`）+ `frontier`；另含 `coverage_status`/`missing_sources`/`sources_present` 与 `dirty_case_ids`/`pending_dirty_case_ids`/`dirty_case_resolutions`；`verification_routing` 为逐缺口验证路径提示（先主体补证、条件满足才升级专项，只提示不判定不压档；`routing_basis` 标明 structured/blocking_fact/keyword/fallback_main_judgment）；`gap_id` 由来源门禁+种类+目标稳定派生 | `delivery_bundle.py`（可选角色 `gap_view`）、报告「发现缺口」；dirty 复核可选 `--execution`、`--phase-state`、`--dirty-dispositions` |
 | 裁决条目 | `findings.jsonl` | `classification` / `evidence_grade` / `page_observed` / `observed_*` / `screenshots[]`（产品缺陷应附，路径相对工作区，如 `evidence/shots/F-001-1.png`；确实无法截图的在 symptom 写明原因） | `phase_gate.py check-adjudication`、`delivery_bundle.py`（内嵌到交付门面） |
 | 候选复核记录 | `reviews.jsonl` | `finding_id` / `verdict`（accepted/rejected/unresolved），须配 `--events` | `finding_summary.py --reviews` |
 | 运行时能力探测 | `runtime-capabilities.json` | 五通道三态 + `reason`/`recovery`（`runtime-capabilities/1`） | `exploration_runner.py` 队列过滤；探索清单 `blocked_reason` 依据；报告「能力边界」段；交接包 `runtime_diagnostics` |
@@ -218,6 +218,8 @@ RUN 元信息：目标、环境、版本或不可得声明、开始/结束时间
 |---|---|---|---|---|---|---|---|
 
 截图、视频、trace与审计报告仅列真实生成且已归档的附件路径；宿主只允许写受控目录时，复制到证据目录后列出，并附文件指纹。报告不携带登录凭证。无失败时仍给未测项与边界，不用“全部正常”省略范围。
+
+**业务交付产物核验披露**：承诺含下载/导出/统计/打印的 TC，收尾按四层分开写——①操作成功（页面提示/接口返回）；②产物取得（文件真实落地+归属核对，`result_check.py` 输出的 sha256 与 `artifact_identity` 结论）；③目标字段核验（`result-check/1` 的 `matched/mismatch/unresolved` 逐项结果与 `where` 定位）；④用户需求满足（综合前三层与需求承诺的判断）。页面覆盖与产物覆盖是不同维度，不替换现有分母；未核验项写明原因（工具限制/依据不足/范围超限），不合并进通过率。
 
 ## 5.0 截止快照与关闭证据
 
