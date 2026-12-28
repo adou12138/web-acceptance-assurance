@@ -1,0 +1,26 @@
+﻿sample_id,group,known_answer,layer,status,note
+F01,dev,true,requirement,ready,LH-AGENT-03 已讨论答案（初态/默认值语义）；合成脱敏回放；不得作为独立盲测
+F02,dev,true,requirement,ready,LH-AGENT-01/02 已讨论答案（自然提问缺必返字段）；合成脱敏回放；不得作为独立盲测
+F03,dev,true,requirement,ready,LH-AGENT-02/08 已讨论答案（预览重复序号列跨载体）；合成脱敏回放；不得作为独立盲测
+F04,dev,true,requirement,ready,LH-AGENT-04/08 已讨论答案（能力差异先进待确认）；合成脱敏回放；不得作为独立盲测
+F05,dev,true,requirement,ready,LH-AGENT-05/09 已讨论答案（静态文本链接样式）；合成脱敏回放；不得作为独立盲测
+F06,dev,true,requirement,ready,LH-AGENT-05 已讨论答案（预览链接目标不存在）；合成脱敏回放；不得作为独立盲测
+F07,dev,true,requirement,ready,LH-AGENT-04/06 已讨论答案（功能级资格判断）；合成脱敏回放；不得作为独立盲测
+F08,dev,true,requirement,ready,LH-AGENT-05/06 已讨论答案（超限升级入口断裂）；合成脱敏回放；不得作为独立盲测
+F09,dev,true,requirement,ready,LH-AGENT-09 已讨论答案（对象可识别性建议不升级缺陷）；合成脱敏回放；不得作为独立盲测
+F10,dev,true,requirement,ready,LH-AGENT-03 已讨论答案（旧值/周期语义冲突）；合成脱敏回放；不得作为独立盲测
+F11,dev,true,requirement,ready,LH-AGENT-04/09 已讨论答案（回复重复属体验建议）；合成脱敏回放；不得作为独立盲测
+F12,dev,true,requirement,ready,LH-AGENT-04/06 已讨论答案（拒绝后引导自相矛盾）；合成脱敏回放；不得作为独立盲测
+F13,dev,true,requirement,ready,LH-AGENT-05/06 已讨论答案（指派入口进错模块）；合成脱敏回放；不得作为独立盲测
+F14,dev,true,requirement,ready,LH-AGENT-05/06 已讨论答案（升级入口不可达）；合成脱敏回放；不得作为独立盲测
+F15,dev,true,requirement,ready,LH-AGENT-07 已讨论答案（冲突输入未澄清直接生成+合法自由文本对照）；合成脱敏回放；不得作为独立盲测
+F16,dev,true,requirement,ready,LH-AGENT-04/08 已讨论答案（文件内容承诺不实）；合成脱敏回放；不得作为独立盲测
+F17,dev,true,requirement,ready,LH-AGENT-01/02/05 已讨论答案（缺统计入口链接）；合成脱敏回放；不得作为独立盲测
+F18,dev,true,requirement,ready,LH-AGENT-05/09 已讨论答案（移动端入口进桌面页）；合成脱敏回放；不得作为独立盲测
+XB-ORDER,regression,true,requirement,ready,跨业务泛化：订单管理（缺退款入口/导出重复列/合法额外列）；不得作为独立盲测
+XB-MEMBER,regression,true,requirement,ready,跨业务泛化：成员管理（拒绝引导断裂/角色旧值冲突/资格证据不足）；不得作为独立盲测
+XB-REPORT,regression,true,requirement,ready,跨业务泛化：文件报表（图表承诺不实/预览与文件不一致/内容未核实）；不得作为独立盲测
+XB-ACTIVITY,regression,true,requirement,ready,跨业务泛化：活动管理（跨终端不符/报名链接错对象/副作用未授权）；不得作为独立盲测
+CHAIN-1,regression,true,requirement,ready,链路一：自然意图缺字段→对照→独立核对→差异留存进闭环；离线模拟；不得作为独立盲测
+CHAIN-2,regression,true,requirement,ready,链路二：操作被拒→替代入口→目标页不符→独立异常留存进闭环；离线模拟；不得作为独立盲测
+CHAIN-3,regression,true,requirement,ready,链路三：承诺文件→取得→内容/列结构不一致→证据回填与交付披露；离线模拟；不得作为独立盲测

@@ -361,3 +361,7 @@ HTML是阅读视图，不是数据源：台账CSV与采集JSON仍是唯一事实
 ```
 
 `lead` 只接受 `suspicion / basis / where` 三个键，夹带 `verdict`/`status` 会被 `scan_collection_records` 判违规。
+
+## 真实载体与交互体验探索（LH-AGENT-09，v2.13.1-dev）
+
+对 Agent 实际返回的组件开展探索，而不只检查聊天输入框或首页：链接文字是否错误扩大点击范围（静态文本呈链接样式）、右侧预览能否区分业务对象、结果表格列是否重复/遮挡/异常换行、回复是否明显重复且影响理解、拒绝后的按钮是否产生误导、移动端打开入口是否进入可用页面（跨终端不符由 `link_closure.py` 的 `terminal_mismatch` 机械核对）。证据边界：实际页面与仿真页面分开记证据等级；**没有明确展示契约或客观影响的内容一律记体验建议（readonly_lead / 观察候选），不升级为确定缺陷**——对象可识别性建议（如预览应展示对象标识）与回复重复属此类。载体维度已并入 `references/agent-interaction-checks.md`。

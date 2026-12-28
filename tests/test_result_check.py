@@ -1258,5 +1258,69 @@ class IdentityAnchorTests(unittest.TestCase):
             self.assertEqual(report2["summary"]["suggest"], "pass")
 
 
+class TableStructureTests(unittest.TestCase):
+    """LH-AGENT-02：可选 table_structure 检查（不影响既有字段核对语义）。"""
+
+    def _csv_spec(self, tmp: Path, structure):
+        (tmp / "downloads").mkdir(parents=True, exist_ok=True)
+        (tmp / "downloads" / "report.csv").write_text(
+            "记录号,名称,记录号,份数\nROW-07,春季调查,ROW-07,12\n",
+            encoding="utf-8-sig")
+        spec = base_spec(tmp, [
+            {"id": "name", "compare": "text_exact", "expected": "春季调查",
+             "locator": {"key_column": "记录号", "key": "ROW-07", "column": "名称"}}],
+            artifact={"path": "downloads/report.csv", "format": "csv"},
+            table_structure=structure)
+        return spec
+
+    def test_duplicate_column_detected_via_optional_structure_check(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            write_source(tmp)
+            spec = self._csv_spec(tmp, {"must_columns": ["名称", "份数"]})
+            proc, out = run_check(spec, tmp)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            report = json.loads(out.read_text(encoding="utf-8"))
+            # 既有字段核对语义不变
+            self.assertEqual(items_by_id(report)["name"]["state"], "matched")
+            # 结构发现单独出账
+            structure = report["table_structure"]
+            kinds = [f["kind"] for f in structure["findings"]]
+            self.assertIn("duplicate_column", kinds)
+            self.assertEqual(structure["findings"][0]["columns"], ["记录号"])
+            self.assertTrue(any("table_structure" in n for n in report["notes"]))
+
+    def test_no_structure_key_keeps_output_shape(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            write_source(tmp)
+            (tmp / "downloads").mkdir(parents=True, exist_ok=True)
+            (tmp / "downloads" / "report.csv").write_text(
+                "记录号,名称\nROW-07,春季调查\n", encoding="utf-8-sig")
+            spec = base_spec(tmp, [
+                {"id": "name", "compare": "text_exact", "expected": "春季调查",
+                 "locator": {"key_column": "记录号", "key": "ROW-07", "column": "名称"}}],
+                artifact={"path": "downloads/report.csv", "format": "csv"})
+            proc, out = run_check(spec, tmp)
+            report = json.loads(out.read_text(encoding="utf-8"))
+            self.assertIsNone(report["table_structure"])
+
+    def test_pagination_allowed_disclosed_not_flagged(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            write_source(tmp)
+            (tmp / "downloads").mkdir(parents=True, exist_ok=True)
+            (tmp / "downloads" / "report.csv").write_text(
+                "记录号,名称\nROW-07,春季调查\n", encoding="utf-8-sig")
+            spec = self._csv_spec(tmp, {"declared_row_total": 10,
+                                        "pagination_allowed": True})
+            proc, out = run_check(spec, tmp)
+            report = json.loads(out.read_text(encoding="utf-8"))
+            kinds = [f["kind"] for f in report["table_structure"]["disclosures"]]
+            self.assertIn("pagination_disclosed", kinds)
+            self.assertNotIn("pagination_gap",
+                             [f["kind"] for f in report["table_structure"]["findings"]])
+
+
 if __name__ == "__main__":
     unittest.main()

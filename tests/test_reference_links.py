@@ -67,6 +67,8 @@ CROSS_LEVEL_LINKS = {
     ("skills/figma-ui-parity/SKILL.md", "bug-detection-map.md"),
     # 生成侧方法论指向包级业务坑点库（跨层资料链接：模块坑点不属于单个 skill）
     ("skills/case-generator/references/methodology/defect_patterns.md", "business-pitfalls.md"),
+    # AI 专项方法论指向包级 Agent 交互核对索引（跨层资料链接）
+    ("skills/case-generator/references/methodology/ai_feature_testing.md", "agent-interaction-checks.md"),
     # figma 内置无障碍规则声明未覆盖项时，指向包级人工审计清单（跨层资料链接）
     ("skills/figma-ui-parity/references/a11y-rules.md", "a11y-audit.md"),
 

@@ -1124,6 +1124,38 @@ def check_result(spec: dict, root: Path) -> tuple:
         artifact_meta["reader"] = None
         artifact_meta["reader_meta"] = {"error": reader_error.reason if reader_error else None}
 
+    # LH-AGENT-02：可选表结构检查（重复列/缺列/禁列/行唯一键/分页披露）。
+    # 只在 spec 显式给出 table_structure 且产物为表格时执行；不影响上方
+    # 逐字段核对的状态语义，findings 单独出账，是否升级为缺陷由主体裁决。
+    structure_report = None
+    structure_spec = spec.get("table_structure")
+    if isinstance(structure_spec, dict) and doc is not None and doc.kind == "table":
+        try:
+            import field_contract as _fc  # 延迟导入，避免模块级循环依赖
+            if "sheets" in doc.data:
+                sheet_name = structure_spec.get("sheet") or next(iter(doc.data["sheets"]))
+                rows = doc.data["sheets"][sheet_name]
+            else:
+                rows = doc.data["rows"]
+            header_row = int(structure_spec.get("header_row", 0))
+            header = rows[header_row]
+            body = rows[header_row + 1:]
+            findings, disclosures = _fc.check_table(header, body, structure_spec)
+            structure_report = {
+                "header_row": header_row,
+                "columns": header,
+                "row_count": len(body),
+                "findings": findings,
+                "disclosures": disclosures,
+            }
+            if findings:
+                notes.append(f"table_structure：{len(findings)} 项结构发现，"
+                             "见 table_structure.findings（不改变字段核对结论）")
+        except UsageError as exc:
+            structure_report = {"error": f"table_structure 调用错误：{exc}"}
+        except Exception as exc:  # noqa: BLE001 — 结构检查失败不破坏主核对
+            structure_report = {"error": f"table_structure 未完成：{type(exc).__name__}: {exc}"}
+
     summary = summarize(items)
     report = {
         "schema": SCHEMA,
@@ -1133,6 +1165,7 @@ def check_result(spec: dict, root: Path) -> tuple:
         "artifact": artifact_meta,
         "basis": basis_info,
         "checks": items,
+        "table_structure": structure_report,
         "summary": summary,
         "limits": limits,
         "notes": notes,

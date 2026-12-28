@@ -25,6 +25,10 @@
 
 `exploration_expand` 的 `coverage_closed` 仅在**方向×层槽位全部登记且无未覆盖格点**时为真（`covered_layers` 去重后计；候选池非空＝有未登记方向×层待消费，不得同时声明覆盖闭合）。重复列同一层不得把槽位重复计数伪装成全覆盖。
 
+## 三点五、Agent 交互核对能力（LH-AGENT-01~09，v2.13.1-dev）
+
+被测对象含 Agent/对话式交互或交付承诺时，另有 8 个机械脚本（触发时机、命令、消费节点与防误报要点在 `references/agent-interaction-checks.md` 单一登记，此处只列名防接线漂移）：`intent_probe.py`（自然意图 vs 明确要求对照）、`field_contract.py`（字段契约六类+跨载体结构）、`config_state_chain.py`（配置状态链与旧值冲突）、`reply_claims.py`（回复声明八类分账）、`link_closure.py`（链接业务可达闭环）、`rejection_guidance.py`（拒绝原因与引导一致性）、`semantic_clarify.py`（混合输入与澄清）、`media_promise.py`（媒体/内容承诺分层核查）；另有 `result_check.py` 可选 `table_structure`。同纪律：只披露不判定、按需选用、不因未跑自动降结论。
+
 ## 四、接线落点（本索引被谁指向）
 
 - `agents/web-acceptance-assurance.md` §六读取契约表、§十一批次结论门禁（**按需声明性**，非硬压）；

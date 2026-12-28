@@ -105,12 +105,13 @@ maxTurns: 200
 | 界面、易用、无障碍 | `references/visual-usability.md` | 五视角 + 可量化项 |
 | 取设计数据前 | `references/design-data.md` | Figma 来源与 `dataMissing` |
 | 结构化用例 | `references/case-data-contract.md` | cases JSON 与校验器 |
-| 被测对象是对话式 Agent | `skills/case-generator/references/methodology/ai_feature_testing.md` 第 8 节 | 该节为此类对象必读，主流程不替代 |
+| 被测对象是对话式 Agent | `skills/case-generator/references/methodology/ai_feature_testing.md` 第 8 节；Agent 交互核对 | 该节为此类对象必读，主流程不替代；自然意图/字段契约/状态链/附加声明/链接闭环/拒绝引导/语义澄清/媒体承诺的脚本与消费节点见 `references/agent-interaction-checks.md` |
 | 出报告 | `references/output-templates.md` | 0.4 节产物与消费脚本对照 |
 | 渲染可读报告 | `scripts/render_report_html.py --summary <summary 输出>` | 首屏数字取自同一份 headline，不手写 |
 | 采集转台账/报告对账 | `collection_to_ledger.py`、`report_consistency.py` |
 | 规划/续批必读 | `references/autonomous-testing.md` |
 | 发现/补漏机械能力（变形·沉默格·判据·资源·候选·变体） | `references/discovery-capabilities.md` | 索引：命令/产物/消费方/按需 |
+| 被测对象含 Agent/对话式交互或交付承诺（意图探针·字段契约·状态链·附加声明·链接闭环·拒绝引导·语义澄清·媒体承诺） | `references/agent-interaction-checks.md` | 按业务风险选用；自然意图优先、附加声明分账、旧值冲突不被保存成功掩盖；产物只披露不判定 |
 
 补充按需：`references/business-pitfalls.md` 是攻击假设的知识输入，不是逐项检查表；命中安全类按 `references/security-verification.md`，界面无障碍按 `references/a11y-audit.md`。需要追溯本融合设定的来源、比较口径与采用位置时读 `references/source-comparison.md`；它是设计出处，不是本轮实测证据或额外门禁。
 

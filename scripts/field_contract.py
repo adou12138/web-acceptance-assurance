@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""field_contract.py — LH-AGENT-02 字段契约与跨载体一致性（field-contract/1）。
+
+问题：「与网页一致」这类总体断言过于宽泛，不能保证逐字段、逐载体检查。
+本脚本提供两层通用能力，不绑定任何业务词：
+
+- classify：把字段按契约分类——must_return / conditional / extra_allowed /
+  forbidden / intentional_difference / unconfirmed_web_capability；
+  未分类字段单独披露（unassigned_fields）。仅存在于主站且未承诺返回的
+  字段不自动判缺陷（它只会落在 intentional_difference / extra_allowed /
+  unconfirmed_web_capability，或干脆不在 forbidden_columns 里）。
+- structure：对同一业务结果的不同载体（preview/export/file/page/table…）
+  独立做表结构检查：重复列名（合法多级表头可用 duplicate_headers_allowed
+  声明，不误报）、缺必返列、禁列、行唯一键重复、分页差异（声明
+  pagination_allowed=true 时只披露 pagination_disclosed，不判缺陷；
+  未声明允许且行数不符才记 pagination_gap）。跨载体逐个独立出账，
+  预览重复而实际文件干净时能定位到具体载体。
+
+设计边界：
+- 产物 schema `field-contract/1`，只做结构核对与披露，不含 verdict/severity；
+  findings.kind 是机械结构结论，是否升级为缺陷由主体裁决。
+- 被 result_check.py 作为可选 table_structure 检查消费（lazy import，
+  避免循环依赖）；单独使用时走 CLI。
+- 载体只检查实际存在且与业务相关的项，不要求每项业务具备全部载体。
+
+CLI：
+  python scripts/field_contract.py classify --contract <contract.json> --out <x.json>
+  python scripts/field_contract.py structure --tables <tables.json> --spec <spec.json> --out <x.json>
+
+退出码：0=完成；2=调用错误。
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import sys
+from pathlib import Path
+
+TOOL_VERSION = "field-contract/1"
+SCHEMA = "field-contract/1"
+
+CATEGORIES = ("must_return", "conditional", "extra_allowed", "forbidden",
+              "intentional_difference", "unconfirmed_web_capability")
+
+
+class UsageError(Exception):
+    """调用错误 → 退出码 2。"""
+
+
+def _load_json(path_text: str, what: str) -> dict:
+    path = Path(path_text)
+    if not path.is_file():
+        raise UsageError(f"{what}文件不存在：{path_text}")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise UsageError(f"{what}无法解析：{exc}")
+    if not isinstance(data, dict):
+        raise UsageError(f"{what}必须是 JSON 对象")
+    return data
+
+
+# ---------------------------------------------------------------------------
+# classify：字段契约分类
+# ---------------------------------------------------------------------------
+
+def classify_fields(contract: dict) -> dict:
+    fields = contract.get("fields")
+    if not isinstance(fields, list) or not fields:
+        raise UsageError("contract.fields 必须是非空数组")
+    counts = {c: 0 for c in CATEGORIES}
+    seen: set[str] = set()
+    unassigned: list[str] = []
+    for f in fields:
+        if not isinstance(f, dict):
+            raise UsageError("fields 每项必须是对象")
+        name = f.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise UsageError("field 缺少非空 name")
+        if name in seen:
+            raise UsageError(f"字段名重复：{name}")
+        seen.add(name)
+        category = f.get("category")
+        if category is None:
+            unassigned.append(name)
+            continue
+        if category not in CATEGORIES:
+            raise UsageError(f"字段 {name} 的 category {category!r} 不受支持"
+                             f"（支持：{list(CATEGORIES)}）")
+        counts[category] += 1
+    return {
+        "schema": SCHEMA,
+        "tool_version": TOOL_VERSION,
+        "contract_id": contract.get("contract_id"),
+        "source": contract.get("source"),
+        "counts": counts,
+        "unassigned_fields": unassigned,
+        "fields": fields,
+        "notes": [
+            "仅存在于主站且未承诺返回的字段不自动判缺陷；它只能落在 "
+            "intentional_difference / extra_allowed / unconfirmed_web_capability",
+            "unconfirmed_web_capability 的核对方向是待确认，不直接报缺陷",
+        ],
+    }
+
+
+# ---------------------------------------------------------------------------
+# structure：表结构检查（按载体独立）
+# ---------------------------------------------------------------------------
+
+def _read_table_rows(table: dict, base_dir: Path) -> tuple[list, list]:
+    """返回 (header, rows)；rows 是字符串二维表。"""
+    path = table.get("path")
+    if path:
+        p = Path(path)
+        if not p.is_absolute():
+            p = base_dir / p
+        if not p.is_file():
+            raise UsageError(f"载体文件不存在：{path}")
+        try:
+            with p.open("r", encoding="utf-8-sig", newline="") as handle:
+                rows = [list(r) for r in csv.reader(handle)]
+        except (OSError, UnicodeDecodeError, csv.Error) as exc:
+            raise UsageError(f"载体 CSV 读取失败：{exc}")
+        if not rows:
+            raise UsageError(f"载体文件无任何行：{path}")
+        return rows[0], rows[1:]
+    header = table.get("header")
+    rows = table.get("rows")
+    if not isinstance(header, list) or not all(isinstance(h, str) for h in header):
+        raise UsageError(f"载体 {table.get('carrier_id')} 缺少 header（字符串数组）"
+                         "或未提供 path")
+    if not isinstance(rows, list):
+        rows = []
+    return list(header), [list(r) if isinstance(r, (list, tuple)) else [str(r)]
+                          for r in rows]
+
+
+def check_table(header: list, rows: list, spec: dict) -> tuple[list, list]:
+    """对一张表做结构检查，返回 (findings, disclosures)。供 result_check 复用。"""
+    findings: list[dict] = []
+    disclosures: list[dict] = []
+    allowed_dupes = set(spec.get("duplicate_headers_allowed") or [])
+
+    counts: dict[str, int] = {}
+    for h in header:
+        counts[h] = counts.get(h, 0) + 1
+    dupes = sorted(name for name, n in counts.items() if n > 1 and name not in allowed_dupes)
+    if dupes:
+        findings.append({
+            "kind": "duplicate_column", "columns": dupes,
+            "reason": "表头存在重复列名（未声明为合法多级表头），"
+                      "即使字段值完整也会造成读取歧义",
+        })
+
+    index_of = {}
+    for i, h in enumerate(header):
+        index_of.setdefault(h, i)
+
+    for col in spec.get("must_columns") or []:
+        if col not in index_of:
+            findings.append({
+                "kind": "missing_column", "column": col,
+                "reason": "契约必返列缺失",
+            })
+    for col in spec.get("forbidden_columns") or []:
+        if col in index_of:
+            findings.append({
+                "kind": "forbidden_column", "column": col,
+                "reason": "契约禁止返回的列出现在结果中",
+            })
+
+    key_cols = spec.get("unique_key") or []
+    if key_cols:
+        missing_key = [k for k in key_cols if k not in index_of]
+        if missing_key:
+            findings.append({
+                "kind": "unique_key_column_missing", "columns": missing_key,
+                "reason": "唯一键列缺失，行唯一性无法核对",
+            })
+        else:
+            seen_keys: dict[tuple, list[int]] = {}
+            for r_idx, row in enumerate(rows):
+                key = tuple(str(row[index_of[k]]) if index_of[k] < len(row) else ""
+                            for k in key_cols)
+                seen_keys.setdefault(key, []).append(r_idx)
+            dup_rows = sorted(r for rs in seen_keys.values() if len(rs) > 1 for r in rs)
+            if dup_rows:
+                findings.append({
+                    "kind": "duplicate_row_key", "rows": dup_rows,
+                    "reason": "唯一键列存在重复行记录",
+                })
+
+    total = spec.get("declared_row_total")
+    if isinstance(total, int) and total >= 0 and len(rows) != total:
+        if spec.get("pagination_allowed"):
+            disclosures.append({
+                "kind": "pagination_disclosed",
+                "reason": f"返回 {len(rows)} 行与声明总数 {total} 不一致，"
+                          "分页差异已声明允许，只披露不判缺陷",
+            })
+        else:
+            findings.append({
+                "kind": "pagination_gap", "returned": len(rows), "declared": total,
+                "reason": "返回行数与声明总数不一致且未声明允许分页差异",
+            })
+    return findings, disclosures
+
+
+def check_structure(tables_doc: dict, spec: dict, base_dir: Path) -> dict:
+    tables = tables_doc.get("tables")
+    if not isinstance(tables, list) or not tables:
+        raise UsageError("tables.tables 必须是非空数组")
+    seen_carriers: set[str] = set()
+    carriers = []
+    for table in tables:
+        if not isinstance(table, dict):
+            raise UsageError("tables 每项必须是对象")
+        carrier_id = table.get("carrier_id")
+        if not isinstance(carrier_id, str) or not carrier_id.strip():
+            raise UsageError("table 缺少非空 carrier_id")
+        if carrier_id in seen_carriers:
+            raise UsageError(f"carrier_id 重复：{carrier_id}")
+        seen_carriers.add(carrier_id)
+        header, rows = _read_table_rows(table, base_dir)
+        findings, disclosures = check_table(header, rows, spec)
+        carriers.append({
+            "carrier_id": carrier_id,
+            "kind": table.get("kind"),
+            "columns": header,
+            "row_count": len(rows),
+            "findings": findings,
+            "disclosures": disclosures,
+        })
+    return {
+        "schema": SCHEMA,
+        "tool_version": TOOL_VERSION,
+        "carriers": carriers,
+        "notes": ["跨载体逐个独立出账；载体只检查实际存在且与业务相关的项，"
+                  "不要求每项业务具备全部载体",
+                  "预览载体异常而实际文件正常时，差异定位到具体载体"],
+    }
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="field_contract.py", description="字段契约与跨载体一致性（field-contract/1）")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    p_cls = sub.add_parser("classify", help="字段契约分类")
+    p_cls.add_argument("--contract", required=True)
+    p_cls.add_argument("--out", required=True)
+    p_str = sub.add_parser("structure", help="表结构检查（按载体）")
+    p_str.add_argument("--tables", required=True, help="载体表描述 JSON")
+    p_str.add_argument("--spec", required=True, help="结构检查期望 JSON")
+    p_str.add_argument("--out", required=True)
+    p_str.add_argument("--base-dir", help="载体相对路径基准目录（默认当前目录）")
+
+    args = parser.parse_args(argv)
+    try:
+        if args.cmd == "classify":
+            report = classify_fields(_load_json(args.contract, "contract"))
+        else:
+            report = check_structure(_load_json(args.tables, "tables"),
+                                     _load_json(args.spec, "spec"),
+                                     Path(args.base_dir) if args.base_dir else Path.cwd())
+    except UsageError as exc:
+        print(f"调用错误：{exc}", file=sys.stderr)
+        return 2
+    out_path = Path(args.out)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n",
+                        encoding="utf-8", newline="\n")
+    json.dump(report, sys.stdout, ensure_ascii=False, indent=2)
+    sys.stdout.write("\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

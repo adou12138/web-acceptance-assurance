@@ -1,0 +1,28 @@
+﻿路径,新增或修改,对应施工项,修改目的,调用关系/消费方
+scripts/intent_probe.py,新增,LH-AGENT-01,自然意图探针计划与比较（intent-probe/1）,被 agents md §六/agent-interaction-checks/用例规划与首批执行节点消费
+scripts/field_contract.py,新增,LH-AGENT-02,字段契约六类分类与跨载体表结构检查（field-contract/1）,被 result_check.table_structure 与证据采集节点消费
+scripts/config_state_chain.py,新增,LH-AGENT-03,配置状态链八步核对与旧值冲突保留（config-chain/1）,被用例规划/裁决节点消费
+scripts/reply_claims.py,新增,LH-AGENT-04,回复声明八类拆分与核查三本分账（reply-claims/1）,被首批执行/裁决节点消费
+scripts/link_closure.py,新增,LH-AGENT-05,链接业务可达闭环核对（link-closure/1）,被证据采集/裁决节点消费
+scripts/rejection_guidance.py,新增,LH-AGENT-06,拒绝原因与引导一致性核查（rejection-guidance/1）,被首批执行/裁决节点消费
+scripts/semantic_clarify.py,新增,LH-AGENT-07,混合输入矩阵与澄清行为核对（semantic-clarify/1）,被用例规划/首批执行节点消费
+scripts/media_promise.py,新增,LH-AGENT-08,媒体与内容承诺五层核查（media-promise/1）,被证据采集/交付前节点消费
+scripts/result_check.py,修改,LH-AGENT-02,新增可选 spec.table_structure 结构检查（不改变既有字段核对语义）,LH-AGENT-02 载体结构发现经既有产物核对器消费
+references/agent-interaction-checks.md,新增,全部,九施工项→脚本→主链节点单一映射索引,agents md §六/discovery-capabilities/methodology/autonomous-testing/runbook-gates/exploration-runtime/execution-evidence/ai_feature_testing 均回链
+references/methodology.md,修改,01/02/03,新增「Agent 对象交互与承诺核对」节,主流程需求分析/用例规划节点
+references/autonomous-testing.md,修改,04/05/08,新增第 8 节 Agent 对象交互核对接线点,自主循环首批执行/动态探索/裁决节点
+references/runbook-gates.md,修改,全部,§5.1 三固定节点附加检查段落,规划收尾/首批执行/交付前门禁
+references/exploration-runtime.md,修改,09,新增真实载体与交互体验探索节,动态探索节点（体验建议不升级缺陷）
+references/execution-evidence.md,修改,全部,新增证据保留节（按载体分列）,证据采集节点
+references/discovery-capabilities.md,修改,全部,新增三点五节登记 8 个新脚本名,防接线漂移索引
+agents/web-acceptance-assurance.md,修改,全部,§六读取契约表新增两行,主提示词入口
+skills/case-generator/references/methodology/ai_feature_testing.md,修改,01/04,第 8 节后新增意图诱导与附加声明核查段,Agent 被测对象必读文档
+README.md,修改,全部,三处计数 67→75、脚本清单 8 条、references 清单+计数,注册/分发可见性
+tests/test_reference_links.py,修改,回链,CROSS_LEVEL_LINKS 白名单新增 ai_feature_testing→agent-interaction-checks,引用存在性守卫
+tests/test_intent_probe.py 等 8 个,新增,01~08,每脚本正反例单测（92 项）,防退化
+tests/test_result_check.py,修改,02,新增 TableStructureTests 三项,result_check 扩展防退化
+tests/test_history_1037937_f18_replay.py,新增,全部,F01~F18 合成脱敏回放（经真实脚本入口）,6.2 已知样本回归
+tests/test_cross_business_generalization.py,新增,全部,四类非问卷星载体×正常/异常/合法例外/证据不足 + AC12 词表扫描,6.3 跨业务泛化
+tests/test_lh_agent_chains.py,新增,全部,三条链路端到端（终点消费者 closed_loop）,6.4 串联验证
+docs/samples/20261228/sample-groups.csv,新增,回归,25 条样本组清单（18 dev + 7 regression，均 known_answer 非 blind）,baseline_freeze.read_samples 可读
+docs/samples/20261228/F18漏测反馈追溯表.csv,新增,交付,18 条逐项追溯,AC01
