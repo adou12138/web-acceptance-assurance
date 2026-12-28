@@ -137,6 +137,26 @@ class LinkClosureTests(unittest.TestCase):
         kinds = [f["kind"] for f in report["links"][0]["findings"]]
         self.assertIn("not_clickable", kinds)
 
+    def test_same_condition_control_entry_divergence_is_flagged(self):
+        # 存在主站等价入口时执行同条件对照：对照结果不一致即入口不符
+        doc = _link(control_entry={"same_conditions": True, "outcome_consistent": False})
+        rc, report = self._audit(doc)
+        kinds = [f["kind"] for f in report["links"][0]["findings"]]
+        self.assertIn("control_entry_divergence", kinds)
+        self.assertEqual(self._state(report), "entry_mismatch")
+
+    def test_same_condition_control_entry_unverified_is_disclosed(self):
+        doc = _link(control_entry={"same_conditions": True})
+        rc, report = self._audit(doc)
+        kinds = [f["kind"] for f in report["links"][0]["findings"]]
+        self.assertIn("control_entry_unverified", kinds)
+        self.assertEqual(self._state(report), "entry_verified")
+
+    def test_control_entry_consistent_is_not_flagged(self):
+        doc = _link(control_entry={"same_conditions": True, "outcome_consistent": True})
+        rc, report = self._audit(doc)
+        self.assertEqual(self._state(report), "entry_verified")
+
     def test_unknown_link_id_field_is_usage_error(self):
         bad = _link()
         del bad["links"][0]["link_id"]

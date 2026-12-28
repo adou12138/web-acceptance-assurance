@@ -1,5 +1,5 @@
 ﻿层级,入口,结果,说明,备注
-第一层 原有能力防退化,python -m pytest tests/ 全量,见报告正文（运行数字）,修改前既有失败：test_kb_query×2 + test_kb_enrichment_consumption×1（环境性）；test_reference_links README 计数失败已由本轮 README 更新修复,本轮引入失败 0
+第一层 原有能力防退化,python -m pytest tests/ 全量,2375 passed / 3 failed（均为修改前既有环境性失败）/ 1 skipped / 496 subtests（3 分 52 秒，复审后重跑）,修改前既有失败：test_kb_query×2 + test_kb_enrichment_consumption×1（环境性）；test_reference_links README 计数失败已由本轮 README 更新修复,本轮引入失败 0；复审轮新增 9 项测试（错位/空值/链接列 3 + 同条件对照 3 + 步骤完整性 1 + 合法例外 2）
 第二层 18 条已知回放,tests/test_history_1037937_f18_replay.py,21 passed,经 8 个新脚本真实 CLI/库入口消费，非关键词比对,
 第三层 跨业务泛化,tests/test_cross_business_generalization.py,21 passed,订单/成员/报表/活动四载体×正常/异常/合法例外/证据不足 + AC12 源码词表扫描,
 第四层 链路串联,tests/test_lh_agent_chains.py,3 passed,终点消费者 closed_loop.py；离线模拟显式标记,

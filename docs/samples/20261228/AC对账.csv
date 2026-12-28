@@ -1,10 +1,10 @@
 ﻿编号,验收条件,结论,能力类型,证据
 AC01,18 条反馈均有明确方法映射及回归去向,满足,机械,F18漏测反馈追溯表.csv 18/18；TraceMatrixIntegrityTests 断言编号完整性
 AC02,自然表达与指定字段对照不会互相代判,满足,机械,intent_probe: retained_difference 保留/反向替代检测/control_without_natural→not_observed；test_intent_probe 7 项+回放 F02/F17
-AC03,能识别重复列、缺列及独立载体差异,满足,机械,field_contract duplicate_column/missing_column 逐载体；预览重复而文件干净定位到载体；result_check.table_structure
+AC03,能识别重复列、缺列及独立载体差异,满足,机械,field_contract duplicate_column/missing_column/misaligned_row/empty_required_cell/link_column_empty 逐载体；预览重复而文件干净定位到载体；result_check.table_structure
 AC04,修改前状态错误不会被最终保存正确掩盖,满足,机械,config_state_chain old_value_conflict + masked_by_final_success=true 且 final_save_matched=true 并存；回放 F10
 AC05,主任务完成不能掩盖错误附加声明,满足,机械,reply_claims main_task_result 与 claim_anomalies 分账互不覆盖；回放 F12
-AC06,链接可打开不等于业务入口正确,满足,机械,link_closure entry_mismatch（模块/对象/资格/承诺操作/终端/范围）；page_opened=true 仍 mismatch；回放 F13/F18
+AC06,链接可打开不等于业务入口正确,满足,机械,link_closure entry_mismatch（模块/对象/资格/承诺操作/终端/范围/同条件对照 control_entry_divergence）；page_opened=true 仍 mismatch；回放 F13/F18
 AC07,拒绝原因、替代建议与实际权限独立核查,满足,机械,rejection_guidance reason_mismatch/suggested_entry_unreachable/same_identity_blocked；回放 F07/F08/F14
 AC08,区分语义澄清和写操作审批,满足,机械,semantic_clarify write_approval_missing 独立状态与 finding；回放 F15
 AC09,区分明确需求、能力差异和体验建议,满足,机械,rejection_guidance agent_support_promised 三分支；reply_claims pending_confirmation；体验线索（duplicate_segments/unique_key_column_missing）不升级缺陷

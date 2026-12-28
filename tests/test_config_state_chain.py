@@ -54,6 +54,18 @@ class ConfigStateChainTests(unittest.TestCase):
             return rc, None
         return rc, json.loads(out.read_text(encoding="utf-8"))
 
+    def test_missing_chain_steps_are_disclosed(self):
+        # 状态链完整性：缺少确认节点与独立重读须披露（final_effect 单独可选）
+        doc = _chain()
+        del doc["chains"][0]["steps"]["user_confirm"]
+        del doc["chains"][0]["steps"]["independent_reread"]
+        rc, report = self._audit(doc)
+        kinds = [f["kind"] for f in report["chains"][0]["findings"]]
+        self.assertIn("chain_step_missing", kinds)
+        missing = next(f for f in report["chains"][0]["findings"]
+                       if f["kind"] == "chain_step_missing")
+        self.assertIn("user_confirm", missing["steps"])
+
     def test_clean_chain_has_no_findings(self):
         rc, report = self._audit(_chain())
         self.assertEqual(rc, 0)

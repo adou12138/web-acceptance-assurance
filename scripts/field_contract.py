@@ -155,6 +155,14 @@ def check_table(header: list, rows: list, spec: dict) -> tuple[list, list]:
                       "即使字段值完整也会造成读取歧义",
         })
 
+    # 错位：行单元格数与表头不一致（读取歧义或数据错位的机械信号）
+    misaligned = [i for i, row in enumerate(rows) if len(row) != len(header)]
+    if misaligned:
+        findings.append({
+            "kind": "misaligned_row", "rows": misaligned,
+            "reason": "存在单元格数与表头不一致的行：数据可能错位",
+        })
+
     index_of = {}
     for i, h in enumerate(header):
         index_of.setdefault(h, i)
@@ -165,11 +173,38 @@ def check_table(header: list, rows: list, spec: dict) -> tuple[list, list]:
                 "kind": "missing_column", "column": col,
                 "reason": "契约必返列缺失",
             })
+            continue
+        # 空值/不可用状态：必返列出现空值逐行披露
+        empty_rows = [r for r, row in enumerate(rows)
+                      if index_of[col] < len(row)
+                      and not str(row[index_of[col]]).strip()]
+        if empty_rows:
+            findings.append({
+                "kind": "empty_required_cell", "column": col, "rows": empty_rows,
+                "reason": "必返列存在空值/不可用状态",
+            })
     for col in spec.get("forbidden_columns") or []:
         if col in index_of:
             findings.append({
                 "kind": "forbidden_column", "column": col,
                 "reason": "契约禁止返回的列出现在结果中",
+            })
+
+    # 链接与对应记录的关系：声明的链接列须逐行非空（链接指向对应记录）
+    for col in spec.get("link_columns") or []:
+        if col not in index_of:
+            findings.append({
+                "kind": "link_column_missing", "column": col,
+                "reason": "声明的链接列缺失，链接与记录的对应关系无法核对",
+            })
+            continue
+        empty_links = [r for r, row in enumerate(rows)
+                       if index_of[col] < len(row)
+                       and not str(row[index_of[col]]).strip()]
+        if empty_links:
+            findings.append({
+                "kind": "link_column_empty", "column": col, "rows": empty_links,
+                "reason": "链接列存在空值：该记录缺少对应链接，对应关系断裂",
             })
 
     key_cols = spec.get("unique_key") or []

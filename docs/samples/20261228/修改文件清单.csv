@@ -1,9 +1,9 @@
 ﻿路径,新增或修改,对应施工项,修改目的,调用关系/消费方
 scripts/intent_probe.py,新增,LH-AGENT-01,自然意图探针计划与比较（intent-probe/1）,被 agents md §六/agent-interaction-checks/用例规划与首批执行节点消费
 scripts/field_contract.py,新增,LH-AGENT-02,字段契约六类分类与跨载体表结构检查（field-contract/1）,被 result_check.table_structure 与证据采集节点消费
-scripts/config_state_chain.py,新增,LH-AGENT-03,配置状态链八步核对与旧值冲突保留（config-chain/1）,被用例规划/裁决节点消费
+scripts/config_state_chain.py,新增,LH-AGENT-03,配置状态链八步核对与旧值冲突保留（config-chain/1）；审核轮补齐状态链步骤完整性披露（chain_step_missing）,被用例规划/裁决节点消费
 scripts/reply_claims.py,新增,LH-AGENT-04,回复声明八类拆分与核查三本分账（reply-claims/1）,被首批执行/裁决节点消费
-scripts/link_closure.py,新增,LH-AGENT-05,链接业务可达闭环核对（link-closure/1）,被证据采集/裁决节点消费
+scripts/link_closure.py,新增,LH-AGENT-05,链接业务可达闭环核对（link-closure/1）；审核轮补齐主站等价入口同条件对照（control_entry）,被证据采集/裁决节点消费
 scripts/rejection_guidance.py,新增,LH-AGENT-06,拒绝原因与引导一致性核查（rejection-guidance/1）,被首批执行/裁决节点消费
 scripts/semantic_clarify.py,新增,LH-AGENT-07,混合输入矩阵与澄清行为核对（semantic-clarify/1）,被用例规划/首批执行节点消费
 scripts/media_promise.py,新增,LH-AGENT-08,媒体与内容承诺五层核查（media-promise/1）,被证据采集/交付前节点消费
@@ -26,3 +26,9 @@ tests/test_cross_business_generalization.py,新增,全部,四类非问卷星载�
 tests/test_lh_agent_chains.py,新增,全部,三条链路端到端（终点消费者 closed_loop）,6.4 串联验证
 docs/samples/20261228/sample-groups.csv,新增,回归,25 条样本组清单（18 dev + 7 regression，均 known_answer 非 blind）,baseline_freeze.read_samples 可读
 docs/samples/20261228/F18漏测反馈追溯表.csv,新增,交付,18 条逐项追溯,AC01
+审核轮（同日）,,,,
+tests/test_field_contract.py,修改,02,新增错位/必返空值/链接列关系三项测试,审核轮
+tests/test_link_closure.py,修改,05,新增同条件对照三项测试,审核轮
+tests/test_config_state_chain.py,修改,03,新增步骤完整性披露测试,审核轮
+tests/test_cross_business_generalization.py,修改,06/08,补成员/报表合法例外对照,审核轮
+docs/samples/20261228/F18漏测反馈追溯表.csv,修改,交付,补历史用例/历史断言/历史执行/应有正向对照四列（依据交付/网页测试结果-证据复核版.md 明细表，保守映射）,AC01

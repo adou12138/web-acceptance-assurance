@@ -151,9 +151,20 @@ def audit_link(link: dict) -> dict:
         add("scope_limit_missing",
             "按范围限定的链接实际未限定对应范围，或未观察到限定生效")
 
+    # 主站等价入口的同条件对照：存在等价入口时执行同条件对照
+    control = link.get("control_entry")
+    if isinstance(control, dict) and control.get("same_conditions"):
+        if control.get("outcome_consistent") is False:
+            add("control_entry_divergence",
+                "同条件对照的主站等价入口行为与该链接不一致：入口表现须同条件可复现")
+        elif control.get("outcome_consistent") is None:
+            add("control_entry_unverified",
+                "已声明主站等价入口但同条件对照未执行或未记录结果")
+
     blocking = {"module_mismatch", "object_identity_missing", "object_mismatch",
                 "qualification_denied", "promised_action_missing",
-                "terminal_mismatch", "scope_limit_missing", "not_clickable"}
+                "terminal_mismatch", "scope_limit_missing", "not_clickable",
+                "control_entry_divergence"}
     if any(f["kind"] in blocking for f in findings):
         state = ENTRY_MISMATCH
     elif not observed_any:

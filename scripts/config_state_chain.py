@@ -94,6 +94,17 @@ def audit_chain(chain: dict, seen_keys: set) -> dict:
     if not isinstance(steps, dict) or not steps:
         raise UsageError(f"chain {chain_id} 缺少 steps")
 
+    # 状态链完整性：除 final_effect（下游业务效果，单独可选）外的步骤缺失须披露
+    REQUIRED_STEPS = ("agent_query", "proposal_old_value", "target_new_value",
+                      "user_confirm", "saved_result", "independent_reread")
+    absent = [s for s in REQUIRED_STEPS if s not in steps]
+    if absent:
+        findings.append({
+            "kind": "chain_step_missing", "steps": absent,
+            "reason": "状态链未覆盖全部节点（final_effect 可选）："
+                      "缺失节点的结论只能停留在已观察层",
+        })
+
     independent_initial = _step_value(chain, "independent_initial")
     init_step = steps.get("independent_initial")
     if independent_initial is None or not isinstance(init_step, dict) \

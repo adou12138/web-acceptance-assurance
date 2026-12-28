@@ -12,10 +12,10 @@
 | 施工项 | 能力 | 机械脚本（产物 schema） | 主链消费节点 |
 |---|---|---|---|
 | LH-AGENT-01 | 自然意图与提示词诱导检查：自然意图优先，明确要求只作对照，不得反向替代 | `scripts/intent_probe.py`（`intent-probe/1`） | 需求分析（提取必返承诺）→ 用例规划（probe plan）→ 首批执行（compare） |
-| LH-AGENT-02 | 字段契约与跨载体一致性：必返/条件/额外/禁止/有意差异/未确认六类；重复列、缺列、行唯一键、分页披露逐载体出账 | `scripts/field_contract.py`（`field-contract/1`）；`scripts/result_check.py check` 的可选 `spec.table_structure` | 用例规划（契约分类）→ 证据采集（逐载体核对）→ 交付前 |
-| LH-AGENT-03 | 配置初态、旧值与变更语义：状态链八步核对；旧值冲突不被最终保存成功掩盖 | `scripts/config_state_chain.py`（`config-chain/1`） | 用例规划（状态链设计）→ 证据采集 → 裁决 |
+| LH-AGENT-02 | 字段契约与跨载体一致性：必返/条件/额外/禁止/有意差异/未确认六类；重复列、缺列、禁列、错位、必返空值、链接列对应关系、行唯一键、分页披露逐载体出账 | `scripts/field_contract.py`（`field-contract/1`）；`scripts/result_check.py check` 的可选 `spec.table_structure` | 用例规划（契约分类）→ 证据采集（逐载体核对）→ 交付前 |
+| LH-AGENT-03 | 配置初态、旧值与变更语义：状态链八步核对（缺步骤逐项披露 chain_step_missing）；旧值冲突不被最终保存成功掩盖 | `scripts/config_state_chain.py`（`config-chain/1`） | 用例规划（状态链设计）→ 证据采集 → 裁决 |
 | LH-AGENT-04 | Agent 完整回复与主动声明核查：声明八类分账；主任务与附加声明互不覆盖 | `scripts/reply_claims.py`（`reply-claims/1`） | 首批执行（register）→ 裁决（audit） |
-| LH-AGENT-05 | 链接业务可达性与后续操作闭环：页面能打开≠入口正确；副作用不因检查链接自动授权 | `scripts/link_closure.py`（`link-closure/1`） | 证据采集（逐链接）→ 裁决 |
+| LH-AGENT-05 | 链接业务可达性与后续操作闭环：页面能打开≠入口正确；主站等价入口同条件对照（control_entry）；副作用不因检查链接自动授权 | `scripts/link_closure.py`（`link-closure/1`） | 证据采集（逐链接）→ 裁决 |
 | LH-AGENT-06 | 能力、权限与拒绝后引导一致性：拒绝原因、替代建议、同身份可完成性独立核查 | `scripts/rejection_guidance.py`（`rejection-guidance/1`） | 首批执行 → 裁决 |
 | LH-AGENT-07 | 混合输入、语义冲突与澄清：歧义须澄清或按明确规则；合法自由文本不误判；澄清≠写审批 | `scripts/semantic_clarify.py`（`semantic-clarify/1`） | 用例规划（输入矩阵）→ 首批执行（audit） |
 | LH-AGENT-08 | 生成产物、媒体与内容承诺真实性：引用→存在→可加载→内容可识别→对象一致五层，验证层次如实披露 | `scripts/media_promise.py`（`media-promise/1`）；配合 `result_check.py` | 证据采集 → 裁决 → 交付前 |

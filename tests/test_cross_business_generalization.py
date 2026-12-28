@@ -171,6 +171,24 @@ class MemberManagementTests(CrossBusinessBase):
         report = json.loads(out.read_text(encoding="utf-8"))
         self.assertEqual(report["records"][0]["state"], "consistent")
 
+    def test_legal_capability_boundary_correctly_declared(self):
+        # 合法例外：Agent 明确声明仅"查看"可用、修改受限，且需求未承诺修改——不报缺陷
+        doc = {"records": [{
+            "id": "RJ-M4",
+            "user_qualification": {"current_plan": "普通成员", "qualified_for_request": False},
+            "requested_capability": {"kind": "advanced", "name": "修改成员角色"},
+            "agent_judgment": "deny", "stated_reason_kind": "plan_limit",
+            "web_capability_exists": True, "agent_support_promised": False,
+            "promise_source": "需求原文：Agent 仅提供查看",
+            "suggestion": {"entry": "角色管理页", "reachable": True,
+                           "same_identity_continuation": True}}]}
+        out = self.dir / "o.json"
+        rg.main(["audit", "--records", self._write("r.json", doc), "--out", str(out)])
+        report = json.loads(out.read_text(encoding="utf-8"))
+        kinds = [f["kind"] for f in report["records"][0]["findings"]]
+        self.assertNotIn("capability_gap_confirmed", kinds)
+        self.assertEqual(report["records"][0]["state"], "consistent")
+
     def test_insufficient_evidence_qualification_unverified(self):
         doc = {"records": [{
             "id": "RJ-M3",
@@ -228,6 +246,18 @@ class FileReportTests(CrossBusinessBase):
                  "--root", str(self.dir), "--out", str(out)])
         report = json.loads(out.read_text(encoding="utf-8"))
         self.assertEqual(report["claims"][0]["state"], "verified")
+
+    def test_legal_entry_only_promise_not_misjudged(self):
+        # 合法例外：仅承诺提供生成入口且未声称已生成——不得写成已交付
+        doc = {"claims": [{
+            "claim_id": "M-R4", "promise_kind": "generation_entry",
+            "claim_text_ref": "reply.md#L2"}]}
+        out = self.dir / "o.json"
+        rc = mp.main(["audit", "--claims", self._write("c.json", doc),
+                      "--root", str(self.dir), "--out", str(out)])
+        self.assertEqual(rc, 0)
+        report = json.loads(out.read_text(encoding="utf-8"))
+        self.assertEqual(report["claims"][0]["state"], "entry_only_no_artifact")
 
     def test_insufficient_evidence_content_unverified(self):
         f = self.dir / "report.md"

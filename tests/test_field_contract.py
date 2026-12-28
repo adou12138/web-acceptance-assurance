@@ -180,6 +180,43 @@ class FieldContractStructureTests(unittest.TestCase):
         kinds = [f["kind"] for f in report["carriers"][0]["findings"]]
         self.assertIn("pagination_gap", kinds)
 
+    def test_misaligned_row_detected(self):
+        # 错位：行单元格数与表头不一致
+        tables = [{"carrier_id": "file", "kind": "export",
+                   "header": ["标题", "状态", "份数"],
+                   "rows": [["对象A", "正常"], ["对象B", "正常", "3", "多余格"]]}]
+        spec = {"must_columns": ["标题"]}
+        rc, report = self._structure(tables, spec)
+        kinds = [f["kind"] for f in report["carriers"][0]["findings"]]
+        self.assertIn("misaligned_row", kinds)
+        mis = next(f for f in report["carriers"][0]["findings"]
+                   if f["kind"] == "misaligned_row")
+        self.assertEqual(mis["rows"], [0, 1])
+
+    def test_empty_required_cell_detected(self):
+        # 空值/不可用状态：必返列出现空值
+        tables = [{"carrier_id": "file", "kind": "export",
+                   "header": ["标题", "状态"],
+                   "rows": [["对象A", ""], ["对象B", "正常"]]}]
+        spec = {"must_columns": ["标题", "状态"]}
+        rc, report = self._structure(tables, spec)
+        kinds = [f["kind"] for f in report["carriers"][0]["findings"]]
+        self.assertIn("empty_required_cell", kinds)
+        empty = next(f for f in report["carriers"][0]["findings"]
+                     if f["kind"] == "empty_required_cell")
+        self.assertEqual(empty["column"], "状态")
+        self.assertEqual(empty["rows"], [0])
+
+    def test_link_column_relation_checked(self):
+        # 链接与对应记录的关系：声明的链接列出现空值即披露
+        tables = [{"carrier_id": "file", "kind": "export",
+                   "header": ["标题", "详情链接"],
+                   "rows": [["对象A", "/d/1"], ["对象B", ""]]}]
+        spec = {"must_columns": ["标题"], "link_columns": ["详情链接"]}
+        rc, report = self._structure(tables, spec)
+        kinds = [f["kind"] for f in report["carriers"][0]["findings"]]
+        self.assertIn("link_column_empty", kinds)
+
     def test_csv_carrier_file_is_read(self):
         csv_path = self.dir / "result.csv"
         csv_path.write_text("标题,状态\n对象A,正常\n", encoding="utf-8-sig")
