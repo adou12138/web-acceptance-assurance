@@ -6,9 +6,17 @@
 
 原设计源继续遵循 `case-data-contract.md`，正式执行事实继续使用 `execution-management.md` 的 `execution_ledger.py`，变更回归沿用 `change_impact.py`。探索清单是可修改的观察与计划工作稿，不代替冻结规格、attempt历史或缺陷台账；每次有效发现关联REQ/SCN/PATH/TC/RUN/EXP，缺引用时先补来源而非编造。纯结构检查不证明业务完整。
 
+## 按需读取
+
+- 不知道下一步、异常追查、保存/列表不一致 → `动态探索工作循环`、`异常后的下一步与事实核对`。
+- 需求外入口、候选回灌与清单 → `候选展开、变体与回灌`、`探索清单工具`。
+- 测量/质量属性/键盘/升级信号 → 对应条目；缺触发信号不默认整读。
+- 观察桥接、浏览器观察器、移动端模拟 → 需要采集或解释现场差异时再读对应小节。
+- 停止、无进展恢复、诚实出口 → `循环队列与停机口径`、`无验证进展恢复协议`、`诚实记录的出口`。
+  - 常用入口：退出码只表示命令是否执行成功，停止看 `should_stop`，业务完成看未决义务与证据；无验证进展连续 2 次先核副作用，再换观察层/可行路径，仍无进展记 `BLOCKED` 待核实，不无限重试；`acknowledged_unexplored` 与 `falsify_action` 是诚实出口，必须写下一步与复核条件，缺失必测项仍影响结论。
 ## 动态探索工作循环
 
-1. 从需求、初次观察和历史风险建立实际可见入口/页面/角色/状态清单。先登记用户目标与判据来源，未定义规则保持待确认。
+1. 从需求、初次观察、历史风险和导航/菜单可见的需求外同业务入口建立实际可见入口/页面/角色/状态清单（需求外入口按 runbook-gates §6 步骤 1 有界扫描，独立线索不伪造需求编号）。先登记用户目标与判据来源，未定义规则保持待确认。
 2. 选择高影响、高未知及有异常线索的下一步；难探测（用户或现有控制不易发现）、暴露持续（跨会话/跨端留存）与控制未验证的风险同属优先候选，并落成具体探针与独立观测，排序口径见 `methodology.md`「业务风险与专项选择」。常规安全测试沿已授权范围推进。预算是批次与停止依据，不是充分性证明；必选未测仍影响最终结论。
 3. 核对前置、数据、角色、写入与恢复边界后实际执行；每次动作后重新观察，不复用过期元素句柄；截图、网络、业务读回与具体断言关联。
 4. 观察到新页面、弹窗、错误态或交互后立即补清单；异常扩查同类字段、共享组件、相邻状态与数据组合。不把盲猜地址或未经授权接口重放当自主性。
@@ -171,6 +179,9 @@ python scripts/observation_bridge.py <观察.json> --target-url <同源URL> --ap
 
 攻击面完整性读取观察器真实的顶层 `coverage.totalNodes/scannedNodes/truncated`，并兼容独立攻击面内的 `coverage`/`scan`、`totalElements`/`scannedElements`。`truncated=true` 或扫描量小于总量时，桥接追加 `OBS-inventory-completeness` NOT_RUN 项（计数在 `action` 与 `observation.inventory_completeness` JSON 中），gate 输出 `inventory_completeness`、`inventory_gaps=truncated_inventory`、`inventory_coverage_complete=false` 与 disclosure；缺任一波及总量/扫描量的字段为 `unknown_inventory_total`，不得标 complete。`fingerprint_status` 仍只表示指纹来源，不是完整性位；缺口项不带指纹。这里的 totalNodes 是 **DOM 节点数而非控件总数**，`controls_total` 未提供时不得计算全控件覆盖率，也不修复或宣称修复 DOM 采集边界。
 
+增量输出（`delta_observation`）同时给出 `new_item_ids`/`repeated_item_ids`/`changed_item_ids`/`unchanged_item_ids` 与 `missing_item_ids`/`uncompared_missing_ids`。内容摘要按业务字段与 finding 证据计算，排除原始文件路径；同 ID 文案、可见性、禁用、业务值变化会进入 `changed_item_ids`，须回看 `raw_evidence_ref`。角色、视口、页面入口或应用版本不同不沿旧基线算增量；`missing_item_ids` 仅在前后清单都为 `complete` 且当前清单有条目上下文时成立，截断或当前零条目时只列 `uncompared_missing_ids`，不把不完整清单或无法确认上下文的缺失当删除。
+
+
 映射按finding code固定属性与风险：`unnamed-control`为无障碍+易用性高风险；`horizontal-overflow`、`missing-body`、`blank-content`、`occluded-control`为高风险；`text-clipping`、`broken-image`、`image-aspect-distortion`、`placeholder-link`为中风险。所有条目状态为NOT_RUN，finding/性能条目的观察为空、证据指向观察文件绝对路径，必须由专家复核后回填；`OBS-inventory-completeness` 仅在采集不完整/未知时出现，其 observation 是机器可读缺口元数据，不是执行结论。
 
 未映射的code直接报错而不是丢弃；观察状态为blocked或page.url与target-url不同源时拒绝生成；生成后先调用`exploration_state.summarize`自检字段、同源与门禁，通过后才独占新建文件。桥接只减少手工转写，不代表候选已证实，也不自动执行或重放。
@@ -327,7 +338,7 @@ HTML是阅读视图，不是数据源：台账CSV与采集JSON仍是唯一事实
 - **验证进展**只认台账中可核对的稳定事实：新增执行签名（`case_id × surf_id × adv_id`，与 `iteration_delta.new_executions` 同口径）、新增 `FAIL`。执行签名已在派生层排除重放与同签名输入变体，因此"跑了多少次"不计；模型自述"有进展"、仅截图哈希变化、证据复用都不算。
   副作用核对**不计入循环进展**：它一旦出现就是 `side_effect_pending` 安全联锁，先于收敛判定停机，本就不会进入下一轮；把它写成循环进展只会让口径与代码分叉。
 - 当前路径连续 2 次无验证进展（即 `increment_zero` 触发）时，恢复顺序是：先核副作用；再在只读或可逆通道内换观察层（DOM/网络/截图/业务读回）；再换可行路径；仍无进展则该路径记 `BLOCKED` 并按待核实归因，选择下一独立项，不无限重试。停机本身按未收敛记录（`convergence=false` + `ready_remaining`），恢复动作由执行方在下一轮或人工接续时完成。
-- 换层只允许只读或可逆通道切换；新角色、新环境、写操作仍走授权与必问矩阵。
+- 换层只允许只读或可逆通道切换；新角色、新环境、写操作仍核对本轮用户明确授权（agents 第九节，`task_pool.classify_authorization`）；缺许可只暂停该动作，不代用户允许、不向后续阶段借授权。
 - 单项预算与全局预算**不因换层或换路径重置**；换层次数有限，不得形成新的空转循环。
 
 ## 诚实记录的出口：`acknowledged_unexplored` 与 `falsify_action`

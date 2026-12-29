@@ -247,6 +247,18 @@ class TaskPoolTests(unittest.TestCase):
         self.assertEqual(on["ordered_ids"][-1], "BLOCKED-1")
         self.assertEqual(on["not_ready_ids"], ["BLOCKED-1"])
 
+    def test_schedule_order_reaches_task_queue_and_summary(self):
+        tasks = [
+            {"id": "LOW", "disposition": "ready", "risk": "low", "cost": 1, "page": "P1"},
+            {"id": "HIGH-NEW", "disposition": "ready", "risk": "high", "mandatory": True, "cost": 9, "page": "P2"},
+            {"id": "BLOCKED", "disposition": "blocked", "reason": "等待数据"},
+        ]
+        schedule = tp.schedule_tasks(tasks, {"adaptive_scheduling": True})
+        ordered = tp.order_tasks_by_schedule(tasks, schedule)
+        self.assertEqual([row["id"] for row in ordered], schedule["ordered_ids"])
+        summary = tp.summarize_pool({"tasks": ordered})
+        self.assertEqual(summary["ready_ids"], ["HIGH-NEW", "LOW"])
+
     def test_summarize_pool_truncates_ready_ids_but_keeps_attention(self):
         tasks = [{"id": f"R-{i}", "disposition": "ready"} for i in range(6)]
         tasks.append({"id": "B-1", "disposition": "blocked", "reason": "等待数据"})
@@ -518,6 +530,25 @@ class ReuseTests(unittest.TestCase):
         res = br.assess_reuse([obj], {"purpose": "normal"})
         self.assertEqual(res["reusable_ids"], [])
         self.assertTrue(any("affected_by_ops" in r for r in res["objects"][0]["reasons"]))
+
+    def test_rejects_state_change_identity_mismatch_and_rule_version_cache(self):
+        published = self._obj(state="已发布")
+        paused = br.assess_reuse([published], {"purpose": "normal", "current_state": "暂停"})
+        self.assertEqual(paused["reusable_ids"], [])
+        self.assertTrue(any("业务状态已变化" in r for r in paused["objects"][0]["reasons"]))
+        same_name = [self._obj(id="OBJ-1"), self._obj(id="OBJ-2")]
+        ambiguous = br.assess_reuse(same_name, {"purpose": "normal"})
+        self.assertEqual(ambiguous["reusable_ids"], [])
+        wrong_target = br.assess_reuse([self._obj()], {"purpose": "normal", "object_id": "OBJ-2"})
+        self.assertEqual(wrong_target["reusable_ids"], [])
+        self.assertTrue(any("对象标识不一致" in r for r in wrong_target["objects"][0]["reasons"]))
+        cache = {}
+        data = json.loads((ROOT / "examples" / "cases-example.json").read_text(encoding="utf-8-sig"))
+        cd.validate_cached(data, cache, {"incremental_validation": True}, environment="test",
+                           rules_version="old")
+        changed = cd.validate_cached(data, {}, {"incremental_validation": True}, environment="test",
+                                     rules_version="new")
+        self.assertFalse(changed[2]["reused"])
 
     def test_disabled_flag_falls_back_without_reusing(self):
         res = br.assess_reuse([self._obj()], {"purpose": "normal"}, {"verified_state_reuse": False})
@@ -823,6 +854,65 @@ class ObservationTruncationTests(unittest.TestCase):
             self.assertEqual(len(data_off["full_items"]), 1)
             self.assertIn("未启用", data_off["delta_fallback"])
 
+
+    def test_delta_flags_same_id_content_change_and_does_not_call_incomplete_missing_deleted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            def write_obs(name, findings, coverage):
+                payload = {"schemaVersion": "1.0", "status": "observed",
+                           "page": {"url": "https://example.invalid/app/form",
+                                    "viewport": {"width": 800, "height": 600}},
+                           "coverage": coverage, "findings": findings}
+                p = folder / name
+                p.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+                return p
+            complete = {"totalNodes": 10, "scannedNodes": 10, "truncated": False}
+            truncated = {"totalNodes": 10, "scannedNodes": 4, "truncated": True}
+            first_obs = write_obs("obs1.json", [{"code": "broken-image", "evidence": {"index": 1}}], complete)
+            first_out = folder / "draft1.json"
+            first = subprocess.run([sys.executable, str(SCRIPTS / "observation_bridge.py"), str(first_obs),
+                                    "--target-url", "https://example.invalid/app", "--application-version", "b1",
+                                    "--environment", "test", "--requirement", "REQ-1",
+                                    "--no-auto-history", "--output", str(first_out)],
+                                   capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(first.returncode, 0, first.stderr)
+            second_obs = write_obs("obs2.json", [{"code": "broken-image", "evidence": {"index": 2}}], complete)
+            second_out = folder / "draft2.json"
+            second = subprocess.run([sys.executable, str(SCRIPTS / "observation_bridge.py"), str(second_obs),
+                                     "--target-url", "https://example.invalid/app", "--application-version", "b1",
+                                     "--environment", "test", "--requirement", "REQ-1",
+                                     "--history-report", str(first_out), "--output", str(second_out)],
+                                    capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(second.returncode, 0, second.stderr)
+            delta = json.loads(second.stdout)["delta"]
+            self.assertEqual(delta["new_item_ids"], [])
+            self.assertIn("OBS-broken-image", delta["repeated_item_ids"])
+            self.assertIn("OBS-broken-image", delta["changed_item_ids"])
+            self.assertNotIn("OBS-broken-image", delta["unchanged_item_ids"])
+            third_obs = write_obs("obs3.json", [], truncated)
+            third_out = folder / "draft3.json"
+            third = subprocess.run([sys.executable, str(SCRIPTS / "observation_bridge.py"), str(third_obs),
+                                    "--target-url", "https://example.invalid/app", "--application-version", "b1",
+                                    "--environment", "test", "--requirement", "REQ-1",
+                                    "--history-report", str(second_out), "--output", str(third_out)],
+                                   capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(third.returncode, 0, third.stderr)
+            delta3 = json.loads(third.stdout)["delta"]
+            self.assertEqual(delta3["missing_item_ids"], [])
+            self.assertIn("OBS-broken-image", delta3["uncompared_missing_ids"])
+            self.assertFalse(delta3["absence_is_deletion"])
+            zero_obs = write_obs("obs4.json", [], complete)
+            zero_out = folder / "draft4.json"
+            zero = subprocess.run([sys.executable, str(SCRIPTS / "observation_bridge.py"), str(zero_obs),
+                                   "--target-url", "https://example.invalid/app", "--application-version", "b1",
+                                   "--environment", "test", "--requirement", "REQ-1",
+                                   "--history-report", str(second_out), "--output", str(zero_out)],
+                                  capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(zero.returncode, 0, zero.stderr)
+            delta4 = json.loads(zero.stdout)["delta"]
+            self.assertEqual(delta4["missing_item_ids"], [])
+            self.assertIn("OBS-broken-image", delta4["uncompared_missing_ids"])
+            self.assertFalse(delta4["absence_is_deletion"])
 
 class IncrementalContextTests(unittest.TestCase):
     def setUp(self):

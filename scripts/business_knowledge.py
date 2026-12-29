@@ -29,21 +29,24 @@ ROLE_PATTERNS = {"创建者/管理员": ("管理员", "主账户", "编辑"), "�
 def load_model(path, prior=None, flags=None):
     """读取业务域模型 Markdown 中的域标题、业务面、关键路径与状态。
 
-    `incremental_context` 开启且 `prior` 的 source 与内容 sha256 均与当前文件一致时，
-    复用同一任务内已解析的整份模型（`reused=True`）而不重新解析；原文变化、未提供
-    prior 或换会话时重新读取。关闭该优化时每次完整重读并附回退说明。
+    `incremental_context` 开启且 `prior` 的 source、内容 sha256 与解析器版本均与当前一致时，
+    复用同一任务内已解析的整份模型（`reused=True`）而不重新解析；原文变化、解析器版本
+    变化、未提供 prior 或换会话时重新读取。关闭该优化时每次完整重读并附回退说明。
     """
     from efficiency_policy import is_enabled
     enabled = is_enabled(flags, "incremental_context")
+    parser_version = 1
     p = Path(path)
     if not p.is_file():
         return None
     raw = p.read_bytes()
     digest = hashlib.sha256(raw).hexdigest()
     if enabled and isinstance(prior, dict) and prior.get("source") == str(p) \
-            and prior.get("sha256") == digest and isinstance(prior.get("domains"), list):
-        return {"source": str(p), "sha256": digest, "domains": prior["domains"],
-                "reused": True, "reuse_basis": "同一任务内已可靠读取且内容未变化",
+            and prior.get("sha256") == digest and prior.get("parser_version") == parser_version \
+            and isinstance(prior.get("domains"), list):
+        return {"source": str(p), "sha256": digest, "parser_version": parser_version,
+                "domains": prior["domains"],
+                "reused": True, "reuse_basis": "同一任务内已可靠读取、内容未变化且解析器版本一致",
                 "note": "复用已解析模型；独立反向补漏、证据矛盾、需求变更或新会话须重读原文"}
     text = raw.decode("utf-8-sig")
     domains, current = [], None
@@ -58,7 +61,8 @@ def load_model(path, prior=None, flags=None):
             current["paths"] = s.split("：", 1)[1]
         elif current and s.startswith("- **状态机**："):
             current["state"] = s.split("：", 1)[1]
-    result = {"source": str(p), "sha256": digest, "domains": domains, "reused": False}
+    result = {"source": str(p), "sha256": digest, "parser_version": parser_version,
+              "domains": domains, "reused": False}
     if not enabled:
         result["fallback"] = "incremental_context 未启用：每次重新全文读取参考资料"
     return result

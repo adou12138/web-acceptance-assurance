@@ -17,7 +17,7 @@ platforms: [windows, macos, linux]
 > - **宿主依赖（冷启动四态）**：先跑 `python scripts/check_environment.py` 查看四态（`ready/partial/needs_setup/unavailable`）——设计数据依赖 Figma MCP/REST token、页面提取依赖 Playwright MCP、像素 diff 依赖 visual-parity MCP（可选）；未就绪时按官方降级链（页面走查 / 静态 DOM / 截图+样式）执行，不得声称像素级通过。安装指引见 `references/tooling.md`（playwright MCP 与 figma token 的 `~/.workbuddy/mcp.json` 配置）。
 > - **运行时要求**：Python ≥ 3.10（与包内其它 skill 的 3.9 并存，按各自 SKILL 声明）；**Windows 中文环境跑 `scripts/tests` 需 `PYTHONUTF8=1`**（测试依赖 UTF-8 默认编码）；Node 探针按候选链加载 `playwright-core/playwright`（全局、cwd node_modules 或 `PLAYWRIGHT_CORE_PATH`），跑 `scripts/tests` 亦需该变量就位。
 > - **工作区**：默认相对当前目录 `./parity-test`（不写入 skill 包内）；剥离时已排除源工作区与认证目录。
-> - **专家主动升级（整合 v1.14.0）**：主体五视角命中深度信号（键盘/对比度/CLS/首响/断点溢出）时由砺衡专家自动升级本 skill 页面侧链路（编排层传 `--safety-policy safe`，写操作仍须必问矩阵确认）；映射见 agents「专家主动升级」。
+> - **专家主动升级（整合 v1.14.0）**：主体五视角命中深度信号（键盘/对比度/CLS/首响/断点溢出）时由砺衡专家先查证据缺口，确有缺口才升级本 skill 页面侧链路（同对象同版本同状态已有满足该判据的实测证据则引用；编排层按用户本轮明确选择传 `--safety-policy`，缺选择不默认 `safe`，写操作按本轮授权与本 skill 策略）；映射见 agents「专家主动升级」。
 > - **检出维度全景**：专家包 `references/bug-detection-map.md`（三套维度交叉索引，命名空间独立）。
 
 ## 目标与边界
@@ -26,7 +26,7 @@ platforms: [windows, macos, linux]
 
 不做：修改页面代码、替用户确认产品决策、把 Figma 不可比字段判为缺陷、把未执行伪装成通过。核心设计数据、权限或对象对应性无法确认时停止受影响阶段。
 
-**交付边界**：**单项任务按原范围交付；完整验收返回主流程，不向用户请求继续，不代替主流程宣布阶段完成。** 完整验收时交回差异证据或缺失材料影响范围；无设计稿不推断一致，继续其他可测项。交互安全策略等既有必问确认仍按本 skill 规则在本轮取得，不属于流程询问。
+**交付边界**：**单项任务按原范围交付；完整验收返回主流程，不向用户请求继续，不代替主流程宣布阶段完成。** 完整验收时交回差异证据或缺失材料影响范围；无设计稿不推断一致，继续其他可测项。完整验收时由本专项核对用户在本轮交接或发起时明确选择的交互安全策略，已覆盖不重问；缺项不得代选或推断为允许，只做无需该许可的观察，向主流程返回未测范围。独立调用仍按本 skill 规则逐项确认。
 
 **不适用场景**（应直接说明而不是硬跑）：移动端原生 App 与小程序（无 DOM，提取手段不成立）、非 Figma 设计源且用户没有导出物、页面不可访问且无授权态。缺少设计稿时只能做页面 UI 走查，报告标题与结论**不得**写"还原度"。
 
@@ -68,7 +68,7 @@ platforms: [windows, macos, linux]
 1. Figma URL（提取 `fileKey` 和 `node-id`；API 使用时把 `-` 转成 `:`）。**没有设计稿时可不提供**，按「标准工作流」R0 输入矩阵降级为页面 UI 走查，不得产出"还原度"结论。
 2. 页面 URL（本地或远程）。
 3. 如有登录，提供已授权的 Cookie/storage state 文件路径或选择人工登录；不索取密码。
-4. **交互安全策略（每次测试开始前必问）**：必须用 `AskUserQuestion` 让用户选择「全部操作」「安全操作」「写操作拦截」或「仅静态检查」。未获得本次明确选择前，不得执行任何点击、键盘输入、表单校验、路由往返或可能触发请求的交互；不得沿用上一次运行或历史对话中的选择。
+4. **交互安全策略（每次测试开始前确认）**：必须取得用户对「全部操作」「安全操作」「写操作拦截」「仅静态检查」的本轮明确选择。**完整验收子流程**：核对用户在本轮发起或交接消息中已明确给出的选择并记录出处，已覆盖不重问；缺项不得代选或推断为允许，仅做无需该许可的观察并向主流程返回未测范围。**独立调用**：用 `AskUserQuestion` 当场取得。未获得本轮明确选择前，不得执行任何点击、键盘输入、表单校验、路由往返或可能触发请求的交互；不得沿用上一次运行或历史对话中的选择。
 5. 可选：目标断点、环境 URL、基线目录、重点流程、需要走查的角色列表。
 
 安全策略选项与执行边界：
@@ -91,7 +91,7 @@ platforms: [windows, macos, linux]
 
 单纯咨询依赖、解释 Playwright/MCP、查看 Skill、或只说"响应式是什么"这类无检查意图的话题时不触发。**只提供单个页面 URL 但带有走查 / 响应式 / 断点等检查意图时正常启动**（按「标准工作流」R0 输入矩阵降级为页面侧链路，不做设计稿比对）；只有「无指令文本 + 单个页面 URL」不构成启动信号。
 
-正式启动必须先由编排层调用 `AskUserQuestion` 取得本轮安全策略，再调用启动门禁：
+正式启动前必须取得本轮安全策略（**完整验收**：取用户在发起或交接消息中的明确选择并记录出处，已覆盖不重问，缺项不代选、只做无需许可的观察并回报未测范围；**独立调用**：由编排层用 `AskUserQuestion` 当场取得），再调用启动门禁：
 
 ```bash
 python scripts/start_test.py \
@@ -158,10 +158,11 @@ python scripts/start_test.py \
 2. **50 维度全覆盖**：无证据只能 `notRun`，严禁推断 `pass`；契约卡「必读」未读的维度一律 `notRun` + 原因。
 3. **命名空间**：`7.x` 一律指检查维度（权威 `references/check-dimensions.md` / `schemas/check-dimensions.json`），与流程步骤 1–9 正交，禁止写成「步骤 N」。
 4. **红线**：token/Cookie 原文不落盘；不自动填充账号密码；危险写默认拒绝，`all` 须确认隔离测试环境。
-5. **安全策略**：四档（`all` / `safe` / `mockWrites` / `staticOnly`）必须当场 `AskUserQuestion`，不沿用历史；选项权威 `references/setup-guide.md`，执行边界权威 `references/button-audit.md`。
+5. **安全策略**：四档（`all` / `safe` / `mockWrites` / `staticOnly`）每次测试必须取得本轮用户明确选择、不沿用历史；完整验收取发起或交接消息中已明确的选择（已覆盖不重问，缺项不代选、只做无需许可的观察并回报），独立调用当场 `AskUserQuestion`；选项权威 `references/setup-guide.md`，执行边界权威 `references/button-audit.md`。
 6. **权威顺序**：各领域 references > 本文件；工作流完整口径 = `references/workflow_steps.md`。
 7. **版本一致**：frontmatter `version` 必须等于 `scripts/check_environment.py` 的 `VERSION`（测试强制）。
 8. **结论红线**：缺设计稿或设计稿状态未确认（仅布尔 `true` 视为已提供）不得写「还原度」；不得声称像素级通过或「通过 WCAG AA」；未确认的临时基线只作参考。历史页面截图与帮助文档配图只提示入口/状态，不是本轮设计稿，不能支持还原度结论。
+9. **复用与复测边界**：同对象同版本同状态已有满足判据的实测才可引用；页面、版本、视口、角色或状态任一变化须独立复测。缺设计数据、工具或状态时保留 `notRun`/`dataMissing` 并写明原因，不补造结果。
 
 ### 阶段契约卡（1–9）
 
@@ -169,7 +170,7 @@ python scripts/start_test.py \
 |---|---|---|---|---|---|
 | 1 建运行清单 | start_test 门禁通过 | workflow_steps.md §1 | run-manifest.json | start_test.py | 缺安全策略 rc≠0 |
 | 2 设计侧建模 | 有 Figma URL | §2、figma-fields.md | design_model.json | extract_design_fields.py | MCP 不可用→导出降级 |
-| 3 盘点与对应性预检 | 有页面 URL | §3、login-detect.md、page-design-match-check.md | page.json（盘点） | collect_page_inventory.js | mismatch→AskUserQuestion |
+| 3 盘点与对应性预检 | 有页面 URL | §3、login-detect.md、page-design-match-check.md | page.json（盘点） | collect_page_inventory.js | mismatch→确认（独立调用 AskUserQuestion；完整验收记缺口回报） |
 | 4 逐字段比对 | 3 完成 | §4 | styleDiffs.json | compare_fields.py、assert_constraints.py | 视口宽偏差>2%→几何类 notComparable |
 | 5 场景生成与执行 | 3 完成 | §5、scenario-contract.md | scenarios / state_scenarios | discover_scenarios.py、plan_run、pre_assemble_gate | 截断须写明 |
 | 6 十层检查 | 5 完成 | §6 与各层 reference | 各层 findings json | 各层脚本 | 见 R2 |

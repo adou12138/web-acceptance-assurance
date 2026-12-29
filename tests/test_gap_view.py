@@ -1041,6 +1041,61 @@ class VerificationRoutingTests(unittest.TestCase):
             for entry in view[bucket]:
                 self.assertNotIn("verification_routing", entry)
 
+    def test_evidence_reuse_three_groups(self):
+        """同对象完整证据 / 缺少独立读回 / 入口或版本不同：只改路由建议，不改分账。"""
+        def gap(**reuse):
+            return {"gaps": [{"kind": "server_gap", "layer": "L2",
+                              "target": "保存后服务端持久化",
+                              "reason": "保存接口返回与最终落库未核对",
+                              "next_action": "补测", "deadline": "2027-01-10",
+                              "evidence_reuse": reuse}]}
+
+        reuse = gv.build(coverage=gap(
+            object_relation="same", independent_readback="present",
+            evidence_complete=True))
+        item = reuse["verification_routing"]["items"][0]
+        self.assertEqual(item["route"], "main_only")
+        self.assertIsNone(item["escalate_to"])
+        self.assertEqual(item["routing_basis"], "reuse_same_object_evidence")
+        self.assertEqual(item["evidence_reuse_decision"], "reuse_existing_evidence")
+        self.assertEqual(reuse["counts"]["uncovered"], 1)
+
+        missing_readback = gv.build(coverage=gap(
+            object_relation="same", independent_readback="missing",
+            evidence_complete=False))
+        item = missing_readback["verification_routing"]["items"][0]
+        self.assertEqual(item["route"], "main_then_api")
+        self.assertEqual(item["escalate_to"], "api-test")
+        self.assertEqual(item["evidence_reuse_decision"],
+                         "not_reusable_missing_independent_readback")
+
+        other_entry = gv.build(coverage=gap(
+            object_relation="different_entry_or_version",
+            independent_readback="present", evidence_complete=True))
+        item = other_entry["verification_routing"]["items"][0]
+        self.assertEqual(item["route"], "main_then_api")
+        self.assertEqual(item["evidence_reuse_decision"],
+                         "not_reusable_entry_or_version_changed")
+
+        independent = gv.build(coverage=gap(
+            object_relation="same", independent_readback="present",
+            evidence_complete=True, independent_required=True))
+        item = independent["verification_routing"]["items"][0]
+        self.assertEqual(item["route"], "main_then_api")
+        self.assertEqual(item["evidence_reuse_decision"],
+                         "not_reusable_independent_required")
+
+        plain = gv.build(coverage=gap())
+        item = plain["verification_routing"]["items"][0]
+        self.assertEqual(item["route"], "main_then_api")
+        self.assertEqual(item["evidence_reuse_decision"],
+                         "unverified_scope_check_needed")
+        # 三类分账计数在五组保持一致，路由不变量不变
+        for view in (reuse, missing_readback, other_entry, independent, plain):
+            self.assertEqual(view["counts"]["uncovered"], 1)
+            self.assertEqual(view["counts"]["unconfirmed"], 0)
+            self.assertTrue(view["verification_routing"]["advisory_only"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -53,7 +53,7 @@ def validate_manifest(payload):
     """manifest 结构校验（schema: runtime-manifest/1）。
 
     manifest 是环境声明，不是放行凭据，不写进 approval（v1.49.0 方案 D1）。
-    只声明**已存在**资源；命中副作用或超预算仍当场必问（agents 必问矩阵）。
+    只声明**已存在**资源；命中副作用或超预算仍当场必问（agents 第九节 本轮授权）。
     """
     if not isinstance(payload, dict):
         raise ValueError("manifest 必须为 JSON 对象")

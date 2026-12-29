@@ -78,7 +78,7 @@ ITEM_FIELDS = {"id", "requirement_ids", "page_url", "role", "viewport", "state",
 # falsify_action 是"这条观察构造了什么让它坏的条件"，用于替代凑页面的覆盖口径。
 # case_id 只是声明式 TC 引用：脚本只校验 ID 形状，不加载计划/台账验证存在性，
 # 也不判断该 TC 是否必选。
-ITEM_OPTIONAL = {"case_id", "acknowledged_unexplored", "falsify_action", "fingerprint"}
+ITEM_OPTIONAL = {"case_id", "acknowledged_unexplored", "falsify_action", "fingerprint", "content_digest"}
 # 承认项接受门槛（v2.1.0）：未声明映射的探索项仍按 next_action+owner 出口；
 # 声明了 case_id 的承认项统一要求明确接受人与复审条件。当前实现对任意 case_id
 # 生效，属于保守超集，不代表已证明该 TC 必选。
@@ -720,7 +720,7 @@ def summarize(data, seen_fingerprints=None, feedback=None):
     """
     _object(data, {"schema_version", "context", "items"},
             {"attribute_rulings", "view_scope", "fingerprint_status",
-             "fingerprint_history", "must_visit"}, "root")
+             "fingerprint_history", "must_visit", "inventory_state"}, "root")
     embedded_history = data.get("fingerprint_history")
     if embedded_history is not None:
         if not isinstance(embedded_history, list):
@@ -748,6 +748,9 @@ def summarize(data, seen_fingerprints=None, feedback=None):
     if fingerprint_status not in {"unspecified", "collected_embedded",
                                   "collected_external", "not_collected"}:
         raise ValueError("fingerprint_status: 非法采集状态")
+    inventory_state = data.get("inventory_state")
+    if inventory_state is not None and inventory_state not in {"complete", "truncated", "unknown"}:
+        raise ValueError("inventory_state: 必须为 complete/truncated/unknown")
     if data["schema_version"] not in SCHEMA_VERSIONS:
         raise ValueError("schema_version: 必须为字符串 1.0 或 1.1（1.1 启用测量证据与键盘遍历校验）")
     strict_measurement = data["schema_version"] == "1.1"
@@ -821,6 +824,8 @@ def summarize(data, seen_fingerprints=None, feedback=None):
         if "fingerprint" in item:
             # 机器派生的稳定状态 ID；空串等价于未提供，但类型必须是字符串。
             _text(item["fingerprint"], name + ".fingerprint", False)
+        if "content_digest" in item:
+            _text(item["content_digest"], name + ".content_digest", False)
         if "acknowledged_unexplored" in item:
             if item["status"] != "NOT_RUN":
                 raise ValueError(f"{name}.acknowledged_unexplored: 只适用于 NOT_RUN")
@@ -898,7 +903,7 @@ def export_csv(data, output, seen_fingerprints=None, feedback=None):
     # falsify_action / acknowledged_unexplored（均在 ITEM_OPTIONAL 内）必须列进来：
     # DictWriter 遇到未登记字段直接抛 ValueError，真实批次里带这两个键的记录会让
     # 整次导出失败——口径上这两项正是"诚实记录"的出口，最不该导不出来。
-    fields = ["view", "id", "requirement_ids", "case_id", "target_url", "application_version", "environment", "page_url", "role", "viewport", "state", "action", "risk", "status", "attributes", "observation", "evidence_paths", "evidence", "falsify_action", "acknowledged_unexplored", "blocked_reason", "side_effect_pending", "fingerprint"]
+    fields = ["view", "id", "requirement_ids", "case_id", "target_url", "application_version", "environment", "page_url", "role", "viewport", "state", "action", "risk", "status", "attributes", "observation", "evidence_paths", "evidence", "falsify_action", "acknowledged_unexplored", "blocked_reason", "side_effect_pending", "fingerprint", "content_digest"]
     indexed = {row["id"]: row for row in report["items"]}
     with output.open("x", encoding="utf-8-sig", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=fields)

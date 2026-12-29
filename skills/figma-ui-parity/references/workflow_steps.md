@@ -32,7 +32,7 @@ Figma URL 必须优先路由到已连接的 Figma MCP，调用设计数据接口
 
 再按 `references/page-design-match-check.md` 生成设计指纹与页面指纹：标题、路由、导航、区块、字段、表头、弹窗标题、关键按钮。设计稿存在多个顶层 Frame 时，必须先输出 Frame 清单，再依据名称和 URL 路径自动配对；例如"通讯录"↔`addressbook.aspx`、"管理员·管理"↔`qywxusermanage.aspx`、"成员·作答"↔`contactsanswer.aspx`、"其他设置"↔`addressbooksetting.aspx`。输出 `matched`、`suspected` 或 `mismatch`。
 
-仅当自动映射无法唯一确定时，才用 `AskUserQuestion` 请求选择；不得因为 URL 的 `node-id` 指向子组件就直接判定设计稿不足。`mismatch` 必须询问用户后才能继续；`suspected` 顶部警告；对象不匹配时不得产生正式缺陷结论。设计稿与页面尺寸不一致时，优先把浏览器调整到设计 Frame 的宽高做一比一对照，再补充用户指定的实际视口；不得在不同宽度下直接作页面级尺寸/位置结论。
+仅当自动映射无法唯一确定时，独立调用才用 `AskUserQuestion` 请求选择（完整验收不新开确认轮次：记录对应性存疑，设计比对维度记 `notRun`/`dataMissing` 并回报主流程）；不得因为 URL 的 `node-id` 指向子组件就直接判定设计稿不足。`mismatch` 必须经用户确认后才能继续对比（完整验收同上，只做无需该确认的页面侧检查并把缺口回报）；`suspected` 顶部警告；对象不匹配时不得产生正式缺陷结论。设计稿与页面尺寸不一致时，优先把浏览器调整到设计 Frame 的宽高做一比一对照，再补充用户指定的实际视口；不得在不同宽度下直接作页面级尺寸/位置结论。
 
 ## 4. 逐字段比对与双向盘点
 

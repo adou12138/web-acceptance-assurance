@@ -104,6 +104,13 @@ def _entry(bucket, gate, kind, target, reason, **extra):
     }
 
 
+def _reuse_meta(source):
+    """把来源登记的可选证据范围事实透传给路由建议；不改变缺口分账。"""
+    if isinstance(source, dict) and isinstance(source.get("evidence_reuse"), dict):
+        return {"evidence_reuse": source["evidence_reuse"]}
+    return {}
+
+
 def _coverage_entries(matrix):
     """coverage_matrix 缺口 → uncovered。L4 探索层不计（missing_layers 只含 L1-L3）。"""
     if not matrix:
@@ -117,13 +124,15 @@ def _coverage_entries(matrix):
             # 已登记为"未确认"的登记缺口不进真缺口，归未确认（避免两类混账）
             out.append(_entry("unconfirmed", "coverage", gap.get("kind") or "registered_gap",
                               gap.get("target"), gap.get("reason"),
-                              layer=gap.get("layer"), registered_gap_id=gap.get("gap_id")))
+                              layer=gap.get("layer"), registered_gap_id=gap.get("gap_id"),
+                              **_reuse_meta(gap)))
         else:
             out.append(_entry("uncovered", "coverage", gap.get("kind") or "gap",
                               gap.get("target"), gap.get("reason"),
                               layer=gap.get("layer"),
                               next_action=gap.get("next_action"),
-                              deadline=gap.get("deadline")))
+                              deadline=gap.get("deadline"),
+                              **_reuse_meta(gap)))
     return out
 
 
@@ -1205,6 +1214,57 @@ def _routing_decision(entry):
     return "general", "fallback_main_judgment"
 
 
+REUSE_DECISIONS = (
+    "reuse_existing_evidence",
+    "not_reusable_missing_independent_readback",
+    "not_reusable_entry_or_version_changed",
+    "not_reusable_independent_required",
+    "unverified_scope_check_needed",
+)
+REUSE_CHECK_CONTRACT = {
+    "field": "entry.evidence_reuse（可选，只影响路由建议，不改分账/判定/证据等级）",
+    "fields": {
+        "object_relation": "same | different_entry_or_version",
+        "independent_readback": "present | missing | not_applicable",
+        "independent_required": "bool（明确要求独立复测/不同视口/不同角色/独立来源时为 true）",
+        "evidence_complete": "bool（同判据实测证据是否完整）",
+    },
+    "rules": ("同对象且同版本同状态、无独立复测要求、独立读回为 present/not_applicable 且证据完整 "
+              "→ reuse_existing_evidence（降为 main_only，引用不重复采集）；"
+              "缺少独立读回 → not_reusable_missing_independent_readback；"
+              "入口或版本不同 → not_reusable_entry_or_version_changed；"
+              "独立复测/不同视口角色来源要求 → not_reusable_independent_required；"
+              "未提供范围事实 → unverified_scope_check_needed，调专项前须先核对。"
+              "同源材料不算多方独立证据；路由只是建议。"),
+}
+
+
+def _reuse_verdict(entry):
+    """同对象证据复用核对（只给路由建议，不改分账、不改 TC 判定、不改证据等级）。"""
+    ev = entry.get("evidence_reuse")
+    if not isinstance(ev, dict):
+        return {"decision": "unverified_scope_check_needed",
+                "reason": "未提供同对象/同版本/同状态证据范围事实；调专项前先核对已有实测证据，"
+                          "已有完整证据则引用不重复采集，缺独立读回或入口/版本不同不得替代"}
+    if ev.get("independent_required") is True:
+        return {"decision": "not_reusable_independent_required",
+                "reason": "明确要求独立复测、不同视口、不同角色或独立来源：已有证据不得替代"}
+    relation = str(ev.get("object_relation") or "")
+    readback = str(ev.get("independent_readback") or "")
+    if relation == "different_entry_or_version":
+        return {"decision": "not_reusable_entry_or_version_changed",
+                "reason": "证据入口或版本与当前对象不同：不可替代，按本路由补证"}
+    if readback == "missing":
+        return {"decision": "not_reusable_missing_independent_readback",
+                "reason": "缺少独立读回：仅有操作提示或同源材料，不能替代独立核实"}
+    if (relation == "same" and ev.get("evidence_complete") is True
+            and readback in {"present", "not_applicable"}):
+        return {"decision": "reuse_existing_evidence",
+                "reason": "同对象同版本同状态已有满足判据的完整实测证据：引用并留痕，不重复采集"}
+    return {"decision": "unverified_scope_check_needed",
+            "reason": "范围事实不完整：调专项前先核对同对象/同版本/同状态证据是否已满足判据"}
+
+
 def _verification_routing(buckets):
     """从三类分账派生验证路径提示；只读、只提示，不改变任何缺口计数或结论。"""
     items = []
@@ -1216,6 +1276,12 @@ def _verification_routing(buckets):
                 counts["advisory_skipped"] += 1
                 continue
             rule = ROUTING_RULES[key]
+            route, escalate_to = rule["route"], rule["escalate_to"]
+            reuse = _reuse_verdict(entry) if route in {"main_then_figma", "main_then_api"} else None
+            if reuse and reuse["decision"] == "reuse_existing_evidence":
+                # 路由建议降为复用已有证据：不改分账桶、不改条目本身
+                route, escalate_to = "main_only", None
+                basis = "reuse_same_object_evidence"
             item = {
                 "gap_id": entry["gap_id"],
                 "bucket": entry["bucket"],
@@ -1223,17 +1289,20 @@ def _verification_routing(buckets):
                 "kind": entry.get("kind"),
                 "target": entry.get("target"),
                 "evidence_kind": key,
-                "route": rule["route"],
-                "escalate_to": rule["escalate_to"],
+                "route": route,
+                "escalate_to": escalate_to,
                 "routing_basis": basis,
                 "advisory_only": True,
             }
+            if reuse:
+                item["evidence_reuse_decision"] = reuse["decision"]
+                item["evidence_reuse_reason"] = reuse["reason"]
             refs = entry.get("requirement_refs")
             if refs:
                 item["requirement_refs"] = list(refs)
             items.append(item)
             counts["total"] += 1
-            counts["by_route"][rule["route"]] = counts["by_route"].get(rule["route"], 0) + 1
+            counts["by_route"][route] = counts["by_route"].get(route, 0) + 1
             counts["by_evidence_kind"][key] = counts["by_evidence_kind"].get(key, 0) + 1
     return {
         "schema": "gap-verification-routing/1",
@@ -1242,7 +1311,11 @@ def _verification_routing(buckets):
                    "主体已能充分验证或已有可复用测量时不调专项；只有主体无法取得该证据，"
                    "且专项能发现新差异、消解原本无法判断的问题或补充关键证据时才升级。"
                    "分类优先用结构化属性与明确阻塞事实，关键词仅辅助；"
-                   "routing_basis=fallback_main_judgment 表示需主体结合业务上下文判断。"),
+                   "routing_basis=fallback_main_judgment 表示需主体结合业务上下文判断。"
+                   "同对象同版本同状态的完整证据可引用（evidence_reuse_decision="
+                   "reuse_existing_evidence 时路由降为 main_only）；缺独立读回、入口/版本不同、"
+                   "被要求独立复测/不同视口角色或独立来源时不可替代；同源材料不算多方独立证据。"),
+        "evidence_reuse_contract": REUSE_CHECK_CONTRACT,
         "rules": ROUTING_RULES,
         "after_result": ROUTING_AFTER_RESULT,
         "counts": counts,

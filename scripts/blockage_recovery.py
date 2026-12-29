@@ -230,6 +230,13 @@ def assess_reuse(objects, context=None, flags=None):
                 "counts": {"reusable": 0, "rejected": len(rows)},
                 "fallback": "每次重新准备并核对测试数据",
                 "note": "优化关闭时按回退行为处理，不复用任何既有对象，也不影响其他能力。"}
+    name_counts = {}
+    for row in objects:
+        if isinstance(row, dict) and _text(row.get("object")):
+            name = _text(row.get("object"))
+            name_counts[name] = name_counts.get(name, 0) + 1
+    current_object_id = (_text(context.get("object_id")) or _text(context.get("target_object_id"))
+                         or _text(context.get("expected_object_id")))
     for i, obj in enumerate(objects):
         if not isinstance(obj, dict):
             raise ValueError(f"objects[{i}] 必须是对象")
@@ -244,6 +251,24 @@ def assess_reuse(objects, context=None, flags=None):
         for field in ("environment", "account", "role"):
             if _text(context.get(field)) and _text(obj.get(field)) and _text(context.get(field)) != _text(obj.get(field)):
                 reasons.append(f"{field} 已变化（对象 {obj.get(field)}，当前 {context.get(field)}）")
+        if current_object_id and current_object_id != ident:
+            reasons.append(f"对象标识不一致（快照 {ident}，当前 {current_object_id}），不能按名称复用")
+        name = _text(obj.get("object"))
+        if name and name_counts.get(name, 0) > 1 and not current_object_id:
+            reasons.append("存在同名不同标识对象，缺少当前对象 ID，不能按名称复用")
+        if _text(context.get("object")) and name and _text(context.get("object")) != name:
+            reasons.append(f"业务对象不一致（快照 {name}，当前 {context.get('object')}）")
+        live_state = (_text(context.get("current_state")) or _text(context.get("live_state"))
+                      or _text(context.get("state")))
+        if live_state and _text(obj.get("state")) and live_state != _text(obj.get("state")):
+            reasons.append(f"业务状态已变化（快照 {obj.get('state')}，当前 {live_state}）")
+        for context_key, object_key, label in (("tenant", "tenant", "租户归属"),
+                                                ("application_version", "application_version", "版本")):
+            expected = _text(context.get(context_key))
+            if expected and (_text(obj.get(object_key)) != expected):
+                reasons.append(f"{label}不一致或缺失（对象 {obj.get(object_key)}，当前 {expected}）")
+        if context.get("precondition_satisfied") is False or context.get("precondition_ok") is False:
+            reasons.append("前置条件未满足，不能复用既有对象")
         state = _text(obj.get("state")).lower()
         if state in ("unknown", "pending", "unverified", "不确定", "待核对", "待确认"):
             reasons.append("当前业务状态未知，不能当作可复用")

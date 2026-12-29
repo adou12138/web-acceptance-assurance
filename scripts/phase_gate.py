@@ -100,8 +100,7 @@ ROUTING = {
 STATUSES = {"pending", "awaiting_approval", "approved", "in_progress", "done", "rejected"}
 
 # 交接确认文本模板：checkpoint 打印给用户，用户在**新会话**里原样粘回
-HANDOFF_CONFIRM_TEMPLATE = ("续跑任务「{task}」的阶段 {phase}（{label}），确认码 {token}；"
-                            "本会话执行模型 {model_hint}（{model_class}）")
+HANDOFF_CONFIRM_TEMPLATE = "续跑「{task}」{phase}，确认码 {token}，模型 {model_hint}（{model_class}）"
 HANDOFF_FILE = "handoff-{phase}.md"
 HANDOFF_JSON = "handoff-{phase}.json"
 

@@ -330,6 +330,17 @@ def case_trace_fields(cases, case, index=None):
     }
 
 
+def order_tasks_by_schedule(tasks, schedule):
+    """把已启用的调度顺序落到任务队列本身，供摘要与批量计划共用；不新建调度器。"""
+    rows = _rows(tasks)
+    if not isinstance(schedule, dict) or not schedule.get("enabled"):
+        return list(rows)
+    ranks = {str(ident): index for index, ident in enumerate(schedule.get("ordered_ids") or [])}
+    indexed = list(enumerate(rows))
+    indexed.sort(key=lambda pair: (ranks.get(str(pair[1].get("id") or ""), len(ranks)), pair[0]))
+    return [row for _, row in indexed]
+
+
 def summarize_pool(pool, ready_limit=20):
     """模型决策摘要：只给计数、重要异常/阻塞编号和按需展开指引；完整结果仍在任务池 JSON。"""
     if not isinstance(pool, dict):
@@ -1113,6 +1124,8 @@ def main(argv=None):
         if args.schedule:
             extra["schedule"] = schedule_tasks(pool_obj.get("tasks"), mode_flags,
                                                _load(args.cost_hints, None), _load(args.deferrals, None))
+            if isinstance(pool_obj, dict) and isinstance(pool_obj.get("tasks"), list):
+                pool_obj["tasks"] = order_tasks_by_schedule(pool_obj["tasks"], extra["schedule"])
         if args.batch_plan:
             batch_tasks = pool_obj.get('tasks') or []
             schedule = extra.get('schedule', {})

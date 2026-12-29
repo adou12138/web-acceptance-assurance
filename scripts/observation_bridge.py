@@ -25,6 +25,7 @@
 - 输出为 UTF-8 JSON，父目录需存在，拒绝覆盖；退出码 0 成功、2 数据或工具错误。
 """
 import argparse
+import hashlib
 import importlib.util
 from pathlib import Path
 import json
@@ -241,6 +242,11 @@ def attach_inventory_gate(report, metadata):
     return report
 
 
+def _content_digest(value):
+    blob = json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
+
+
 def build_items(payload, target_url, requirement_ids, role, source_path, performance_evidence=(),
                 inventory=None):
     if not isinstance(payload, dict):
@@ -298,6 +304,11 @@ def build_items(payload, target_url, requirement_ids, role, source_path, perform
         }
         if state_fingerprint:
             item["fingerprint"] = state_fingerprint
+        item["content_digest"] = _content_digest({
+            "item": {key: value for key, value in item.items()
+                     if key not in ("content_digest", "evidence_paths")},
+            "finding": finding,
+        })
         items.append(item)
     performance_item = _performance_item(payload, requirement_ids, page, viewport, role,
                                         [source_path, *performance_evidence], fixture_declared)
@@ -340,6 +351,11 @@ def build_items(payload, target_url, requirement_ids, role, source_path, perform
             "side_effect_pending": False,
             "attributes": ["functional"],
         })
+    for item in items:
+        if "content_digest" not in item:
+            item["content_digest"] = _content_digest(
+                {key: value for key, value in item.items()
+                 if key not in ("content_digest", "evidence_paths")})
     return items
 
 
@@ -403,8 +419,7 @@ def main(argv=None):
         inventory = None
         if attack_surface is not None or isinstance(payload.get("coverage"), dict):
             candidate = inventory_completeness(payload.get("coverage"), attack_surface)
-            if attack_surface is not None or candidate["state"] != "complete":
-                inventory = {**candidate, "raw_evidence_ref": str(source.resolve())}
+            inventory = {**candidate, "raw_evidence_ref": str(source.resolve())}
         items = build_items(payload, args.target_url, args.requirement, args.role, source,
                             performance_evidence, inventory=inventory)
         fingerprint_status = ("collected_" + fingerprint_source
@@ -413,6 +428,7 @@ def main(argv=None):
         context = {"target_url": args.target_url, "application_version": args.application_version,
                    "environment": args.environment}
         draft = {"schema_version": "1.0", "context": context, "items": items,
+                 "inventory_state": (inventory or {}).get("state"),
                  "fingerprint_status": fingerprint_status}
         output = Path(args.output)
         if not output.parent.is_dir():
@@ -461,17 +477,60 @@ def main(argv=None):
                    "history_skipped": history_skipped,
                    "gate": report["gate"]}
         if policy.is_enabled(flags, "delta_observation"):
-            previous_ids = set()
+            current_ids = [item["id"] for item in items]
+            current_contexts = {(str(item.get("page_url") or ""), str(item.get("role") or ""),
+                                 str(item.get("viewport") or "")) for item in items}
+            previous_by_id, matched_histories = {}, []
             for hist in history:
+                hist_context = hist.get("context") if isinstance(hist, dict) else None
+                if isinstance(hist_context, dict) and any(
+                        hist_context.get(key) not in (None, context[key]) for key in context):
+                    continue
+                matched_histories.append(hist)
                 for row in (hist.get("items") or []):
-                    if isinstance(row, dict) and row.get("id"):
-                        previous_ids.add(str(row["id"]))
+                    if not isinstance(row, dict) or not row.get("id"):
+                        continue
+                    row_context = (str(row.get("page_url") or ""), str(row.get("role") or ""),
+                                   str(row.get("viewport") or ""))
+                    if current_contexts and row_context not in current_contexts:
+                        continue
+                    previous_by_id[str(row["id"])] = row
+            new_ids, repeated_ids, changed_ids, unchanged_ids = [], [], [], []
+            for item in items:
+                ident = item["id"]
+                previous = previous_by_id.get(ident)
+                if previous is None:
+                    new_ids.append(ident)
+                    continue
+                repeated_ids.append(ident)
+                previous_digest = previous.get("content_digest") or _content_digest(
+                    {key: value for key, value in previous.items()
+                     if key not in ("content_digest", "evidence_paths")})
+                if previous_digest == item.get("content_digest"):
+                    unchanged_ids.append(ident)
+                else:
+                    changed_ids.append(ident)
+            absent_ids = [ident for ident in previous_by_id if ident not in set(current_ids)]
+            limits_incomplete = bool(isinstance(payload_limits, dict)
+                                     and payload_limits.get("requires_expansion") is True)
+            current_complete = bool(inventory and inventory.get("state") == "complete") and not limits_incomplete
+            previous_complete = bool(matched_histories) and all(
+                hist.get("inventory_state") == "complete" for hist in matched_histories)
+            # 当前清单无条目时没有页面/角色/视口上下文，不能仅凭“清单完整”推断旧条目消失。
+            deletion_confirmed = bool(current_contexts) and current_complete and previous_complete
             summary["delta"] = {
-                "new_item_ids": [item["id"] for item in items if item["id"] not in previous_ids],
-                "repeated_item_ids": [item["id"] for item in items if item["id"] in previous_ids],
+                "new_item_ids": new_ids,
+                "repeated_item_ids": repeated_ids,
+                "changed_item_ids": changed_ids,
+                "unchanged_item_ids": unchanged_ids,
+                "missing_item_ids": absent_ids if deletion_confirmed else [],
+                "uncompared_missing_ids": [] if deletion_confirmed else absent_ids,
+                "absence_is_deletion": bool(absent_ids) and deletion_confirmed,
+                "baseline_matched": bool(previous_by_id),
                 "inventory_state": (inventory or {}).get("state"),
                 "inventory_requires_expansion": bool((inventory or {}).get("requires_expansion")),
-                "note": "只回传增量变化与截断披露；原始观察与证据保留在输出清单和来源观察文件，按 raw_evidence_ref 回查",
+                "note": ("只回传增量变化与截断披露；同 ID 内容变化见 changed_item_ids，须按 raw_evidence_ref 回看原证据；"
+                         "仅前后清单均完整且有当前条目上下文时 missing_item_ids 才表示消失，否则只列 uncompared_missing_ids 不判删除"),
             }
         else:
             summary["full_items"] = items
