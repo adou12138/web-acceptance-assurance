@@ -1123,6 +1123,339 @@ class KnowledgeReplayTests(unittest.TestCase):
 class IdentityAnchorTests(unittest.TestCase):
     """LH-REASON-13 §3：先验对象身份再验字段/汇总；无身份锚点不得凭标题/总数碰巧相同通过。"""
 
+    def test_count_equal_to_id_does_not_bind_identity(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            dl = self._workspace(tmp)
+            (tmp / 'evidence/source.json').write_text(
+                json.dumps([{'记录号': '12', '份数': 12}]), encoding='utf-8')
+            (dl / 'report.csv').write_text(
+                '记录号,名称,份数\n08,春季调查,12\n', encoding='utf-8')
+            spec = base_spec(tmp, [dict(id='cnt', compare='text_exact', expected='12',
+                locator=dict(key_column='名称', key='春季调查', column='份数'))],
+                artifact=dict(path='downloads/report.csv', format='csv'))
+            spec['object_id'] = spec['basis']['key'] = '12'
+            proc, out = run_check(spec, tmp)
+            report = json.loads(out.read_text(encoding='utf-8'))
+            self.assertEqual(report['summary']['suggest'], 'incomplete')
+            self.assertIn('identity_anchor', report['summary']['unresolved'])
+
+    def test_other_record_cannot_borrow_identity(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            dl = self._workspace(tmp)
+            (dl / 'report.csv').write_text(
+                '记录号,名称,份数\nROW-07,春季调查,0\nROW-08,其他,12\n', encoding='utf-8')
+            spec = base_spec(tmp, [
+                dict(id='identity', compare='text_exact', expected='ROW-07',
+                     locator=dict(key_column='记录号', key='ROW-07', column='记录号')),
+                dict(id='cnt', compare='text_exact', expected='12',
+                     locator=dict(key_column='记录号', key='ROW-08', column='份数'))],
+                artifact=dict(path='downloads/report.csv', format='csv'))
+            proc, out = run_check(spec, tmp)
+            report = json.loads(out.read_text(encoding='utf-8'))
+            self.assertEqual(report['summary']['suggest'], 'incomplete')
+            self.assertIn('cnt', report['summary']['unresolved'])
+            self.assertNotIn('cnt', report['summary']['matched'])
+
+    def test_explicit_record_id_row_passes(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            dl = tmp / "downloads"
+            dl.mkdir()
+            (tmp / "evidence").mkdir()
+            (tmp / "evidence" / "source.json").write_text(
+                json.dumps([{"记录号": "12", "名称": "春季调查", "份数": 12}],
+                           ensure_ascii=False), encoding="utf-8")
+            (dl / "report.csv").write_text(
+                "记录号,名称,份数\n12,春季调查,12\n", encoding="utf-8")
+            spec = base_spec(tmp, [
+                {"id": "cnt", "compare": "count_eq", "expected": 12,
+                 "locator": {"key_column": "记录号", "key": "12", "column": "份数"}}],
+                artifact={"path": "downloads/report.csv", "format": "csv"})
+            spec["object_id"] = "12"
+            spec["basis"] = {"path": "evidence/source.json", "scope": "本轮",
+                             "key": "12", "identity_column": "记录号"}
+            proc, out = run_check(spec, tmp)
+            report = json.loads(out.read_text(encoding="utf-8"))
+            items = items_by_id(report)
+            self.assertNotIn("identity_anchor", items)
+            self.assertEqual(items["cnt"]["state"], "matched")
+            self.assertEqual(report["summary"]["suggest"], "pass")
+
+    def test_verified_row_value_mismatch_remains_fail(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            dl = self._workspace(tmp)
+            (dl / "report.csv").write_text(
+                "记录号,名称,份数\nROW-07,春季调查,0\n", encoding="utf-8")
+            spec = base_spec(tmp, [
+                {"id": "cnt", "compare": "number_eq", "expected": 12,
+                 "locator": {"key_column": "记录号", "key": "ROW-07", "column": "份数"}}],
+                artifact={"path": "downloads/report.csv", "format": "csv"})
+            spec["basis"] = dict(spec["basis"], identity_column="记录号")
+            proc, out = run_check(spec, tmp)
+            report = json.loads(out.read_text(encoding="utf-8"))
+            items = items_by_id(report)
+            self.assertEqual(items["cnt"]["state"], "mismatch")
+            self.assertEqual(report["summary"]["suggest"], "fail")
+            self.assertIn("cnt", report["summary"]["mismatches"])
+
+    def test_other_record_conflict_independent_of_check_order(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            dl = self._workspace(tmp)
+            (dl / "report.csv").write_text(
+                "记录号,名称,份数\nROW-07,春季调查,0\nROW-08,其他,12\n",
+                encoding="utf-8")
+            checks = [
+                dict(id="cnt", compare="text_exact", expected="12",
+                     locator=dict(key_column="记录号", key="ROW-08", column="份数")),
+                dict(id="identity", compare="text_exact", expected="ROW-07",
+                     locator=dict(key_column="记录号", key="ROW-07", column="记录号")),
+            ]
+            spec = base_spec(tmp, checks,
+                             artifact={"path": "downloads/report.csv", "format": "csv"})
+            proc, out = run_check(spec, tmp)
+            report = json.loads(out.read_text(encoding="utf-8"))
+            items = items_by_id(report)
+            self.assertEqual(items["identity"]["state"], "matched")
+            self.assertEqual(items["cnt"]["state"], "no_basis")
+            self.assertEqual(report["summary"]["suggest"], "incomplete")
+            self.assertIn("cnt", report["summary"]["unresolved"])
+            self.assertNotIn("cnt", report["summary"]["matched"])
+
+    def test_two_keys_same_verified_row_both_pass(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            dl = self._workspace(tmp)
+            (dl / "report.csv").write_text(
+                "记录号,名称,份数\nROW-07,春季调查,12\n", encoding="utf-8")
+            spec = base_spec(tmp, [
+                {"id": "name", "compare": "text_exact", "expected": "春季调查",
+                 "locator": {"key_column": "名称", "key": "春季调查", "column": "名称"}},
+                {"id": "cnt", "compare": "text_exact", "expected": "12",
+                 "locator": {"key_column": "记录号", "key": "ROW-07", "column": "份数"}}],
+                artifact={"path": "downloads/report.csv", "format": "csv"})
+            spec["basis"] = dict(spec["basis"], identity_column="记录号")
+            proc, out = run_check(spec, tmp)
+            report = json.loads(out.read_text(encoding="utf-8"))
+            items = items_by_id(report)
+            self.assertEqual(items["name"]["state"], "matched")
+            self.assertEqual(items["cnt"]["state"], "matched")
+            self.assertEqual(report["summary"]["suggest"], "pass")
+
+    def test_same_file_other_sheet_same_row_number_not_reused(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            dl = self._workspace(tmp)
+            sheets = {
+                "Sheet1": [["记录号", "名称", "份数"], ["ROW-07", "春季调查", "0"]],
+                "Sheet2": [["记录号", "名称", "份数"],
+                           ["ROW-08", "其他", "12"],
+                           ["ROW-07", "春季调查", "0"]],
+            }
+            make_xlsx(dl / "report.xlsx", sheets, strings=[
+                "记录号", "名称", "份数", "ROW-07", "ROW-08",
+                "春季调查", "其他", "0", "12"])
+            spec = base_spec(tmp, [
+                {"id": "identity", "compare": "text_exact", "expected": "ROW-07",
+                 "locator": {"sheet": "Sheet1", "key_column": "记录号",
+                             "key": "ROW-07", "column": "记录号"}},
+                {"id": "own_sheet_target", "compare": "text_exact", "expected": "0",
+                 "locator": {"sheet": "Sheet2", "key_column": "记录号",
+                             "key": "ROW-07", "column": "份数"}},
+                {"id": "other_row_same_index", "compare": "text_exact", "expected": "12",
+                 "locator": {"sheet": "Sheet2", "key_column": "记录号",
+                             "key": "ROW-08", "column": "份数"}}],
+                artifact={"path": "downloads/report.xlsx", "format": "xlsx"})
+            proc, out = run_check(spec, tmp)
+            report = json.loads(out.read_text(encoding="utf-8"))
+            items = items_by_id(report)
+            self.assertEqual(items["identity"]["state"], "matched")
+            self.assertEqual(items["own_sheet_target"]["state"], "matched")
+            self.assertEqual(items["other_row_same_index"]["state"], "no_basis")
+            self.assertEqual(report["summary"]["suggest"], "incomplete")
+            self.assertIn("other_row_same_index", report["summary"]["unresolved"])
+            self.assertNotIn("other_row_same_index", report["summary"]["matched"])
+
+    def test_file_sha256_identity_paths(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            self._workspace(tmp)
+            make_pptx(tmp / "report.pptx", [{"title": "回收统计", "texts": []}])
+            make_pptx(tmp / "old.pptx", [{"title": "旧标题", "texts": []}])
+            good_hash = hashlib.sha256((tmp / "report.pptx").read_bytes()).hexdigest()
+            bad_hash = hashlib.sha256((tmp / "old.pptx").read_bytes()).hexdigest()
+            base = [
+                {"id": "title", "compare": "text_exact", "expected": "回收统计",
+                 "locator": {"page": 1, "title": True}}]
+            good_spec = base_spec(
+                tmp, base,
+                artifact={"path": "report.pptx", "format": "pptx",
+                          "expected_sha256": good_hash})
+            proc, out = run_check(good_spec, tmp)
+            report = json.loads(out.read_text(encoding="utf-8"))
+            self.assertNotIn("identity_anchor", items_by_id(report))
+            self.assertEqual(report["summary"]["suggest"], "pass")
+            bad_spec = copy.deepcopy(good_spec)
+            bad_spec["artifact"]["expected_sha256"] = bad_hash
+            proc, out = run_check(bad_spec, tmp)
+            report = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual(items_by_id(report)["artifact_identity"]["state"], "mismatch")
+            self.assertEqual(report["summary"]["suggest"], "fail")
+
+    def test_scoped_summary_cross_object_and_no_declared_object(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            dl = self._workspace(tmp)
+            make_xlsx(dl / "report.xlsx", {
+                "明细": [["记录号", "名称", "项目", "份数"],
+                         ["ROW-07", "春季调查", "明细", "12"],
+                         ["合计", "汇总", "合计", "12"]],
+                "汇总": [["项目", "份数"], ["合计", "12"]],
+                "对照": [["记录号", "份数"], ["ROW-08", "12"]],
+            }, strings=["记录号", "名称", "项目", "份数", "合计", "汇总",
+                        "ROW-07", "ROW-08", "春季调查", "明细", "12"])
+            spec = base_spec(tmp, [
+                {"id": "identity", "compare": "text_exact", "expected": "ROW-07",
+                 "locator": {"sheet": "明细", "key_column": "记录号",
+                             "key": "ROW-07", "column": "记录号"}},
+                {"id": "detail", "compare": "text_exact", "expected": "12",
+                 "locator": {"sheet": "明细", "key_column": "记录号",
+                             "key": "ROW-07", "column": "份数"}},
+                {"id": "same_sheet_summary", "compare": "text_exact", "expected": "12",
+                 "locator": {"sheet": "明细", "key_column": "项目",
+                             "key": "合计", "column": "份数"}},
+                {"id": "summary", "compare": "text_exact", "expected": "12",
+                 "locator": {"sheet": "汇总", "key_column": "项目",
+                             "key": "合计", "column": "份数"}},
+                {"id": "cross_object", "compare": "text_exact", "expected": "12",
+                 "locator": {"sheet": "对照", "key_column": "记录号",
+                             "key": "ROW-08", "column": "份数"}}],
+                artifact={"path": "downloads/report.xlsx", "format": "xlsx"})
+            proc, out = run_check(spec, tmp)
+            report = json.loads(out.read_text(encoding="utf-8"))
+            items = items_by_id(report)
+            self.assertEqual(items["same_sheet_summary"]["state"], "matched")
+            self.assertEqual(items["summary"]["state"], "matched")
+            self.assertEqual(items["cross_object"]["state"], "matched")
+            self.assertEqual(report["summary"]["suggest"], "pass")
+
+            (tmp / "plain.csv").write_text("名称,份数\n春季调查,12\n", encoding="utf-8")
+            plain_spec = base_spec(tmp, [
+                {"id": "row", "compare": "text_exact", "expected": "12",
+                 "locator": {"key_column": "名称", "key": "春季调查", "column": "份数"}}],
+                artifact={"path": "plain.csv", "format": "csv"},
+                basis={"path": "evidence/source.json", "scope": "本轮"})
+            plain_spec.pop("object_id", None)
+            proc, out = run_check(plain_spec, tmp)
+            report = json.loads(out.read_text(encoding="utf-8"))
+            self.assertNotIn("identity_anchor", items_by_id(report))
+            self.assertEqual(report["summary"]["suggest"], "pass")
+
+    def test_duplicate_identity_rows_not_silently_passed(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            dl = self._workspace(tmp)
+            (dl / "report.csv").write_text(
+                "记录号,名称,份数\nROW-07,春季调查,12\nROW-07,重复,12\n",
+                encoding="utf-8")
+            spec = base_spec(tmp, [
+                {"id": "identity", "compare": "text_exact", "expected": "ROW-07",
+                 "locator": {"key_column": "记录号", "key": "ROW-07", "column": "记录号"}},
+                {"id": "cnt", "compare": "text_exact", "expected": "12",
+                 "locator": {"key_column": "记录号", "key": "ROW-07", "column": "份数"}}],
+                artifact={"path": "downloads/report.csv", "format": "csv"})
+            spec["basis"] = dict(spec["basis"], identity_column="记录号")
+            proc, out = run_check(spec, tmp)
+            report = json.loads(out.read_text(encoding="utf-8"))
+            items = items_by_id(report)
+            self.assertEqual(items["cnt"]["state"], "ambiguous")
+            self.assertEqual(report["summary"]["suggest"], "incomplete")
+            self.assertNotIn("cnt", report["summary"]["matched"])
+
+    def test_identity_column_input_validation(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            self._workspace(tmp)
+            (tmp / "r.csv").write_text("记录号,份数\nROW-07,12\n", encoding="utf-8")
+            spec = base_spec(tmp, [
+                {"id": "cnt", "compare": "text_exact", "expected": "12",
+                 "locator": {"key_column": "记录号", "key": "ROW-07", "column": "份数"}}],
+                artifact={"path": "r.csv", "format": "csv"})
+            for bad in ("", "   ", 123, None):
+                spec["basis"] = dict({"path": "evidence/source.json", "key": "ROW-07"},
+                                     identity_column=bad)
+                proc, _out = run_check(spec, tmp)
+                self.assertEqual(proc.returncode, 2)
+                self.assertIn("identity_column", proc.stderr)
+
+    def test_file_hash_does_not_bind_wrong_row_in_multirow_table(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            dl = self._workspace(tmp)
+            (dl / "report.csv").write_text(
+                "记录号,名称,份数\nROW-07,春季调查,0\nROW-08,其他,12\n",
+                encoding="utf-8")
+            sha = hashlib.sha256((dl / "report.csv").read_bytes()).hexdigest()
+            spec = base_spec(tmp, [
+                {"id": "cnt", "compare": "text_exact", "expected": "12",
+                 "locator": {"key_column": "记录号", "key": "ROW-08", "column": "份数"}}],
+                artifact={"path": "downloads/report.csv", "format": "csv",
+                          "expected_sha256": sha})
+            proc, out = run_check(spec, tmp)
+            report = json.loads(out.read_text(encoding="utf-8"))
+            items = items_by_id(report)
+            self.assertEqual(items["artifact_identity"]["state"] if "artifact_identity" in items else "absent",
+                             "absent")
+            self.assertEqual(items["cnt"]["state"], "no_basis")
+            self.assertEqual(report["summary"]["suggest"], "incomplete")
+            self.assertIn("cnt", report["summary"]["unresolved"])
+            self.assertNotIn("cnt", report["summary"]["matched"])
+
+    def test_missing_other_object_key_is_conflict_not_product_fail(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            dl = self._workspace(tmp)
+            (dl / "report.csv").write_text(
+                "记录号,名称,份数\nROW-07,春季调查,12\n", encoding="utf-8")
+            spec = base_spec(tmp, [
+                {"id": "identity", "compare": "text_exact", "expected": "ROW-07",
+                 "locator": {"key_column": "记录号", "key": "ROW-07", "column": "记录号"}},
+                {"id": "cnt", "compare": "text_exact", "expected": "12",
+                 "locator": {"key_column": "记录号", "key": "ROW-99", "column": "份数"}}],
+                artifact={"path": "downloads/report.csv", "format": "csv"})
+            spec["basis"] = dict(spec["basis"], identity_column="记录号")
+            proc, out = run_check(spec, tmp)
+            report = json.loads(out.read_text(encoding="utf-8"))
+            items = items_by_id(report)
+            self.assertEqual(items["identity"]["state"], "matched")
+            self.assertEqual(items["cnt"]["state"], "no_basis")
+            self.assertIn("ROW-99", items["cnt"]["reason"])
+            self.assertEqual(report["summary"]["suggest"], "incomplete")
+            self.assertNotIn("cnt", report["summary"]["mismatches"])
+
+    def test_object_id_and_basis_key_are_not_implicit_aliases(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            dl = self._workspace(tmp)
+            (tmp / "evidence" / "source.json").write_text(
+                json.dumps([{"记录号": "ROW-12", "名称": "春季调查", "份数": 12}],
+                           ensure_ascii=False), encoding="utf-8")
+            (dl / "report.csv").write_text(
+                "记录号,名称,份数\nROW-12,春季调查,12\n", encoding="utf-8")
+            spec = base_spec(tmp, [
+                {"id": "cnt", "compare": "text_exact", "expected": "12",
+                 "locator": {"key_column": "记录号", "key": "ROW-12", "column": "份数"}}],
+                artifact={"path": "downloads/report.csv", "format": "csv"})
+            spec["object_id"] = "12"
+            spec["basis"] = {"path": "evidence/source.json", "scope": "本轮", "key": "ROW-12"}
+            proc, out = run_check(spec, tmp)
+            report = json.loads(out.read_text(encoding="utf-8"))
+            self.assertIn("identity_anchor", report["summary"]["unresolved"])
+            self.assertEqual(report["summary"]["suggest"], "incomplete")
+
     def _workspace(self, tmp):
         write_source(tmp)
         dl = tmp / "downloads"

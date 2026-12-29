@@ -518,18 +518,20 @@ def read_artifact(root: Path, artifact: dict, limits: dict) -> Doc:
 # ---------------------------------------------------------------------------
 
 class LocateResult:
-    def __init__(self, value=None, where=None, state=None, reason=None):
+    def __init__(self, value=None, where=None, state=None, reason=None, meta=None):
         self.value = value
         self.where = where
         self.state = state      # None 表示定位成功
         self.reason = reason
+        # 内部定位证据（文件内作用域/实际数据行/键列等），不直接写入 CLI 输出
+        self.meta = meta or {}
 
 
 def _table_context(doc: Doc, locator: dict):
-    """返回 (header, rows, 定位上下文名) 或 LocateResult 失败。"""
+    """返回 (header, body, context, scope) 或 (None, None, LocateResult, None) 失败。"""
     if doc.kind != "table":
         return None, None, LocateResult(state=AMBIGUOUS,
-                                        reason="表格定位器不适用于该产物类型")
+                                        reason="表格定位器不适用于该产物类型"), None
     if "sheets" in doc.data:                       # xlsx
         sheets = doc.data["sheets"]
         sheet_name = locator.get("sheet")
@@ -538,20 +540,22 @@ def _table_context(doc: Doc, locator: dict):
         if sheet_name not in sheets:
             return None, None, LocateResult(
                 state=AMBIGUOUS,
-                reason=f"工作表 {sheet_name!r} 不存在（现有：{sorted(sheets)}）；可能是模板变更或定位器不支持")
+                reason=f"工作表 {sheet_name!r} 不存在（现有：{sorted(sheets)}）；可能是模板变更或定位器不支持"), None
         rows = sheets[sheet_name]
         context = f"工作表 {sheet_name}"
+        scope_head = ("xlsx", sheet_name)
     else:                                          # csv
         rows = doc.data["rows"]
         context = "CSV"
+        scope_head = ("csv", None)
     header_row = locator.get("header_row")
     header_row = 0 if header_row is None else int(header_row)
     if header_row >= len(rows):
         return None, None, LocateResult(
-            state=AMBIGUOUS, reason=f"表头行号 {header_row} 超出实际行数 {len(rows)}（非首行表头？模板变更？）")
+            state=AMBIGUOUS, reason=f"表头行号 {header_row} 超出实际行数 {len(rows)}（非首行表头？模板变更？）"), None
     header = rows[header_row]
     body = rows[header_row + 1:]
-    return header, body, context
+    return header, body, context, (scope_head[0], scope_head[1], header_row)
 
 
 def _find_column(header, name):
@@ -565,14 +569,14 @@ def _find_column(header, name):
 
 def _match_rows(body, key_col, key):
     matched = []
-    for row in body:
+    for row_index, row in enumerate(body):
         if key_col < len(row) and row[key_col] == str(key):
-            matched.append(row)
+            matched.append((row_index, row))
     return matched
 
 
 def _locate_table(doc: Doc, locator: dict) -> LocateResult:
-    header, body, context = _table_context(doc, locator)
+    header, body, context, scope = _table_context(doc, locator)
     if isinstance(context, LocateResult):
         return context
     if doc.partial:
@@ -591,29 +595,41 @@ def _locate_table(doc: Doc, locator: dict) -> LocateResult:
     if column is not None and col_idx is None:
         return LocateResult(state=AMBIGUOUS,
                             reason=f"{context}表头未找到目标列 {column!r}；可能是模板变更或定位器不支持")
+    base_meta = {"table": True, "scope": scope, "header_row": scope[2],
+                 "header": header, "body": body, "context": context,
+                 "key_column": key_column, "key": str(key),
+                 "column": column if column is not None else key_column,
+                 "key_idx": key_idx, "col_idx": col_idx}
     matched = _match_rows(body, key_idx, key)
     if not matched:
         # 完整读取 + 结构存在 + 明确要求存在的目标记录确实缺失 → 业务结论 mismatch
         return LocateResult(state=MISMATCH,
                             where=f"{context} 键 {key!r}",
                             reason=f"{context}中键列 {key_column!r} 无值为 {key!r} 的记录"
-                            "（读取范围完整，确定不存在）")
+                            "（读取范围完整，确定不存在）",
+                            meta=dict(base_meta, row_index=None))
+    occurrence_used = False
     if len(matched) > 1:
         occurrence = locator.get("occurrence")
         if occurrence is None:
             return LocateResult(
                 state=AMBIGUOUS,
                 where=f"{context} 键 {key!r}",
-                reason=f"键 {key!r} 命中 {len(matched)} 行且未给 occurrence 消歧，对象不唯一")
+                reason=f"键 {key!r} 命中 {len(matched)} 行且未给 occurrence 消歧，对象不唯一",
+                meta=dict(base_meta, row_index=None))
         index = int(occurrence) - 1
         if index < 0 or index >= len(matched):
             return LocateResult(state=AMBIGUOUS,
-                                reason=f"occurrence={occurrence} 超出命中行数 {len(matched)}")
+                                reason=f"occurrence={occurrence} 超出命中行数 {len(matched)}",
+                                meta=dict(base_meta, row_index=None))
         matched = [matched[index]]
-    row = matched[0]
+        occurrence_used = True
+    row_index, row = matched[0]
     value = row[col_idx] if col_idx < len(row) else ""
     where = f"{context} 键 {key!r} 列 {column!r}"
-    return LocateResult(value=value, where=where)
+    return LocateResult(value=value, where=where,
+                        meta=dict(base_meta, row_index=row_index, row=row,
+                                  occurrence_used=occurrence_used))
 
 
 def _locate_docx(doc: Doc, locator: dict) -> LocateResult:
@@ -626,17 +642,26 @@ def _locate_docx(doc: Doc, locator: dict) -> LocateResult:
         spec = dict(locator["table"])
         tables = doc.data["tables"]
         anchor = spec.get("anchor")
-        candidates = tables
         if anchor is not None:
-            candidates = [t for t in tables
-                          if any(anchor in cell for row in t for cell in row)]
-            if not candidates:
+            matched_tables = [(idx, t) for idx, t in enumerate(tables)
+                              if any(anchor in cell for row in t for cell in row)]
+            if not matched_tables:
                 return LocateResult(state=AMBIGUOUS,
                                     reason=f"未找到包含锚点 {anchor!r} 的表格；可能是模板变更")
-        if len(candidates) > 1 and spec.get("table_index") is None:
-            return LocateResult(state=AMBIGUOUS,
-                                reason=f"锚点命中 {len(candidates)} 个表格且未给 table_index，位置不唯一")
-        table = candidates[spec.get("table_index", 0)] if candidates else None
+            if len(matched_tables) > 1 and spec.get("table_index") is None:
+                return LocateResult(state=AMBIGUOUS,
+                                    reason=f"锚点命中 {len(matched_tables)} 个表格且未给 table_index，位置不唯一")
+            table_index = int(spec.get("table_index", 0))
+            if table_index < 0 or table_index >= len(matched_tables):
+                return LocateResult(state=AMBIGUOUS,
+                                    reason=f"table_index={table_index} 超出命中表格数 {len(matched_tables)}")
+            table_pos, table = matched_tables[table_index]
+        else:
+            table_index = int(spec.get("table_index", 0))
+            if table_index < 0 or table_index >= len(tables):
+                return LocateResult(state=AMBIGUOUS,
+                                    reason=f"table_index={table_index} 超出表格数 {len(tables)}")
+            table_pos, table = table_index, tables[table_index]
         if not table or len(table) < 1:
             return LocateResult(state=AMBIGUOUS, reason="命中的表格为空")
         header = table[0]
@@ -650,18 +675,36 @@ def _locate_docx(doc: Doc, locator: dict) -> LocateResult:
         if key_idx is None or col_idx is None:
             return LocateResult(state=AMBIGUOUS,
                                 reason=f"表头未找到列 {key_column!r}/{column!r}；可能是模板变更")
-        matched = [row for row in table[1:]
+        body = table[1:]
+        base_meta = {"table": True, "scope": ("docx-table", table_pos, 0),
+                     "header_row": 0, "header": header, "body": body,
+                     "context": "DOCX 表格", "key_column": key_column,
+                     "key": str(key), "column": column,
+                     "key_idx": key_idx, "col_idx": col_idx}
+        matched = [(idx, row) for idx, row in enumerate(body)
                    if key_idx < len(row) and row[key_idx] == str(key)]
         if not matched:
             return LocateResult(state=MISMATCH,
                                 where=f"DOCX 表格 键 {key!r}",
-                                reason=f"表格键列 {key_column!r} 无值为 {key!r} 的行（读取范围完整，确定不存在）")
-        if len(matched) > 1 and spec.get("row_occurrence") is None:
+                                reason=f"表格键列 {key_column!r} 无值为 {key!r} 的行（读取范围完整，确定不存在）",
+                                meta=dict(base_meta, row_index=None))
+        occurrence_used = False
+        if len(matched) > 1:
+            if spec.get("row_occurrence") is None:
+                return LocateResult(state=AMBIGUOUS,
+                                    reason=f"键 {key!r} 命中 {len(matched)} 行且未给 row_occurrence，对象不唯一",
+                                    meta=dict(base_meta, row_index=None))
+            occurrence_used = True
+        occurrence_index = int(spec.get("row_occurrence", 1)) - 1
+        if occurrence_index < 0 or occurrence_index >= len(matched):
             return LocateResult(state=AMBIGUOUS,
-                                reason=f"键 {key!r} 命中 {len(matched)} 行且未给 row_occurrence，对象不唯一")
-        row = matched[spec.get("row_occurrence", 1) - 1]
+                                reason=f"row_occurrence={spec.get('row_occurrence')} 超出命中行数 {len(matched)}",
+                                meta=dict(base_meta, row_index=None))
+        row_index, row = matched[occurrence_index]
         value = row[col_idx] if col_idx < len(row) else ""
-        return LocateResult(value=value, where=f"DOCX 表格 键 {key!r} 列 {column!r}")
+        return LocateResult(value=value, where=f"DOCX 表格 键 {key!r} 列 {column!r}",
+                            meta=dict(base_meta, row_index=row_index, row=row,
+                                      occurrence_used=occurrence_used))
     anchor = locator.get("anchor")
     if anchor is None:
         return LocateResult(state=AMBIGUOUS,
@@ -866,53 +909,241 @@ def load_basis(root: Path, basis: dict, limits: dict) -> dict:
 # 汇总层
 # ---------------------------------------------------------------------------
 
-def _iter_identity_scalars(value):
-    """产出可作对象标识比较的标量文本（数字/字符串；bool/None 不算标识，容器递归展开）。"""
-    if value is None or isinstance(value, bool):
-        return
-    if isinstance(value, (str, int, float)):
-        yield str(value)
-    elif isinstance(value, dict):
-        for v in value.values():
-            yield from _iter_identity_scalars(v)
-    elif isinstance(value, (list, tuple)):
-        for v in value:
-            yield from _iter_identity_scalars(v)
+def _scalar_id_text(value):
+    """只接受声明层标量标识（str/int/float）；bool/None/容器不充当 ID。"""
+    if value is None or isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        return None
+    text = str(value).strip()
+    return text or None
 
 
 def _declared_object_ids(spec: dict) -> list:
-    """spec 声明的对象身份：object_id 与 basis.key（文档口径「与 object_id 或 basis 键一致」）。"""
-    basis = spec.get("basis")
-    candidates = [spec.get("object_id"), basis.get("key") if isinstance(basis, dict) else None]
-    ids = []
-    for value in candidates:
-        if value is None or isinstance(value, bool) or not isinstance(value, (str, int, float)):
-            continue
-        text = str(value).strip()
-        if text and text not in ids:
-            ids.append(text)
-    return ids
+    """spec 声明的目标对象身份：object_id 优先；仅其缺失时兼容使用 basis.key。
 
-
-def _has_identity_anchor(artifact: dict, checks: list, object_ids) -> bool:
-    """LH-REASON-13：对象身份锚点判定——expected_sha256，或任一检查的 locator/expected 显式绑定已声明对象标识。
-
-    已声明对象标识 = spec.object_id ∪ spec.basis.key（标量按文本比较，数字 ID 与单元格文本可对齐）；
-    两者都没声明时不臆造身份要求（返回 True）；对象标识以产物内 ID 列/键检查或哈希体现。
+    basis.key 仍是来源记录键，不能与 object_id 自动互为别名；字段 expected 值不是身份声明。
     """
-    if artifact.get("expected_sha256"):
-        return True
+    basis = spec.get("basis")
+    obj = _scalar_id_text(spec.get("object_id"))
+    if obj:
+        return [obj]
+    key = _scalar_id_text(basis.get("key")) if isinstance(basis, dict) else None
+    return [key] if key else []
+
+
+def _table_locator_meta(located):
+    """表格定位器携带的内部证据（含确定缺失/歧义的键列信息）；非表格返回 None。"""
+    if located is None:
+        return None
+    meta = getattr(located, "meta", None)
+    if not isinstance(meta, dict) or not meta.get("table"):
+        return None
+    return meta
+
+
+def _table_meta(located):
+    """成功定位的表格结果才提供行级证据；非表格/失败返回 None。"""
+    if located is None or located.state is not None:
+        return None
+    return _table_locator_meta(located)
+
+
+def _row_cell(meta: dict, column_name):
+    header = meta.get("header") or []
+    row = meta.get("row") or []
+    idx = _find_column(header, column_name)
+    if idx is None or idx >= len(row):
+        return None
+    value = row[idx]
+    return "" if value is None else str(value).strip()
+
+
+def _location_key(artifact_path: str, meta: dict):
+    """文件 + 工作表/表格 + 实际数据行 + 表头位置，不能只比行号。"""
+    return (artifact_path, meta.get("scope"), meta.get("row_index"))
+
+
+def _resolve_identity_anchor(artifact: dict, artifact_path: str, artifact_meta: dict,
+                             spec: dict, checks: list, located_results: list,
+                             object_ids) -> dict:
+    """解析可信目标行（不依赖 checks 排序）。
+
+    - expected_sha256 仅实际哈希相等时证明文件身份；不替代行归属。
+    - 表格优先用显式身份列（basis.identity_column）值、读回身份列的身份检查，或按目标 ID
+      显式键定位的成功行；不把普通 expected/列序号/页码/文件名等碰巧相等当锚点。
+    - 作用域为文件内工作表/表格 + 表头 + 实际数据行；可多键定位同一行，不默认取重复首行。
+    """
+    info = {
+        "object_ids": list(object_ids),
+        "identity_columns": set(),
+        "anchor_key_columns": set(),
+        "trusted_locations": set(),
+        "trusted_by_scope": {},
+        "hash_valid": False,
+        "ambiguous": False,
+        "ambiguity_reasons": [],
+        "has_anchor": False,
+    }
+    expected_sha = artifact.get("expected_sha256")
+    actual_sha = artifact_meta.get("sha256")
+    if expected_sha and actual_sha is not None:
+        info["hash_valid"] = str(expected_sha).lower() == str(actual_sha).lower()
+    if not object_ids:
+        info["has_anchor"] = info["hash_valid"]
+        return info
+    wanted = set(object_ids)
+    basis = spec.get("basis") if isinstance(spec.get("basis"), dict) else {}
+    declared_col = basis.get("identity_column")
+    declared_col = declared_col.strip() if isinstance(declared_col, str) and declared_col.strip() else None
+    if declared_col:
+        info["identity_columns"].add(declared_col)
+
+    successes = []
+    for check, res in zip(checks, located_results):
+        meta = _table_meta(res)
+        if meta is not None:
+            successes.append((check, res, meta))
+
+    # 读回身份列本身且值与预期都指向已声明目标的检查，可确认该键列是身份列。
+    for check, res, meta in successes:
+        if meta.get("column") == meta.get("key_column"):
+            exp = _scalar_id_text(check.get("expected"))
+            val = _scalar_id_text(res.value)
+            if exp in wanted and val in wanted:
+                info["identity_columns"].add(meta.get("key_column"))
+
+    # 向后兼容：旧 spec 没有 identity_column/身份读回时，按 locator 的显式键 key=目标 ID
+    # 识别锚点键列（只认 key/key_column 语义键，不认任意叶子或字段 expected）。
+    # 注意：这只是显式定位目标行，不等于把该列声明为跨检查的全局身份列。
+    if not info["identity_columns"]:
+        for _check, _res, meta in successes:
+            if str(meta.get("key")) in wanted:
+                info["anchor_key_columns"].add(meta.get("key_column"))
+
+    for _check, _res, meta in successes:
+        row_matches = False
+        if declared_col:
+            row_matches = _row_cell(meta, declared_col) in wanted
+        elif info["identity_columns"]:
+            row_matches = any(_row_cell(meta, col) in wanted
+                              for col in info["identity_columns"] if col)
+        elif info["anchor_key_columns"]:
+            row_matches = (meta.get("key_column") in info["anchor_key_columns"]
+                           and str(meta.get("key")) in wanted)
+        else:
+            row_matches = str(meta.get("key")) in wanted
+        if not row_matches:
+            continue
+        # 同名/同身份多行且未以 occurrence 明示消歧 → 身份不唯一，不静默取首行。
+        if info["identity_columns"] and not meta.get("occurrence_used"):
+            header = meta.get("header") or []
+            body = meta.get("body") or []
+            duplicate = False
+            for col in info["identity_columns"]:
+                idx = _find_column(header, col)
+                if idx is None:
+                    continue
+                hits = sum(1 for row in body
+                           if idx < len(row) and str(row[idx]).strip() in wanted)
+                if hits > 1:
+                    duplicate = True
+                    break
+            if duplicate:
+                info["ambiguous"] = True
+                info["ambiguity_reasons"].append(
+                    f"{meta.get('context')}身份列命中多行目标值，无法唯一判定目标行")
+                continue
+        loc = _location_key(artifact_path, meta)
+        info["trusted_locations"].add(loc)
+        scope = meta.get("scope")
+        info["trusted_by_scope"].setdefault(scope, set()).add(meta.get("row_index"))
+
+    for scope, rows in list(info["trusted_by_scope"].items()):
+        if len(rows) > 1:
+            info["ambiguous"] = True
+            info["ambiguity_reasons"].append(
+                f"作用域 {scope!r} 命中多个不同目标行：{sorted(rows)}")
+    if info["ambiguous"]:
+        info["trusted_locations"] = set()
+        info["trusted_by_scope"] = {}
+    info["has_anchor"] = info["hash_valid"] or bool(info["trusted_locations"])
+    return info
+
+
+def _has_identity_anchor(artifact: dict, checks: list, object_ids, artifact_meta=None) -> bool:
+    """兼容辅助：只接受实际校验通过的哈希或表格显式对象键定位，不把 expected/任意 locator 叶子当身份。
+
+    运行路径以 _resolve_identity_anchor 核实实际命中行；此函数保留供旧调用/单测检查声明层。
+    """
     wanted = {str(x).strip() for x in (object_ids or []) if str(x).strip()}
     if not wanted:
         return True
+    expected_sha = artifact.get("expected_sha256")
+    if expected_sha and isinstance(artifact_meta, dict) and artifact_meta.get("sha256"):
+        return str(expected_sha).lower() == str(artifact_meta.get("sha256")).lower()
     for c in checks:
         if not isinstance(c, dict):
             continue
-        for key in ("locator", "expected"):
-            for s in _iter_identity_scalars(c.get(key)):
-                if s.strip() in wanted:
-                    return True
+        loc = c.get("locator")
+        if not isinstance(loc, dict):
+            continue
+        table_loc = loc.get("table") if isinstance(loc.get("table"), dict) else loc
+        if table_loc.get("key_column") is not None and table_loc.get("key") is not None \
+                and str(table_loc.get("key")).strip() in wanted:
+            return True
     return False
+
+
+def _identity_field_conflict(artifact_path: str, located, anchor_info: dict):
+    """F2：单对象字段定位若指向另一对象/另一目标行，返回 no_basis 原因；不制造产品失败。"""
+    object_ids = anchor_info.get("object_ids") or []
+    if not object_ids:
+        return None
+    if located is None or located.state not in (None, MISMATCH):
+        return None
+    meta = _table_locator_meta(located)
+    if meta is None:
+        return None
+    target_ids = set(object_ids)
+    identity_cols = set(anchor_info.get("identity_columns") or set())
+    if anchor_info.get("hash_valid"):
+        # 实际哈希已确认目标文件时，按目标 ID 显式键定位所确认的键列也可用于行归属约束。
+        identity_cols.update(anchor_info.get("anchor_key_columns") or set())
+    trusted_locs = anchor_info.get("trusted_locations") or set()
+    scope_rows = (anchor_info.get("trusted_by_scope") or {}).get(meta.get("scope"))
+    key_col = meta.get("key_column")
+    loc_key = str(meta.get("key"))
+
+    if scope_rows:
+        if key_col not in identity_cols:
+            return None
+        if loc_key not in target_ids:
+            return (f"字段定位键 {loc_key!r} 与目标对象键 {sorted(target_ids)!r} 不一致"
+                    f"（身份列 {key_col!r} 指向另一对象）；保留定位证据：{located.where}")
+        if located.state is None:
+            loc = _location_key(artifact_path, meta)
+            if loc not in trusted_locs:
+                return (f"字段定位行（{located.where}）与已核实的对象目标行不一致；"
+                        f"目标对象键 {sorted(target_ids)!r}，定位键 {loc_key!r}；"
+                        "不采信该字段定位")
+        return None
+
+    # 其他作用域有可信目标行时，按已声明作用域独立核验（可能是跨对象对照/汇总）；
+    # 全文件尚无任何可信目标行时，不能用文件哈希替错误行补对象身份。
+    if trusted_locs:
+        return None
+    if located.state is None and identity_cols:
+        if not any(_row_cell(meta, col) in target_ids for col in identity_cols if col):
+            return ("定位行身份列值与目标对象不一致，无法证明该字段属于目标对象；"
+                    f"目标对象键 {sorted(target_ids)!r}，定位键 {loc_key!r}；"
+                    f"保留定位证据：{located.where}")
+        return None
+    if anchor_info.get("hash_valid") and located.state is None:
+        body = meta.get("body") or []
+        if len(body) > 1 and loc_key not in target_ids:
+            return ("文件哈希仅证明文件身份，未提供可信目标行锚点；多行表中定位键 "
+                    f"{loc_key!r} 与目标对象键 {sorted(target_ids)!r} 不一致，"
+                    f"不能把该行字段当作目标对象结论；保留定位证据：{located.where}")
+    return None
 
 
 def summarize(items: list) -> dict:
@@ -965,6 +1196,10 @@ def check_result(spec: dict, root: Path) -> tuple:
 
     basis_info = None
     basis = spec.get("basis")
+    if isinstance(basis, dict) and "identity_column" in basis:
+        identity_column = basis.get("identity_column")
+        if not isinstance(identity_column, str) or not identity_column.strip():
+            raise UsageError("basis.identity_column 必须是非空字符串（表格身份列名）")
     if isinstance(basis, dict) and basis.get("path"):
         basis_info = load_basis(root, basis, LIMITS)
     else:
@@ -999,6 +1234,11 @@ def check_result(spec: dict, root: Path) -> tuple:
     else:
         artifact_meta["sha256"] = None
         artifact_meta["bytes"] = 0
+
+    located_results = [
+        locate(doc, item["locator"]) if doc is not None else None
+        for item in checks
+    ]
 
     items = []
     notes = []
@@ -1055,18 +1295,34 @@ def check_result(spec: dict, root: Path) -> tuple:
                 "state": state, "reason": reason, "evidence_refs": [],
             })
 
-    # 身份锚点（LH-REASON-13）：先于字段核验——没有锚点时标题/总数/相同文本不能证明产物属于该对象
+    # 身份锚点（LH-REASON-13 + 对象核验整改）：先核实文件/目标行归属，再判定字段。
+    # 不把普通 expected、列序号、页码、文件名或任意 locator 叶子碰巧等于 ID 当作身份依据。
     object_ids = _declared_object_ids(spec)
-    if not _has_identity_anchor(artifact, checks, object_ids):
-        items.append({
-            "id": "identity_anchor", "locator": {"type": "object_identity"},
-            "expected": object_ids[0] if len(object_ids) == 1 else object_ids, "actual": None,
-            "state": NO_BASIS,
-            "reason": ("未提供对象身份锚点（expected_sha256，或任一检查的 locator/expected 绑定声明的对象标识 "
-                       "object_id/basis.key）：仅凭标题、总数或相同文本不能证明产物属于该对象，字段结论不得当作通过依据；"
-                       "请补带对象标识的键/ID 检查或使用可溯源的 expected_sha256"),
-            "evidence_refs": [artifact["path"]],
-        })
+    anchor_info = _resolve_identity_anchor(
+        artifact, artifact["path"], artifact_meta, spec, checks,
+        located_results, object_ids)
+    if object_ids:
+        identity_expected = object_ids[0] if len(object_ids) == 1 else object_ids
+        if anchor_info.get("ambiguous"):
+            items.append({
+                "id": "identity_anchor", "locator": {"type": "object_identity"},
+                "expected": identity_expected, "actual": None,
+                "state": AMBIGUOUS,
+                "reason": ("对象身份定位不唯一："
+                           + "；".join(anchor_info.get("ambiguity_reasons") or ["身份锚点冲突"])),
+                "evidence_refs": [artifact["path"]],
+            })
+        elif not anchor_info.get("has_anchor"):
+            items.append({
+                "id": "identity_anchor", "locator": {"type": "object_identity"},
+                "expected": identity_expected, "actual": None,
+                "state": NO_BASIS,
+                "reason": ("未提供可信对象身份锚点（实际校验通过的 expected_sha256，或表格中按 "
+                           "object_id/basis.key 显式键/身份列核实到的目标行）：仅凭标题、总数、字段期望值或"
+                           "相同文本不能证明产物属于该对象，字段结论不得当作通过依据；请补带对象标识的键/ID "
+                           "检查、可选 basis.identity_column 与命中行证据，或使用可溯源的 expected_sha256"),
+                "evidence_refs": [artifact["path"]],
+            })
 
     # 依据不足 → 全部 no_basis
     if basis_info.get("error"):
@@ -1088,11 +1344,21 @@ def check_result(spec: dict, root: Path) -> tuple:
     else:
         if doc.partial:
             notes.append(f"读取范围不完整：{doc.partial_reason}")
-        for item in checks:
-            located = locate(doc, item["locator"])
+        for item, located in zip(checks, located_results):
             refs = [artifact["path"]]
             if basis_info.get("path"):
                 refs.append(basis_info["path"])
+            conflict_reason = _identity_field_conflict(
+                artifact["path"], located, anchor_info)
+            if conflict_reason:
+                items.append({
+                    "id": item["id"], "locator": item["locator"],
+                    "expected": _snippet(item.get("expected")),
+                    "actual": _snippet(located.value),
+                    "state": NO_BASIS, "reason": conflict_reason,
+                    "evidence_refs": refs, "where": located.where,
+                })
+                continue
             if located.state is not None:
                 items.append({
                     "id": item["id"], "locator": item["locator"],
