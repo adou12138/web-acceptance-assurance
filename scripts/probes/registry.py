@@ -17,9 +17,9 @@ HERE = Path(__file__).resolve().parent
 PAYLOAD_DIR = HERE / "payloads"
 SNIPPET_DIR = HERE / "snippets"
 
-# 模板合法集合：A 节当前为 P1-P41（D4 扩到 P26-P41）。故意不写「P0」，
+# 模板合法集合：A 节当前为 P1-P42（D4 扩到 P26-P41，LH-ENC-01 增 P42）。故意不写「P0」，
 # 避免用假编号充数；新增模板时同步这里，探针才能引用。
-VALID_TEMPLATES = tuple(f"P{i}" for i in range(1, 42)) + ("无模板",)
+VALID_TEMPLATES = tuple(f"P{i}" for i in range(1, 43)) + ("无模板",)
 VALID_MODES = ("readonly", "write")
 VALID_CATEGORIES = (
     "positive", "boundary", "exception", "permission", "combo",
@@ -270,6 +270,12 @@ PROBES = [
        "5 行含 1 行非法的混合文件，核对部分失败语义。",
        inputs=[{"field": "rows", "value": ["合法1", "合法2", "", "合法4", "非法5"]}],
        steps=["确认写授权", "上传混合文件", "核对是否原子回滚或逐行报告"]),
+    _p("P-41", "多载体转译一致性", "data_consistency", "write", "P42",
+       "一条带标记的特殊字符输入保存后，逐载体取观测（页面/控件/提示语/导出单元格/"
+       "压缩包文件名/通知/外发/接口），用 text_transport.py 比对转译层是否分叉。",
+       payload_set="string.transport_marker", field="title",
+       steps=["确认写授权", "保存带标记输入", "逐载体采集 value（取不到填 null）与 evidence",
+              "text_transport.py profile → compare", "无特殊字符同条件基线对照"]),
 ]
 
 

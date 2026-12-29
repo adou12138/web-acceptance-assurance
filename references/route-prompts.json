@@ -145,6 +145,14 @@
       "expected_skill": "main",
       "expected_path": "主体工作流：把缺少测试账号记为阻塞与最小恢复动作，保留未验证缺口；不判需求歧义、不调用执行专项伪造证据，也不因此给出通过结论",
       "notes": "“待确认”描述的是测试条件而非需求歧义；缺少测试账号是真实阻塞，路由为 recover_or_record_gap"
+    },
+    {
+      "id": "R19",
+      "category": "特殊字符转译反馈对账",
+      "prompt": "开发说入口已经把特殊字符拦住了，但是导出的 Excel 里标题显示成 &amp;lt;、压缩包里文件夹名变成 %3C、联系人收到的消息是乱码，帮我继续复测",
+      "expected_skill": "main",
+      "expected_path": "主体工作流：读 text-transport-checks.md，先用 text_transport.py plan 按字符类别列出必测载体，再逐载体取 value（取不到填 null）跑 profile/compare；入口拦截通过不替代出口核对，未声明输出编码的载体先记需求可疑点，not_observed 与沉默面分账披露",
+      "notes": "反馈为“特殊字符在某出口显示成实体/乱码/被截断/丢失”；路由为 transport_consistency，不得只复测入口"
     }
   ]
 }

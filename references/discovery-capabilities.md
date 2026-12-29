@@ -29,6 +29,10 @@
 
 被测对象含 Agent/对话式交互或交付承诺时，另有 8 个机械脚本（触发时机、命令、消费节点与防误报要点在 `references/agent-interaction-checks.md` 单一登记，此处只列名防接线漂移）：`intent_probe.py`（自然意图 vs 明确要求对照）、`field_contract.py`（字段契约六类+跨载体结构）、`config_state_chain.py`（配置状态链与旧值冲突）、`reply_claims.py`（回复声明八类分账）、`link_closure.py`（链接业务可达闭环）、`rejection_guidance.py`（拒绝原因与引导一致性）、`semantic_clarify.py`（混合输入与澄清）、`media_promise.py`（媒体/内容承诺分层核查）；另有 `result_check.py` 可选 `table_structure`。同纪律：只披露不判定、按需选用、不因未跑自动降结论。
 
+## 三点六、多载体转译一致性核对（LH-ENC-01，v2.13.1-dev）
+
+输入含特殊字符且会多处输出时，另有 1 个机械脚本 `text_transport.py`（plan 按字符类别列必测载体、profile 以逆变换识别每个载体处于哪一层转译、compare 出分叉与沉默面；命令、产物与防误报要点在 `references/text-transport-checks.md` 单一登记，此处只列名防接线漂移），配合探针模板 P42 与载荷集 `string.transport_marker`。同纪律：只披露不判定；但与 Agent 类能力不同，**输入含特殊字符时本能力是必选而非按需**——声称覆盖该面却拿不出 plan/profile/compare 产物照批次门禁压"待核实"。
+
 ## 四、接线落点（本索引被谁指向）
 
 - `agents/web-acceptance-assurance.md` §六读取契约表、§十一批次结论门禁（**按需声明性**，非硬压）；

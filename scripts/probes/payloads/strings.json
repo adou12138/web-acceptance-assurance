@@ -51,6 +51,21 @@
       "id": "string.quote_html",
       "name": "单引号与 HTML 片段",
       "values": ["' OR 1=1 --", "<script>alert(1)</script>", "<img src=x onerror=alert(1)>", "\"><b>x</b>"]
+    },
+    {
+      "id": "string.entity_encoded",
+      "name": "预编码实体（用于核对出口是否多转一层）",
+      "values": ["&lt;b&gt;x&lt;/b&gt;", "&amp;lt;b&amp;gt;x&amp;lt;/b&amp;gt;", "&#60;b&#62;x&#60;/b&#62;", "&quot;q&quot; &apos;a&apos;"]
+    },
+    {
+      "id": "string.url_encoded",
+      "name": "URL 编码变体（一/二/三层）",
+      "values": ["%3Cimg%20src%3Dx%3E", "%253Cimg%2520src%253Dx%253E", "%25253Cimg%252520src%25253Dx%25253E", "a%0Ab", "a%250Ab", "%27", "%22", "%26"]
+    },
+    {
+      "id": "string.transport_marker",
+      "name": "多载体转译追踪标记（同一输入打全载体，出口分叉即可定位）",
+      "values": ["<T1> & \"T2\" 'T3' /T4 %T5 {T6}", "＜全角＞&amp;", "标题<T>-备注&\"'\""]
     }
   ]
 }

@@ -1,0 +1,18 @@
+﻿文件,动作,说明
+scripts/text_transport.py,新增,LH-ENC-01 机械脚本：plan/profile/compare，text-transport/1，stdlib，无业务词
+scripts/probes/payloads/strings.json,修改,新增 string.entity_encoded / string.url_encoded / string.transport_marker 三组载荷
+scripts/probes/registry.py,修改,VALID_TEMPLATES 扩到 P42；新增 P-41 探针指向 P42 与 transport_marker
+scripts/adversarial_data.py,修改,PLAYBOOK_TEMPLATES 扩到 P42
+references/probe-playbook.md,修改,A2 节新增 P42 多载体转译一致性模板；D 节两行回链 P42
+references/text-transport-checks.md,新增,单一映射索引：命令/产物/七类节点/防误报/来源
+references/route-prompts.json,修改,新增 R19 特殊字符转译反馈对账
+agents/web-acceptance-assurance.md,修改,读取契约加行；第四节新增第 13 条能力；第八节判路表加行并同步 19 条；第十一节加转译门禁
+references/discovery-capabilities.md,修改,新增三点六节
+references/execution-evidence.md,修改,载体证据补第 ⑥ 条
+references/methodology.md,修改,特殊字符输入落到载体维度
+README.md,修改,计数 75→76 脚本、35→36 references；登记两个新文件
+tests/test_history_1037999_xss_replay.py,新增,X01~X18 脱敏回放 23 项，经真实 CLI 入口消费
+docs/samples/20261229/*.csv,新增,追溯表与修改文件清单
+docs/SYNC-NOTES.md,修改,变更记录 v2.13.1-dev LH-ENC-01
+references/self-check.md,修改,交付前自检补第 21 问：转译一致性 plan/profile/compare 三件产物检查
+references/runbook-gates.md,修改,§5.1 接入 LH-ENC-01 三节点附加检查（规划/首批执行/交付前）

@@ -199,6 +199,8 @@
 
 **Agent 对象交互节点的附加检查（LH-AGENT，v2.13.1-dev）**：被测对象含 Agent/对话式交互时，三个固定节点各加一项——规划收尾：字段契约六类归档（`field_contract.py classify`，`unassigned_fields` 归零或说明）+ 自然意图探针计划（`intent_probe.py plan`）；首批执行完成：Agent 完整回复经 `reply_claims.py register` 拆段核对未纳入计划的声明，新发现走 closed_loop；交付前：附加声明、旧值冲突、链接闭环、媒体承诺各产物（`reply_claims`/`config_state_chain`/`link_closure`/`rejection_guidance`/`media_promise`）随交付披露，已识别承诺、已验证范围、未验证内容及原因逐项对账。命令与消费节点见 `references/agent-interaction-checks.md`；产物只披露不判定，缺口按本表既有口径压上限。
 
+**输入含特殊字符时的附加检查（LH-ENC-01，v2.13.1-dev）**：被测输入含 `< > & " ' / \ %` 或换行等特殊字符且会多处输出时，三个固定节点各加一项——规划收尾：`text_transport.py plan` 的 `required_carrier_kinds` 全部进观测清单，"不测"须逐类写理由；首批执行完成：每个载体有 `profile` 观测（取不到填 `null`，不得从清单消失）；交付前：`compare` 的 `silent_carriers` 与 `not_observed_kinds` 分两栏披露，`within_allowed=false` 的载体走缺陷候选、`null`（未声明）走需求可疑点。命令与产物见 `references/text-transport-checks.md`；产物只披露不判定，缺口按本表既有口径压上限。
+
 **证据绑定口径（防文件名自证）**：用例"已测"只认台账 `FINISH`（`PASS`/`FAIL` + 证据存在且 sha256 一致）或独立探索记录（同样绑定证据）；证据文件名命中、文件存在、命令受理均不单独构成已测。未走 `execution_ledger` 的补测（如单条命令探索）写入 `--exploration-records` JSONL（`record_id`/`command`/`status`/`evidence`），不冒充 51 条回归用例的 attempt。
 
 **台账可信与未查披露（v2.7.2）**：`events.jsonl` digest 链不可验（断链/篡改/无链）记 gap，`--enforce` 失败，不得降级出"对账通过"；对账输出 `checks`/`not_checked` 列出未执行的检查面（对应输入未提供）。去向映射严格要求值 ∈ {展示,合并,排除}：展示/合并须有存在于问题表的目标，排除须写理由；`scope-corrections` 的 `to` 若为 `cases.json` 内另一用例，attempt 转入该用例重算 `corrected` 成绩（否则按移出回归处理）。
