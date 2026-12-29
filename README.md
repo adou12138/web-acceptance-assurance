@@ -100,7 +100,7 @@
 - `references/source-comparison.md`：来源专家融合对照。
 - `references/runbook-gates.md`：三阶段与门禁的操作手册（放行协议、台账字段、对账口径、失败处置），主提示词瘦身后操作细节都在这里，按需读。
 - `references/requirement-challenge.md`：需求层的八个质疑角度（口径矛盾、同类模块对照、未定义边界、权限矩阵、文案承诺、零记录与不适用、需求完备性差集检查、字符保真 vs 安全拦截边界冲突），每角度给"去哪里找反例"；规格冲突在 `review-result.json` 的 `spec_conflicts[]` 登记并在 `pending[]` 同步高优先级待确认。
-- `references/self-check.md`：开工 7 问 / 交付 8 问 + v1.56 补问 8 条 + v2.7.1 对账补问 4 条（v2.7.2 评审修复，共 27 问），把既有规则的触发点固定在建台账与出报告两处，答不上来按既有口径压档。
+- `references/self-check.md`：开工 7 问 / 交付 8 问 + v1.56 补问 8 条 + v2.7.1 对账补问 5 条（v2.7.2 评审修复；含 LH-ENC-01 第 21 问，共 28 问），把既有规则的触发点固定在建台账与出报告两处，答不上来按既有口径压档。
 - `references/agent-interaction-checks.md`：Agent 对象交互与承诺核对（LH-AGENT-01~09）的单一映射索引——九个施工项→脚本→主链节点、七类执行节点接入要求与防误报要点。
 - `references/text-transport-checks.md`：多载体特殊字符转译一致性核对（LH-ENC-01）的单一映射索引——plan/profile/compare 三子命令、十二类载体与十三层转译枚举（含 trimmed/json_escaped）、七类执行节点接入要求与防误报要点；源于 TAPD 1037999 反射型 XSS 整改漏测清单。
 - `references/discovery-capabilities.md`：7 项运行期发现能力的单一调用索引（`gap_audit`/`mutation_relations`/`pair_execution`/`independence_register`/`resource_leak`/`exploration_expand`/`variant_leads`）——命令、产物、消费方、按需选用与等价物关系。

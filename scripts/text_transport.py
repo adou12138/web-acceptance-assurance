@@ -255,13 +255,13 @@ def profile_one(source: str, obs: dict) -> dict:
         t = "empty"
     elif v != source and v.strip() == source.strip():
         t = "trimmed"
+    elif _is_json_escaped(v):
+        t = "json_escaped"
     elif source.startswith(v) and len(v) < len(source):
         t = "truncated"
     elif v.startswith(source) and len(v) > len(source):
         t = "other"
         rec["notes"].append("观测值比原文更长：可能是追加了后缀或发生了编码")
-    elif _is_json_escaped(v):
-        t = "json_escaped"
     elif re.sub(stripped_rx, "", source) == re.sub(stripped_rx, "", v) and v != source:
         t = "stripped"
     else:
@@ -272,6 +272,8 @@ def profile_one(source: str, obs: dict) -> dict:
     rec["missing_segments"] = _missing_segments(source, v) if t != "identity" else []
     if t == "fullwidth":
         rec["notes"].append("若差异仅为全角/半角空格（U+3000），核对需求是否视为转译")
+    if t == "trimmed":
+        rec["notes"].append("首尾空白被裁剪：核对需求是否声明首尾空白裁剪")
     if t == "html_escaped_twice":
         rec["notes"].append("双重转义：输出层多转了一次，用户会直接看到 &lt; 等字样")
     if t == "truncated":

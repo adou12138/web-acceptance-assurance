@@ -96,12 +96,12 @@ class TransportReplayBase(unittest.TestCase):
         self.assertEqual(rc, 0)
         return rc
 
-    def _profile(self, name, observed, allowed=None):
+    def _profile(self, name, observed, allowed=None, source=SRC):
         doc = {"observed": observed}
         if allowed:
             doc["allowed_transforms"] = allowed
         out = self.dir / f"{name}.profile.json"
-        self._run(["profile", "--source", SRC, "--observed",
+        self._run(["profile", "--source", source, "--observed",
                    self._write(f"{name}.obs.json", doc), "--out", str(out)])
         return json.loads(out.read_text(encoding="utf-8")), str(out)
 
@@ -315,11 +315,22 @@ class PlanDisciplineReplays(TransportReplayBase):
         rep, _ = self._profile("enc", [{"carrier_id": "api", "kind": "api_output",
                                         "value": SRC.replace('"', '\\"'), "evidence": "e/api.json"}])
         self.assertEqual(self._transform(rep, "api"), "json_escaped")
-        rep, _ = self._profile("trim", [{"carrier_id": "p", "kind": "display",
-                                         "value": SRC, "evidence": "e/p.png"}], )
-        # 用带首尾空白的原文验证 trimmed
-        rec = tt.profile_one(" " + SRC + " ", {"carrier_id": "p", "kind": "display", "value": SRC})
-        self.assertEqual(rec["transform"], "trimmed")
+        # 原文以反斜杠结尾时 JSON 转义会以原文为前缀，不能被"更长"分支先截走
+        rep, _ = self._profile(
+            "enc_bs",
+            [{"carrier_id": "api", "kind": "api_output", "value": "a\\\\", "evidence": "e/api.json"}],
+            source="a\\",
+        )
+        self.assertEqual(self._transform(rep, "api"), "json_escaped")
+        # 经真实 CLI 入口验证 trimmed，并核对提示语
+        rep, _ = self._profile(
+            "trim",
+            [{"carrier_id": "p", "kind": "display", "value": SRC, "evidence": "e/p.png"}],
+            source=" " + SRC + " ",
+        )
+        trim_rec = {c["carrier_id"]: c for c in rep["carriers"]}["p"]
+        self.assertEqual(trim_rec["transform"], "trimmed")
+        self.assertTrue(any("首尾空白" in note for note in trim_rec["notes"]))
 
     def test_usage_errors(self):
         with self.assertRaises(tt.UsageError):
