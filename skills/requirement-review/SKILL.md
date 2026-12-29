@@ -17,6 +17,7 @@ description: 砺衡专家包内 skill：需求评审。收到需求文档/正文
 | 输出 | `review-result.json`（唯一事实源；可选 `visual_evidence[]` 登记原型图证据）+ `requirement-issues.json`（必填伴随文件，显式声明；空数组表示已审阅无疑点）+ `review-summary.md`（`render_review.py` 渲染的派生视图） |
 | 不适用 | 不评产品价值、不润色、**不打分不评级**；材料不足的维度记 `not_reviewed` 并写明缺什么 |
 | 写入 | 只写 `review-result.json`；`review-summary.md` 一律由脚本渲染，**不手工写、不口头补充** |
+| 交付边界 | **单项任务按原范围交付；完整验收返回主流程，不向用户请求继续，不代替主流程宣布阶段完成。** 完整验收时交回评审事实与疑点文件（`review-result.json`、`requirement-issues.json`）；主流程立即消费，不能只展示摘要；缺失字段可由已有材料修复的先修复 |
 
 ## 流程
 

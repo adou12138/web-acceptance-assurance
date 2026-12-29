@@ -1,6 +1,6 @@
 # 三阶段执行闸门（规划 → 采集 → 裁决，跨会话）
 
-把一次测试拆成三段执行，**阶段之间要停会话、换会话**，在新会话里由用户确认后继续。目的不是流程好看，而是三件实事：
+**gated 模式**下把一次测试拆成三段执行，**阶段之间要停会话、换会话**，在新会话里由用户确认后继续；只读 autonomous 路径沿用 `phase_gate.py` 实际条件：`init --mode autonomous` 后 `submit` 即放行，单会话跑完，不 checkpoint、不 resume、不需确认码。目的不是流程好看，而是三件实事：
 
 1. 把"规划质量"和"判定质量"压在强推理模型，"点、填、读"交给快模型——**换会话才谈得上换模型**；
 2. 用机械手段禁止采集环节越界下结论；
@@ -18,7 +18,7 @@
 | 路由表依据的是外部对比数据 | "GPT-6.1-Sol medium 领先 33.5 分""GLM 约 2.3 倍速 / $0.41 每任务"等数值来自需求方陈述，本包无独立来源 | 只作为**选型建议**写进路由表，不作判据、不进报告结论 |
 | 采集环节的"不判定"只能机械拦一部分 | 脚本可拦判定字段与 PASS/FAIL 枚举，但拦不住把判定写进自然语言观察文本（如"看起来功能正常"） | 键名/枚举机械拦截 + 文档纪律双管；**如实标注该盲区**，不宣称"已杜绝误判" |
 | 阶段切分与自适应探索有张力 | 采集期发现新风险面时，严格执行“计划不可变”会扼杀探索 | 提供**修订申请**通道（`amend` → 用户批准），批准前不得出裁决；不许静默扩写计划 |
-| “停会话、新开会话”不是脚本能执行的动作 | 脚本只能要求“换一个会话标识”，停会话与新开会话只能由人完成 | 交接包显式输出“操作步骤（必须由用户完成）”；`resume` 机械要求新会话标识且从未使用过；**如实声明**确认码防误操作不防伪造 |
+| “停会话、新开会话”不是脚本能执行的动作（gated） | 脚本只能要求“换一个会话标识”，停会话与新开会话只能由人完成 | 交接包显式输出“操作步骤（必须由用户完成）”；`resume` 机械要求新会话标识且从未使用过；**如实声明**确认码防误操作不防伪造。只读 autonomous 路径不 checkpoint/resume，不套用本行 |
 
 ## 1. 三阶段定义
 
@@ -28,7 +28,9 @@
 | `execute` | 批量执行与状态采集 | `fast`（建议 GLM-5.3-Flash high） | **S2（新会话）** | 执行轨迹：每步页面快照、网络响应、控制台日志、元素状态、证据路径 | `plan` 已 done + 新会话 `resume` 成功 | 批次闭环、采集记录合规、下一阶段已 submit、已 checkpoint |
 | `adjudicate` | 结果裁决与缺陷分类 | `strong-reasoning`（建议 GPT-6.1-Sol medium） | **S3（新会话）** | 产品缺陷/环境故障/测试步骤问题/需求问题的分类与证据等级 | `execute` 已 done + 新会话 `resume` 成功 | 裁决条目合规、缺陷登记、已 checkpoint |
 
-阶段与既有工作流程的映射：阶段一 ↔ 工作流程 1–3；阶段二 ↔ 工作流程 3–4；阶段三 ↔ 工作流程 4–6。**步骤是动作清单，阶段是放行边界与会话边界**——动作可以在同一阶段内反复，跨阶段必须结束当前会话、由用户在新会话确认。
+上表的执行会话、进门与准出条件均按 gated 描述；只读 autonomous 路径三阶段均在 S1 单会话推进，`submit` 即放行下一阶段，不要求 checkpoint、新会话、确认码与 resume，收尾按 `complete`/`verify` 的既有规则执行。
+
+阶段与既有工作流程的映射：阶段一 ↔ 工作流程 1–3；阶段二 ↔ 工作流程 3–4；阶段三 ↔ 工作流程 4–6。**步骤是动作清单，阶段是放行边界与会话边界**——动作可以在同一阶段内反复，阶段内不因常规步骤停等确认；gated 模式下跨阶段必须结束当前会话、由用户在新会话确认，只读 autonomous 路径按脚本实际条件单会话推进。
 
 ### 1.1 统一交付入口
 
@@ -40,7 +42,7 @@
 
 ## 2. 放行协议：停会话 → 新会话确认（机械，不靠口头）
 
-状态机：`pending → awaiting_approval → approved → in_progress → done`，另有 `rejected`。会话维度另有两个字段：`active_session`（状态当前持有者）与 `awaiting_session_for`（交接未消费时指向待续跑阶段）。
+状态机：`pending → awaiting_approval → approved → in_progress → done`，另有 `rejected`。会话维度另有两个字段：`active_session`（状态当前持有者）与 `awaiting_session_for`（交接未消费时指向待续跑阶段）。本节规则适用于 gated 模式；只读 autonomous 路径按第 1 节与脚本实际条件执行，不套用 checkpoint/resume。
 
 ### 2.1 一个阶段的标准动作序列
 
@@ -102,6 +104,7 @@ python scripts/phase_gate.py check-verdict <state> \
 - **未 `resume` 不得 `start`**（规划阶段由 `init` 放行）。不允许"边做边等同意"。
 - **前一阶段未 `done` 不得提交下一阶段**；`checkpoint` 必须先把下一阶段 `submit` 好（末阶段除外），否则交接包没有明确的下一步。
 - **`resume` 是跨会话唯一入口**，且必须满足四条：`--session` 与交接会话**不同**；该标识**从未使用过**；`--user-confirm` 含交接确认码；交接包未被消费（`consumed=false`）。
+- **每次交接只给一次完整恢复指引**：`checkpoint` 生成的交接包（`handoff/handoff-<phase>.md` 与 JSON）及其中确认文本是唯一完整指引；有效 `resume` 后直接开始该阶段工作，不再询问是否继续。恢复失效时（确认码不符、会话标识重复或与交接会话相同、交接包已消费、状态不匹配等）脚本拒绝并告知具体原因，按既有回退协议处理（`reject` 或重新 `submit`/`checkpoint` 生成交接），不手改确认码、不伪造放行、不新增模式取值。
 - **交接点可以驳回**：用户在新会话不满意交接产物，可直接 `reject --session <新会话>`，无需先 resume。
 - **状态单写者**：`active_session` 之外的会话调任何推进命令一律拒绝（"无权操作"）。会话交替改同一份状态被机械禁止。
 - 放行人、放行时间、放行依据三者缺一，`approve` / `resume` 拒绝。
@@ -152,7 +155,7 @@ python scripts/phase_gate.py amend phase-state.json --phase plan --by tester \
 
 **诚实边界（必须写进报告，不得夸大）**：
 
-- 确认码存在状态文件里，能读文件的智能体理论上可以自行填入。它防的是**误操作与蒙混**，不是防有意伪造——那等同伪造哈希链，脚本在无签名密钥前提下无法证明"这行字确实是人打的"。真正的控制点是：**停会话与新开会话这两个动作只能由人做**，放行记录进报告供人核对，被检出的状态不得"修好再用"。
+- 确认码存在状态文件里，能读文件的智能体理论上可以自行填入。它防的是**误操作与蒙混**，不是防有意伪造——那等同伪造哈希链，脚本在无签名密钥前提下无法证明"这行字确实是人打的"。gated 模式下真正的控制点是：**停会话与新开会话这两个动作只能由人做**，放行记录进报告供人核对，被检出的状态不得"修好再用"；autonomous 的放行如实标 `by: executor` / `verified: false`。
 - 哈希链能检出朴素手工改写，检不出"拿脚本按格式重算整条链"的伪造。
 - 本包不能切换模型，只核对声明的模型类别（见第 5 节）。
 
@@ -179,7 +182,7 @@ python scripts/phase_gate.py amend phase-state.json --phase plan --by tester \
 
 **收尾消费**：`complete execute --collection <records.jsonl>` 把上述禁令接入执行阶段收尾——有违规即拒绝收尾（修正后再交）。三态口径：提供且合规记 `provided`；文件为空（0 条记录）记 `empty`，与 `not_provided` 同样在裁决终检压「待核实」并留痕（空清单不构成"已校验通过"）；收尾未提供记 `not_provided`，保留受限交付能力。旧批次状态文件无该字段时按原契约披露，不拒绝。
 
-**漏交的补正入口**：采集缺口属 downgrade 档（B1 起允许受限交付、结论上限压「待核实」），而 `complete` 只能调一次——漏交必须能用 `revise execute --collection <records.jsonl>` 补登，否则补正无门。**`--collection` 补正必须带 `--note` 写明依据（B3）**：该入口无需人工放行即可解除采集缺口，note 连同 `{auto: true, basis}` 写进 history 留痕供人核对——**不防有意伪造**，防线是停会话/新开会话这两个人工控制点；不占用 `approval`（后者只记人工放行）。补正走与 `complete` 同一套 `scan-collection` 校验（脏记录照拒、空文件照记 `empty`），只解除「采集未校验」这一档缺口，不改变 attack/exploration 各自算出的上限。交接包的 `pending_inputs` 会点名该缺口并给出补正命令（`remedy` 文案与 `check-verdict` 输出的 `limitations[].remedy` 同源，单一注册表 `REASON_POLICY` 承担）。裁决语义口径（`phase-verdict-check/2`）：`verdict_allowed` 仅由 block 档决定（阶段未完成/未批范围变更/交接未消费）；缺证据类缺口（attack/exploration/采集/假设/回归/路由误配）允许出具结论但上限压「待核实」，`blocking_reasons` 与 `limitations[]`（code/message/remedy/needs_human）分账呈现。
+**漏交的补正入口**：采集缺口属 downgrade 档（B1 起允许受限交付、结论上限压「待核实」），而 `complete` 只能调一次——漏交必须能用 `revise execute --collection <records.jsonl>` 补登，否则补正无门。**`--collection` 补正必须带 `--note` 写明依据（B3）**：该入口无需人工放行即可解除采集缺口，note 连同 `{auto: true, basis}` 写进 history 留痕供人核对——**不防有意伪造**，gated 下防线是停会话/新开会话这两个人工控制点，autonomous 路径按脚本实际约束留痕；不占用 `approval`（后者只记人工放行）。补正走与 `complete` 同一套 `scan-collection` 校验（脏记录照拒、空文件照记 `empty`），只解除「采集未校验」这一档缺口，不改变 attack/exploration 各自算出的上限。交接包的 `pending_inputs` 会点名该缺口并给出补正命令（`remedy` 文案与 `check-verdict` 输出的 `limitations[].remedy` 同源，单一注册表 `REASON_POLICY` 承担）。裁决语义口径（`phase-verdict-check/2`）：`verdict_allowed` 仅由 block 档决定（阶段未完成/未批范围变更/交接未消费）；缺证据类缺口（attack/exploration/采集/假设/回归/路由误配）允许出具结论但上限压「待核实」，`blocking_reasons` 与 `limitations[]`（code/message/remedy/needs_human）分账呈现。
 
 ## 4. 阶段三纪律：只依据实际观察裁决
 
@@ -253,7 +256,7 @@ execution_ledger.verdict_ceiling
 | 错误 | 后果 | 正确做法 |
 |---|---|---|
 | 采集阶段顺手写“通过/失败” | 快模型的误判直接变成结论，方案的核心收益被抵消 | 只记 `observed` 与 `collection_state`，判定留到裁决阶段 |
-| 在同一个会话里连续做两个阶段 | 换不了模型，规划/裁决质量前提不成立 | 每阶段结束 `checkpoint` → 停会话 → 新会话 `resume` |
+| （gated）在同一个会话里连续做两个阶段 | 换不了模型，规划/裁决质量前提不成立 | 每阶段结束 `checkpoint` → 停会话 → 新会话 `resume`（只读 autonomous 路径按脚本条件单会话推进） |
 | 交接后忘了把确认文本发回新会话 | `resume` 因缺确认码被拒（rc=2），流程停住 | 打开 `handoff/handoff-<phase>.md`，把 `text` 代码块里那段原样发出 |
 | 用同一个会话标识接两个阶段 | 被拒：“必须换会话”或“已使用过” | 每个阶段用新的会话标识（SESS-1/2/3…） |
 | 路由不符但不说 | 假设（规划强模型）不成立，结论可信度虚高 | `ack-routing` 记录误配理由，并在报告“范围限制”中披露 |

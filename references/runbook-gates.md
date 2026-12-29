@@ -21,7 +21,7 @@
 
 ### 三阶段执行闸门（规划 → 采集 → 裁决；阶段之间停会话、换会话）
 
-一次测试按三段执行，**每段结束必须收尾并结束当前会话；下一段只能在用户新开的会话里继续**，不得在同一会话内确认后推进。机械状态机为 `scripts/phase_gate.py`（状态文件 `<task>/phase-state.json`），协议与盲区见 `references/phase-workflow.md`：
+**gated 模式**下一次测试按三段执行，**每段结束必须收尾并结束当前会话；下一段只能在用户新开的会话里继续**，不得在同一会话内确认后推进；只读 autonomous 路径沿用 `phase_gate.py` 实际条件（`init --mode autonomous` 后 `submit` 即放行，单会话跑完，不 checkpoint、不 resume）。机械状态机为 `scripts/phase_gate.py`（状态文件 `<task>/phase-state.json`），协议与盲区见 `references/phase-workflow.md`：
 
 | 阶段 | 名称 | 路由类别（声明+核对，非自动切换） | 执行会话 | 产出 |
 |---|---|---|---|---|
@@ -29,17 +29,19 @@
 | `execute` | 批量执行与状态采集 | `fast`（建议 GLM-5.3-Flash high） | **S2（新会话）** | 执行轨迹：页面快照、网络响应、控制台日志、元素状态、证据；**收尾必交 `attack_coverage` 结论** |
 | `adjudicate` | 结果裁决与缺陷分类 | `strong-reasoning`（建议 GPT-6.1-Sol medium） | **S3（新会话）** | 缺陷/环境故障/测试步骤问题/需求问题的分类与证据等级 |
 
-- **跨会话放行协议**：阶段做完 → `complete` → `submit` 下一阶段（说明下一步要采/要裁什么）→ `checkpoint` 生成交接包并**要求结束本会话** → 用户新开会话（切换模型）→ 把交接包里的确认文本原样发出 → `resume --session <新会话> --user-confirm "<原文>"` → `start`。未 `resume` 不得 `start`；`resume` 要求新会话标识与交接会话不同且从未使用过、确认文本含交接确认码、交接包未被消费。
+上表的执行会话与阶段交接按 gated 描述；只读 autonomous 三阶段在同一会话推进，不 checkpoint、不 resume、不需确认码。
+
+- **gated 跨会话放行协议**：阶段做完 → `complete` → `submit` 下一阶段（说明下一步要采/要裁什么）→ `checkpoint` 生成交接包并**要求结束本会话** → 用户新开会话（切换模型）→ 把交接包里的确认文本原样发出 → `resume --session <新会话> --user-confirm "<原文>"` → `start`。未 `resume` 不得 `start`；`resume` 要求新会话标识与交接会话不同且从未使用过、确认文本含交接确认码、交接包未被消费。
 - **同会话放行不是正路**：legacy `approve` 保留兼容，但记 `same_session`，`check-verdict` 与台账一律把结论上限压"待核实"——同会话换不了模型，也失去"人真正看过交接包"的独立性。**不得用同会话放行冒充跨会话交接**。
 - **状态单写者**：`active_session` 之外的会话调任何推进命令一律被拒；交接未消费时旧会话不得继续推进。交接点上用户可以直接 `reject`（新会话驳回），无须先 resume。
 - **放行人不得为智能体身份**（自授放行等于取消人工闸门）；状态文件带历史哈希链与摘要（含 `sessions`/`active_session`/`awaiting_session_for`），手工改写会被检出并拒绝沿用——检出后必须由用户重新放行，不得"改回去再用"。
 - **采集阶段只采集不判定**：记录禁带 `verdict`/`conclusion`/`severity`/`defect`/`classification` 等判定字段（**含任意嵌套层**——`scan_collection_records` **迭代遍历完整子树**，不做深度截断（对象身份去重只防循环引用）；`observed`/`lead` 值内藏裁决字段同样被拒），`collection_state` 只许 `collected`/`blocked`/`not_run`/`skipped`/`partial`，`collected` 必附证据路径（`scan-collection` 机械校验）。缺 `id` 或身份键在文件内重复**不在采集层出声**（采集入口放行口径固定，不因身份键诊断扩张）；身份键诊断只在裁决归因层：重复身份键被 `evidence_refs` 引用时按 `evidence_ambiguous_id` 阻断，历史 `record_id` 形态按兼容输入可归因。发现新风险线索记 **`lead`**（只含 `suspicion`/`basis`/`where`——校验器实际读的键，不用 `new_lead`）并走 `amend` 修订申请，**不得静默扩写计划**。台账每条须标 `path_type`/`surf_id`/`method`/`oracle_source`/`discovery_mode`，否则 `attack_coverage.py` 报缺口。
 - **关键交互做动作级观察采集**：提交/删除/审批/支付等写操作与状态迁移前后，产出 `OBS-ACT-` 采集记录（`collection_state`/`action_id`/`before`/`after`/`observed.network`/`evidence_paths`/`lead`/`blind_spot`），随 `--collection` 一起过 `scan-collection`；字段契约见 `references/exploration-runtime.md`「动作级观察采集」。**两条正交数据流不得互喂**：浏览器观察器 JSON 走 `observation_bridge` 出 NOT_RUN 探索草稿（路径 A），`OBS-ACT-` 采集记录走裁决回链 `EXP/TC/RUN`（路径 B）——不能把 OBS 记录喂给桥接，桥接也不代 OBS 落账。导航前未能安装观察钩子时记 `blind_spot`，不得声称覆盖初始加载异常。
 - **修订申请分两类，处置相反**（契约单一事实源 `scripts/amendment_class.py`，`phase_gate` 与台账共用同一判定）：**固定授权范围内的只读观察**（`readonly_lead`，须 `scope`/`environment`/`role`/`allowed_actions`/`no_state_change` 五项凭据齐备**且类型取值合格**——`no_state_change` 必须是布尔 `true`，`allowed_actions` 必须是非空字符串数组，其余三项须为非空白字符串）**登记后即可继续**，不阻断推进；收尾对账中若其 `linked_records` 关联到写台账的 `caution`/`danger` 写记录才压待核实，写台账缺失或未显式关联条目时只披露、不压档；**范围变更**（`scope_change`：新增写入、角色或权限扩展、环境变更、超预算、属性未知、凭据不全）**先批后动**，`start`/`checkpoint`/`resume`/`check-verdict` 四处一致阻断。`path_type`、HTTP 方法、"未看到写操作"单独都不是只读凭据；不传声明一律从严按 `scope_change` 处理。只读登记的放行记在 `auto_approval`（`auto: true` + 判定依据），**不占用 `approval`**——后者只记人工放行。
-- **采集收尾必交攻击覆盖结论**：`phase_gate.py complete --phase execute --attack-coverage <attack_coverage.json>`。缺失或密度/判据独立性不达标，属 downgrade 档：允许出具受限结论，上限压"待核实"，不得写"通过"（`phase-verdict-check/2`：block 档——阶段未完成/未批范围变更/交接未消费——才拒绝出具结论）。这是防“154 项全量逐项却零新发现”的机械卡口。**同时必交采集合规**：`--collection <records.jsonl>`（本轮采集记录，含判定字段即拒绝收尾；空文件记 `empty`）。漏交后补救入口为新会话 `revise execute --collection`——交接包会点名该缺口，`check-verdict` 输出的 `limitations[].remedy` 给同一份补正命令（单一注册表，不各处手写）。
+- **采集收尾必交攻击覆盖结论**：`phase_gate.py complete --phase execute --attack-coverage <attack_coverage.json>`。缺失或密度/判据独立性不达标，属 downgrade 档：允许出具受限结论，上限压"待核实"，不得写"通过"（`phase-verdict-check/2`：block 档——阶段未完成/未批范围变更/交接未消费——才拒绝出具结论）。这是防“154 项全量逐项却零新发现”的机械卡口。**同时必交采集合规**：`--collection <records.jsonl>`（本轮采集记录，含判定字段即拒绝收尾；空文件记 `empty`）。漏交后补救入口为 `revise execute --collection`（gated 下按既有交接/会话规则执行，autonomous 单会话按脚本实际条件执行）；gated 交接包会点名该缺口，`check-verdict` 输出的 `limitations[].remedy` 给同一份补正命令（单一注册表，不各处手写）。
 - **裁决阶段诚实性规则**：只依据页面实际呈现的状态判定；页面缺失/加载失败/被拦截/超时一律按"未观察到"记账；**禁止用脚本、桩或重放补全缺失的页面行为后计为通过**；产品缺陷须 E1 证据且 `page_observed=true`（`check-adjudication` 机械校验）。
 - **模型路由的能力边界**：本包不能切换模型，只做"声明实际模型类别 + 与路由表核对"。不符时结论上限压"待核实"，除非用 `ack-routing` 记录误配理由并在报告"范围限制"中披露——不得宣称已实现自动路由。换模型靠的是**换会话**，不是脚本。
-- **诚实边界**：确认码存在状态文件里，能读文件的智能体理论上可自行填入，它防的是误操作与蒙混、不防有意伪造；真正不可替代的控制点是"停会话、新开会话"这两个只有人能做的动作，以及放行记录进报告供人核对。不宣称防伪造已完备。
+- **诚实边界（gated）**：确认码存在状态文件里，能读文件的智能体理论上可自行填入，它防的是误操作与蒙混、不防有意伪造；真正不可替代的控制点是"停会话、新开会话"这两个只有人能做的动作，以及放行记录进报告供人核对。不宣称防伪造已完备；autonomous 的放行按脚本如实标 `by: executor` / `verified: false`。
 - 建台账时传 `--phase-state` 把阶段状态并入 `gate_precondition`；不传则**留痕并压结论上限"待核实"**（不是拒绝建账），且该缺口须在报告中写明未做阶段校验。走三阶段流程时阶段完整性由 `phase_gate` 承担，台账不重复索要。
 - **任何新任务在开始规划前必须先 `phase_gate.py init`**；未建阶段状态文件即视为未走闸门，报告须明写"未走三阶段闸门"并把结论上限压"待核实"——不得靠"没建就不检查"绕过。
 
@@ -81,14 +83,14 @@
 
   转换规则：`id` 由 `EXP-` + 原记录 ID 派生并保证唯一；`status` 只从既有结论映射（`held→PASS`、`broken→FAIL`、`blocked→BLOCKED`、`not_run→NOT_RUN`），不得把未执行的写成 PASS；`evidence_paths` 必须是存在的本地绝对路径；`attribute_rulings` 逐类裁定，六类必选属性（security/compatibility/content/visual/usability/accessibility）不适用时写明理由。确实无法执行时走新会话 `phase_gate.py revise execute --exploration <json>` 或 `--waiver` 显式留痕，不伪造清单。
 
-**阶段收尾时向用户的固定交付（不得省略）**：①交接包路径 `handoff/handoff-<phase>.md`；②下一阶段建议模型；③**用户需在新会话原样发出的确认文本**（含确认码）；④本阶段产物清单与遗留缺口（`execute` 阶段另附 `attack_coverage.json` 与其中的缺口清单）。用户据此停会话、换模型、开新会话。
+**gated 阶段交接时向用户的固定交付（不得省略）**：①交接包路径 `handoff/handoff-<phase>.md`；②下一阶段建议模型；③**用户需在新会话原样发出的确认文本**（含确认码）；④本阶段产物清单与遗留缺口（`execute` 阶段另附 `attack_coverage.json` 与其中的缺口清单）。用户据此停会话、换模型、开新会话。只读 autonomous 路径不 checkpoint，按脚本实际条件直接完成各阶段并交付结论。
 
 ## 2. 三跳进门条件与交接路径
 
 | 跳 | 进门条件（机械） | 交接产物（标准路径） | 完成后主动引导 |
 |---|---|---|---|
-| 1 需求评审 | 收到需求正文/文档（载荷检查通过） | `<task>/review-result.json`（review_check 通过）＋`requirement-issues.json`（必填伴随文件，空数组也须显式提供） | 报告 blocking/待确认/go_ahead 摘要，并提示“下一步：用例生成（确认 go_ahead 范围）” |
-| 2 用例生成 | `review-result.json` 存在且 review_check 通过 | `<task>/cases-<short>.json`（case_data.validate 零 error + 门禁无 failed） | 报告门禁结果与可执行范围，提示“下一步：执行（需页面 URL 与本轮授权）” |
+| 1 需求评审 | 收到需求正文/文档（载荷检查通过） | `<task>/review-result.json`（review_check 通过）＋`requirement-issues.json`（必填伴随文件，空数组也须显式提供） | 报告 blocking/待确认/go_ahead 摘要；**单项到此交付**并提示“下一步：用例生成（确认 go_ahead 范围）”；**完整验收由主流程直接消费评审产物进入用例设计**，不请求用户确认是否继续 |
+| 2 用例生成 | `review-result.json` 存在且 review_check 通过 | `<task>/cases-<short>.json`（case_data.validate 零 error + 门禁无 failed） | 报告门禁结果与可执行范围；**单项到此交付**并提示“下一步：执行（需页面 URL 与本轮授权）”；**完整验收由主流程继续后续规划与阶段交接**，不请求用户确认是否继续（仅缺授权/环境等真实阻塞时一次说明） |
 | 3 用例执行 | cases 门禁无 failed（机械校验），探索清单已初始化并允许含 NOT_RUN 候选 | 台账/证据/报告（statistics 为准） | 报告结论上限与未执行原因 |
 
 **第 3 跳机械校验**：`python scripts/execution_ledger.py init <workspace> <cases> <context> <round_id> --batches <batches.json> --gate-report <gate 报告>`。批次未全 done / 门禁 fail 时**拒绝建台账**（退出码 2）；baseline 记 `gate_precondition`。**不传**这两个参数时**不拒绝建账**，但逐项留痕（`baseline.missing_inputs`）并把结论上限压"待核实"，报告中须写明未做跳间校验。走三阶段流程时，未单独提供的 `batches`/`gate_report`/`attack_coverage` 记入 `baseline.delegated_inputs`——不压上限（职责已由 phase_gate 承担），但首屏必须写明"未单独提供、由三阶段闸门承担"，**不得概括成"均已提供"**。旧基线没有 `gate_inputs_present` 时按 `gate_precondition` 的判定结果回退推导，既不误报"未提供"，也不抹平真实缺口。exploration gate 是**批次结论门禁**，不是执行前门禁——它依赖执行期才产生的 `EXP-TRAV-` 条目，执行前不可能就绪。
@@ -215,7 +217,7 @@
 
 ## 工作流程
 
-三阶段闸门是**放行边界与会话边界**，下列六步是**动作清单**：阶段一 ↔ 步骤 1–3（规划与用例生成），阶段二 ↔ 步骤 3–4（执行与采集，只记录不判定），阶段三 ↔ 步骤 4–6（裁决、闭环与交付）。动作可在阶段内反复；跨阶段必须结束当前会话，由用户在新会话确认后继续。
+三阶段闸门是**放行边界与会话边界**，下列六步是**动作清单**：阶段一 ↔ 步骤 1–3（规划与用例生成），阶段二 ↔ 步骤 3–4（执行与采集，只记录不判定），阶段三 ↔ 步骤 4–6（裁决、闭环与交付）。动作可在阶段内反复；动作结束先检查下一可执行项，授权范围内有独立动作就继续执行，质量校验失败按现有规则修正并复验，无进展则隔离，不能要求用户选择是否继续。未知写入结果先查状态，不盲重试。gated 模式下跨阶段必须结束当前会话，由用户在新会话确认后继续；只读 autonomous 路径沿用 `phase_gate.py` 实际条件。阶段内连续执行与停点规则以主提示词第八节为准，既有强制门禁保持不变。
 
 ### 0. 双轨入口：攻击假设登记 与 需求差异分析
 
@@ -328,11 +330,11 @@
 
 ## 7. 阶段收尾的固定交付
 
-见第 1 节末段「阶段收尾时向用户的固定交付」：交接包路径、下一阶段建议模型、用户需原样发出的确认文本（含确认码）、本阶段产物清单与遗留缺口。
+见第 1 节末段「gated 阶段交接时向用户的固定交付」：交接包路径、下一阶段建议模型、用户需原样发出的确认文本（含确认码）、本阶段产物清单与遗留缺口。只读 autonomous 路径不 checkpoint，按脚本实际条件单会话完成并交付结论。
 
 ## 8. 已知盲区与诚实边界
 
-- 确认码存在状态文件里，能读文件的智能体理论上可自行填入。它防误操作与蒙混，不防有意伪造；真正不可替代的是「停会话、开新会话」这两个只有人能做的动作。
+- 确认码存在状态文件里，能读文件的智能体理论上可自行填入。它防误操作与蒙混，不防有意伪造；gated 模式下真正不可替代的是「停会话、开新会话」这两个只有人能做的动作；autonomous 的放行记录如实标 `by: executor` / `verified: false`。
 - 同一进程自拟一个「新会话标识」即可通过 `resume`。所以放行记录是否可信，靠报告里如实写明放行人，而不是靠脚本拦。
 - 三阶段换会话的收益之一是换模型；脚本不能换模型，只做「声明类别 + 核对路由表」。
 - 主提示词瘦身后，原先写在主提示词里的操作细节以本文件为准；两处不一致时按主提示词。
