@@ -5,7 +5,7 @@
 skills 发现走固定目录根约定，plugins/<slug>/ 不在其中；原生 plugin.yaml 插件
 须 register(ctx) 显式 register_skill，v1 纯数据包无此通道——2026-12-16 以
 运行时源码 + schema + plugins doctor 实证，详见 references/portability.md §七）。
-要让 /skills 出现 waa 五 skill，需按 Hermes skill 规范
+要让 /skills 出现 4 个单项 skill，需按 Hermes skill 规范
 （bundled-skills/software-development/hermes-agent-skill-authoring）把
 skill 直装到 <hermes home>/skills/。
 
@@ -187,7 +187,7 @@ def main() -> None:
     print(f"generated: {out}")
     print(f"skills: {', '.join(SKILLS)}")
     print(f"shared: {', '.join(stats['shared'])}")
-    print("verify: OK（5 SKILL + description<=60 + 残留 0 + 共享层齐全）")
+    print(f"verify: OK（{len(SKILLS)} SKILL + description<=60 + 残留 0 + 共享层齐全）")
 
 
 if __name__ == "__main__":

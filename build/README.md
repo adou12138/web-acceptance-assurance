@@ -40,7 +40,7 @@ ajv validate -s plugin.schema.json -d ../plugin.json --strict=false
 
 ## 发布包白名单
 
-- **入包**：`plugin.json`、`README.md`、`.codebuddy-plugin/`、`agents/`、`skills/`（五 skill）、`scripts/`（内核留包根，含 `probes/`）、`references/`（协议层全量）
+- **入包**：`plugin.json`、`README.md`、`.codebuddy-plugin/`、`agents/`、`skills/`（4 个单项 skill）、`scripts/`（内核留包根，含 `probes/`）、`references/`（协议层全量）
 - **不入包（开发态专有）**：`tests/`、`bench/`、`docs/`、`reports/`、`examples/`、`parity-test/`、`avatars/`、`debug.log`、各类缓存目录
 
 解压后目录结构与仓库一致（白名单子集），`scripts/` 以包根为基准定位（`parents[N]` 类稳定路径原样保留）；`blind_eval.py` 等评测脚本属开发态评测协议，随 `scripts/` 入包但仅服务评测基线，不影响运行。

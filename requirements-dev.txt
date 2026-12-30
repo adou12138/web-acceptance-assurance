@@ -1,8 +1,9 @@
 # 开发/测试依赖（跑 tests/ 与各 skill 自带测试时需要）
 # 用法：pip install -r requirements-dev.txt && python -m unittest discover -s tests
-# 基线：main 上 1867 例（2026-12，含 tests/test_v273_seams.py）应全绿；
-# 只装运行时依赖时会有 2 例失败：test_case_data 缺 yaml、test_dom_boundary_probe 缺 pytest。
--r requirements.txt
-pytest>=7.0
+# 基线：2026-12-29 实测 2960 passed / 26 skipped；装 playwright + chromium 后
+# 预计 17 条 skip 消失，剩 6 条为环境/配置项（KB_PATH、WAA_BACKUP_DIR、插件缓存）。
+# 测试依赖单入口：tests/requirements.txt（含 -r ../requirements.txt 与 playwright）。
+# 浏览器驱动首次运行需：playwright install chromium
+-r tests/requirements.txt
 #   tests/test_dom_boundary_probe.py 以 pytest 风格编写（module 级 import pytest），
 #   unittest discover 收集它时需要 pytest 在场，否则整文件 error。

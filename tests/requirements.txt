@@ -1,0 +1,17 @@
+# 测试依赖（唯一入口）
+#
+# 用法：
+#   py -3.13 -m pip install -r tests/requirements.txt
+#   py -3.13 -m pytest -q
+#   playwright install chromium      # 仅第一次 / 换系统时
+#
+# 为什么单列：运行时依赖按 skill 目录声明（openpyxl 在 skills/case-generator/
+# requirements.txt），但浏览器驱动是测试夹具需求，历史上没有统一入口，
+# 导致 tests/test_live_controlled_interactions.py 的 16 条与
+# tests/test_dom_boundary_probe.py 的 1 条在未装 playwright 时静默 skip。
+# playwright 是 Python 测试驱动；包内 figma 执行器用 node 的 playwright-core
+# （由宿主提供 Chromium/profile），两者不是一回事。
+-r ../requirements.txt
+pytest>=7.0
+pyyaml>=5.4
+playwright>=1.40

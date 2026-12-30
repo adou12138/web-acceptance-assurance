@@ -23,6 +23,23 @@ def failed_ids(report):
     return {c["id"] for c in report["checks"] if c["status"] == "failed"}
 
 
+def make_pair_cases(mutate=None, dst_title="对照用例（不同标题）", src_mutate=None):
+    """把 TC-M01-004 改成 TC-M01-003 的执行副本，再按需改动单维度。"""
+    cases = load(CASES_12)
+    src = next(t for t in cases["testcases"] if t["id"] == "TC-M01-003")
+    if src_mutate:
+        src_mutate(src)
+    dst = copy.deepcopy(src)
+    dst["id"] = "TC-M01-004"
+    if dst_title is not None:
+        dst["title"] = dst_title
+    if mutate:
+        mutate(dst)
+    idx = next(i for i, t in enumerate(cases["testcases"]) if t["id"] == "TC-M01-004")
+    cases["testcases"][idx] = dst
+    return cases
+
+
 class TestFullGate(unittest.TestCase):
     def test_sample12_all_blocks_pass(self):
         report = run_gate(load(CASES_12))
@@ -118,14 +135,12 @@ class TestSingleChecks(unittest.TestCase):
         self.assertIn("G6", failed_ids(report))
 
     def test_g5_duplicate_pair(self):
-        cases = load(CASES_12)
-        src = next(t for t in cases["testcases"] if t["id"] == "TC-M01-003")
-        dst = next(t for t in cases["testcases"] if t["id"] == "TC-M01-004")
-        dst["title"] = src["title"]
-        dst["steps"] = copy.deepcopy(src["steps"])
-        dst["assertions"] = copy.deepcopy(src["assertions"])
+        """实质相同的执行副本（仅 ID/标题不同）仍由 G5 阻断。"""
+        cases = make_pair_cases(dst_title="不同标题的执行副本")
         report = run_gate(cases)
         self.assertIn("G5", failed_ids(report))
+        g5 = next(c for c in report["checks"] if c["id"] == "G5")
+        self.assertTrue(any("执行签名相同" in issue["why"] for issue in g5["issues"]))
 
     def test_v05_short_description(self):
         cases = load(CASES_12)
@@ -173,13 +188,210 @@ class TestSingleChecks(unittest.TestCase):
         self.assertTrue(any("REQ-02" in issue["why"] for issue in check["issues"]))
 
     def test_p0_delivery_gate(self):
+        """旧策略（缺 distribution_level）保留原 BLOCK 兼容行为。"""
+        cases = load(CASES_12)
+        for tc in cases["testcases"][6:12]:
+            tc["priority"] = "P0"
+        policy = copy.deepcopy(POLICY)
+        policy["thresholds"]["small_sample"]["case_count_below"] = 5
+        policy["thresholds"]["p0"].pop("distribution_level", None)
+        report = run_gate(cases, policy)
+        self.assertIn("RATIO-P0", failed_ids(report))
+
+    def test_p0_delivery_warns_not_blocks_by_default(self):
+        """默认策略：大样本 P0 超阈值只出分布告警，列明分子/分母与业务提醒。"""
         cases = load(CASES_12)
         for tc in cases["testcases"][6:12]:
             tc["priority"] = "P0"
         policy = copy.deepcopy(POLICY)
         policy["thresholds"]["small_sample"]["case_count_below"] = 5
         report = run_gate(cases, policy)
-        self.assertIn("RATIO-P0", failed_ids(report))
+        self.assertNotIn("RATIO-P0", failed_ids(report))
+        p0_check = next(c for c in report["checks"] if c["id"] == "RATIO-P0")
+        self.assertEqual(p0_check["status"], "passed")
+        self.assertIn("复核线索", p0_check["passed_msg"])
+        self.assertNotIn("P0 占比符合", p0_check["passed_msg"])
+        p0_warn = next(c for c in report["checks"] if c["id"] == "RATIO-P0-W")
+        self.assertEqual(p0_warn["status"], "warning")
+        self.assertTrue(any(
+            "P0 分布信号" in issue["why"] and "8/12" in issue["why"]
+            and "业务损失" in issue["why"] and "不得" in issue["why"]
+            for issue in p0_warn["issues"]))
+        self.assertTrue(any("批内 P0 浓度" in issue["why"] and "8/12" in issue["why"]
+                            for issue in p0_warn["issues"]))
+
+    def test_p0_distribution_at_threshold_not_warning(self):
+        """恰好等于上限（3/12=25%）不产生告警，验证比较为严格大于。"""
+        cases = load(CASES_12)
+        cases["testcases"][6]["priority"] = "P0"
+        policy = copy.deepcopy(POLICY)
+        policy["thresholds"]["small_sample"]["case_count_below"] = 0
+        policy["thresholds"]["p0"]["delivery_max_ratio"]["max"] = 0.25
+        report = run_gate(cases, policy)
+        self.assertNotIn("RATIO-P0", failed_ids(report))
+        p0_warn = next(c for c in report["checks"] if c["id"] == "RATIO-P0-W")
+        self.assertFalse(any("交付占比" in issue["why"] for issue in p0_warn["issues"]))
+
+    def test_small_sample_missing_p0_warns_by_default_and_legacy_blocks(self):
+        """小样本模块无 P0 是分布告警；旧策略缺字段仍阻断。"""
+        cases = load(CASES_12)
+        for tc in cases["testcases"]:
+            if tc.get("priority") == "P0":
+                tc["priority"] = "P1"
+        report = run_gate(cases)
+        self.assertNotIn("RATIO-P0", failed_ids(report))
+        p0_warn = next(c for c in report["checks"] if c["id"] == "RATIO-P0-W")
+        self.assertEqual(p0_warn["status"], "warning")
+        self.assertTrue(any("M01" in issue["why"] and "无 P0" in issue["why"]
+                            and "业务损失" in issue["why"] for issue in p0_warn["issues"]))
+        legacy = copy.deepcopy(POLICY)
+        legacy["thresholds"]["p0"].pop("distribution_level", None)
+        self.assertIn("RATIO-P0", failed_ids(run_gate(cases, legacy)))
+
+    def test_p0_distribution_warning_does_not_mask_missing_required_obligation(self):
+        """P0 降为告警不削弱真实必测义务：覆盖义务缺失仍阻断。"""
+        cases = load(CASES_12)
+        for tc in cases["testcases"][6:12]:
+            tc["priority"] = "P0"
+        cases["coverage_obligations"][0]["tc_ids"] = []
+        policy = copy.deepcopy(POLICY)
+        policy["thresholds"]["small_sample"]["case_count_below"] = 5
+        report = run_gate(cases, policy)
+        self.assertNotIn("RATIO-P0", failed_ids(report))
+        self.assertTrue({"COV-LAYERS", "S0"} & failed_ids(report),
+                        f"缺少必测义务时仍应阻断，实际 failed={failed_ids(report)}")
+        self.assertNotEqual(report["status"], "pass")
+
+    def test_invalid_p0_distribution_level_raises(self):
+        policy = copy.deepcopy(POLICY)
+        policy["thresholds"]["p0"]["distribution_level"] = "IGNORE"
+        with self.assertRaises(ValueError):
+            run_gate(load(CASES_12), policy)
+
+    def test_g5_legacy_similarity_policy_blocks_high_similarity_contrast(self):
+        """缺 dedupe.mode 的旧策略仍按文本相似度阻断，语义不打折扣。"""
+        def mutate(dst):
+            dst["role"] = "只读访客"
+            dst["assertions"][0]["expect"] = "无权限访问并被拒绝"
+        cases = make_pair_cases(mutate=mutate)
+        policy = copy.deepcopy(POLICY)
+        policy["thresholds"]["dedupe"].pop("mode", None)
+        report = run_gate(cases, policy)
+        self.assertIn("G5", failed_ids(report))
+
+    def test_g5_legal_contrasts_warn_with_diff_dimensions(self):
+        """签名不同但文本高相似：仅 G5-W 提示差异维度，不再误阻断。"""
+        def role_mutate(dst):
+            dst["role"] = "只读访客"
+            dst["assertions"][0]["expect"] = "无权限访问并被拒绝"
+
+        def condition_mutate(dst):
+            dst["data"]["independent_page"] = False
+            dst["assertions"][0]["check"] = "独立页面打开后的列表条目数"
+            dst["assertions"][0]["expect"] = "当前页内展示 1 条"
+
+        def data_mutate(dst):
+            dst["data"] = {"per_page": 0}
+
+        scenarios = [
+            ("role/expect", role_mutate, ("role", "assertions.expect")),
+            ("single condition", condition_mutate, ("data", "assertions.check", "assertions.expect")),
+            ("data type", data_mutate, ("data",)),
+        ]
+        for name, mutate, expected_dims in scenarios:
+            with self.subTest(name=name):
+                cases = make_pair_cases(mutate=mutate)
+                report = run_gate(cases)
+                self.assertNotIn("G5", failed_ids(report))
+                g5w = next(c for c in report["checks"] if c["id"] == "G5-W")
+                self.assertEqual(g5w["status"], "warning")
+                issue = next(i for i in g5w["issues"]
+                             if i["case_id"] == "TC-M01-003~TC-M01-004")
+                self.assertIn("高相似但执行语义不同", issue["why"])
+                self.assertIn("差异维度", issue["why"])
+                for dim in expected_dims:
+                    self.assertIn(dim, issue["why"])
+
+    def test_g5_placeholder_still_blocks(self):
+        cases = load(CASES_12)
+        cases["testcases"][0]["remarks"] = "TODO"
+        report = run_gate(cases)
+        self.assertIn("G5", failed_ids(report))
+        g5 = next(c for c in report["checks"] if c["id"] == "G5")
+        self.assertTrue(any("TODO" in issue["why"] for issue in g5["issues"]))
+
+    def test_g5_data_types_0_empty_false_null_are_distinct(self):
+        values = [0, "", False, None]
+        keys = {gc.execution_key({"data": {"value": v}}) for v in values}
+        self.assertEqual(len(keys), 4, "0/空串/false/null 的类型差异必须保留")
+        for a, b in [(0, ""), (0, False), (False, None), ("", None)]:
+            with self.subTest(a=a, b=b):
+                cases = make_pair_cases(
+                    src_mutate=lambda tc, a=a: tc.update({"data": {"value": a}}),
+                    mutate=lambda tc, b=b: tc.update({"data": {"value": b}}),
+                )
+                report = run_gate(cases)
+                self.assertNotIn("G5", failed_ids(report))
+                g5w = next(c for c in report["checks"] if c["id"] == "G5-W")
+                issue = next(i for i in g5w["issues"]
+                             if i["case_id"] == "TC-M01-003~TC-M01-004")
+                self.assertIn("data", issue["why"])
+
+    def test_g5_origin_is_business_data_and_nested_kept(self):
+        a = {"data": {"input": "same", "origin": "K01"}}
+        b = {"data": {"input": "same", "origin": "新增假设"}}
+        self.assertNotEqual(gc.execution_key(a), gc.execution_key(b))
+        nested_a = {"data": {"input": {"origin": "A"}}}
+        nested_b = {"data": {"input": {"origin": "B"}}}
+        self.assertNotEqual(gc.execution_key(nested_a), gc.execution_key(nested_b))
+        cases = make_pair_cases(
+            src_mutate=lambda tc: tc.update(data={"origin": "Shanghai"}),
+            mutate=lambda tc: tc.update(data={"origin": "Shanghai"}),
+            dst_title="不同标题的真实复制")
+        self.assertIn("G5", failed_ids(run_gate(cases)))
+
+    def test_g5_origin_is_business_input(self):
+        for left, right in [("Shanghai", "Beijing"), ("K01", "K02"), (False, 0)]:
+            with self.subTest(left=left, right=right):
+                cases = make_pair_cases(
+                    src_mutate=lambda tc: tc.update(data={"origin": left}),
+                    mutate=lambda tc: tc.update(data={"origin": right}),
+                    dst_title="仅改变出发地")
+                self.assertEqual(failed_ids(run_gate(cases)), set())
+                self.assertNotEqual(gc.execution_key({"data": {"origin": left}}),
+                                    gc.execution_key({"data": {"origin": right}}))
+
+    def test_g5_business_controls_preserved(self):
+        """报名/调查/投票/已有问卷/独立报名及非问卷星订单场景独立保留。"""
+        scenarios = [
+            ("报名", "报名活动输入"),
+            ("调查", "问卷调查输入"),
+            ("投票", "投票活动输入"),
+            ("已有问卷", "使用已有问卷输入"),
+            ("独立报名", "独立报名输入"),
+            ("订单", "非问卷星订单输入"),
+        ]
+        for label, value in scenarios:
+            with self.subTest(label=label):
+                cases = make_pair_cases(
+                    src_mutate=lambda tc, label=label, value=value: tc.update({
+                        "title": f"{label}对照", "data": {"input": value}}),
+                    mutate=lambda tc, value=value: tc.update({
+                        "data": {"input": value + "-不同业务条件"}}),
+                    dst_title=f"{label}独立保留",
+                )
+                report = run_gate(cases)
+                self.assertNotIn("G5", failed_ids(report))
+                g5w = next(c for c in report["checks"] if c["id"] == "G5-W")
+                issue = next(i for i in g5w["issues"]
+                             if i["case_id"] == "TC-M01-003~TC-M01-004")
+                self.assertIn("data", issue["why"])
+
+    def test_invalid_dedupe_mode_raises(self):
+        policy = copy.deepcopy(POLICY)
+        policy["thresholds"]["dedupe"]["mode"] = "bogus"
+        with self.assertRaises(ValueError):
+            run_gate(load(CASES_12), policy)
 
     def test_batch_warn_smoke(self):
         cases = load(CASES_12)

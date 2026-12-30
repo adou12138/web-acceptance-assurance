@@ -92,7 +92,7 @@ Figma URL 必须优先路由到已连接的 Figma MCP，调用设计数据接口
 
 ## 7. 交互安全策略
 
-分级细节与误报防线见 `references/button-audit.md`。本阶段只能执行第 0 步已取得的用户选择，不得默认启用任何交互：
+分级细节与误报防线见 `references/button-audit.md`。本阶段只能执行本轮已取得的有效授权（含完整验收当前轮确认并传入的授权），不得默认启用任何交互；无有效授权时按 `unselected` 处理，不得以默认 `safe` 代替确认：
 
 - `all`：用户已明确确认当前为隔离测试环境；允许执行 safe、caution、danger 全部操作，包含真实写入、删除、清空、支付、退款、解绑和下线。每个 caution/danger 动作必须登记到写操作台账（`scripts/write_ops_ledger.py`，`reversible` 必填）并记录操作前状态、目标元素、请求/响应摘要、操作后状态与回收方式；收尾按 `--plan` 执行清理、`--mark-clean` 回填，未清理项由 `--merge-pending` 自动进报告「待确认」。**不登记等于环境残留不可追**，见 `references/write-ops-cleanup.md`。若页面不是隔离测试环境，必须拒绝该模式并回到安全策略选择。
 - `safe`：仅允许 safe 分级操作（查询、查看、展开、收起、分页、取消、下载、复制），真实点击后必须还原。
@@ -100,7 +100,7 @@ Figma URL 必须优先路由到已连接的 Figma MCP，调用设计数据接口
 - `staticOnly`：不执行任何交互，仅做静态可点击性、样式、DOM、ARIA、截图和无副作用探测。
 - `danger`：在 `all` 且 `testEnvironmentConfirmed=true` 时允许点击和执行；必须保留操作前后证据并记录不可逆风险。其他策略下不点击，只做静态检查并标记人工或隔离测试环境验证。
 
-若用户未选择，安全策略为 `unselected`，所有交互相关维度必须标记 `notRun:未获得本次安全策略授权`，不得以默认安全模式代替确认。选择 `all` 但未记录 `testEnvironmentConfirmed=true` 时，必须拒绝执行 caution/danger 操作并将其标记为 `notRun:未确认隔离测试环境`。命中测试须多点采样，记录 `selector + nth`，处理 dialog/下载/新页，点击后清理副作用。隐藏容器内尺寸为 0 的按钮记为 **`zero-size`**（`button_audit.js:76/115/169`，归入 `hidden` 列表，产物输出 `hidden` / `hiddenCount`；`notObservable` 一词当前不在产品代码里使用），重复列表按钮按组抽样并记录 `duplicateCount`。
+若本轮无有效授权，安全策略为 `unselected`，所有交互相关维度必须标记 `notRun:未获得本轮安全策略授权`，不得以默认安全模式代替确认；已有本轮有效授权覆盖所需操作时不重复询问；授权不足时，单项调用只确认缺失部分，完整验收不新开确认轮次、仅执行已授权部分或无需许可观察并回报缺口。选择 `all` 但未记录 `testEnvironmentConfirmed=true` 时，必须拒绝执行 caution/danger 操作并将其标记为 `notRun:未确认隔离测试环境`。命中测试须多点采样，记录 `selector + nth`，处理 dialog/下载/新页，点击后清理副作用。隐藏容器内尺寸为 0 的按钮记为 **`zero-size`**（`button_audit.js:76/115/169`，归入 `hidden` 列表，产物输出 `hidden` / `hiddenCount`；`notObservable` 一词当前不在产品代码里使用），重复列表按钮按组抽样并记录 `duplicateCount`。
 
 ## 8. 缺陷归一、去重与校验
 

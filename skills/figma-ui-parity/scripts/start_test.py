@@ -229,7 +229,7 @@ def main() -> int:
         return 0
 
     if not args.safety_policy:
-        result.update({"status": "blocked", "reason": "safety_policy_required", "message": "正式测试前必须先取得本轮安全策略选择。"})
+        result.update({"status": "blocked", "reason": "safety_policy_required", "message": "正式测试前必须先取得覆盖本次操作的安全策略授权（复用本轮有效授权或向用户确认）。"})
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 2
     if args.safety_policy == "all" and not args.test_environment_confirmed:

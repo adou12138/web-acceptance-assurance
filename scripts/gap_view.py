@@ -1226,15 +1226,17 @@ REUSE_CHECK_CONTRACT = {
     "fields": {
         "object_relation": "same | different_entry_or_version",
         "independent_readback": "present | missing | not_applicable",
-        "independent_required": "bool（明确要求独立复测/不同视口/不同角色/独立来源时为 true）",
+        "independent_required": "bool（必须显式提供；明确要求独立复测/不同视口/不同角色/独立来源时为 true；仅显式布尔 false 才允许复用）",
         "evidence_complete": "bool（同判据实测证据是否完整）",
     },
-    "rules": ("同对象且同版本同状态、无独立复测要求、独立读回为 present/not_applicable 且证据完整 "
+    "rules": ("复用须显式布尔 false；缺失或类型错误不降级；无复用信息保留原建议。"
+              "同对象且同版本同状态、显式 independent_required=false（布尔）、"
+              "独立读回为 present/not_applicable 且证据完整 "
               "→ reuse_existing_evidence（降为 main_only，引用不重复采集）；"
               "缺少独立读回 → not_reusable_missing_independent_readback；"
               "入口或版本不同 → not_reusable_entry_or_version_changed；"
               "独立复测/不同视口角色来源要求 → not_reusable_independent_required；"
-              "未提供范围事实 → unverified_scope_check_needed，调专项前须先核对。"
+              "未提供范围事实或独立要求缺失/类型错误 → unverified_scope_check_needed，调专项前须先核对。"
               "同源材料不算多方独立证据；路由只是建议。"),
 }
 
@@ -1258,6 +1260,7 @@ def _reuse_verdict(entry):
         return {"decision": "not_reusable_missing_independent_readback",
                 "reason": "缺少独立读回：仅有操作提示或同源材料，不能替代独立核实"}
     if (relation == "same" and ev.get("evidence_complete") is True
+            and ev.get("independent_required") is False
             and readback in {"present", "not_applicable"}):
         return {"decision": "reuse_existing_evidence",
                 "reason": "同对象同版本同状态已有满足判据的完整实测证据：引用并留痕，不重复采集"}

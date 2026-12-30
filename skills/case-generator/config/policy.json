@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.1",
+  "schema_version": "1.2",
   "meta": {
     "source_skill": "qa-req2testcase-generator",
     "source_version": "4.17.0",
@@ -53,7 +53,7 @@
     }
   },
   "thresholds": {
-    "tiers_note": "比例门禁三档：guidance（target_ratio/recommended_ratio，仅生成引导，不进判定）→ warn_only（batch_warn_ratio 批内浓度提示；小样本下比率越界也降为本档）→ gate（交付占比越界与小样本绝对规则，BLOCK）。两种失效方向都不得以删减必选覆盖义务来满足比例：下限方向（低于下限）须补充真实冒烟/高风险覆盖，不得灌水凑数；上限方向（高于上限）宁可 BLOCK 并披露，不得删减高风险用例或稀释优先级。",
+    "tiers_note": "比例分出两类： smoke.delivery_ratio 与冒烟小样本绝对规则仍为 gate（BLOCK）；P0 交付占比上限与小样本每模块 ≥1 条 P0 默认按 thresholds.p0.distribution_level=WARN 作为分布复核线索（告警不阻断），缺 distribution_level 的旧策略保留 BLOCK 兼容行为；batch_warn_ratio 仍仅批内浓度提示。无论下限还是上限方向，都不得以删减必选覆盖义务、降低高风险用例优先级、无理由升级或制造低价值用例来满足比例；业务损失由测试专家判断。",
     "smoke": {
       "target_ratio": {
         "min": 0.1,
@@ -74,10 +74,11 @@
       }
     },
     "p0": {
+      "distribution_level": "WARN",
       "delivery_max_ratio": {
         "max": 0.2,
-        "role": "gate",
-        "note": "上限方向：高风险义务不足时宁可 BLOCK 并披露，不得删减高风险用例或稀释优先级来满足比例。"
+        "role": "warn_only",
+        "note": "默认按 distribution_level=WARN 作为复核线索：列明实际分子/分母并核实业务损失，告警不阻断；不得为达标降级、稀释优先级、无理由升级或制造低价值用例。缺失 distribution_level 的旧策略仍按 BLOCK 兼容；数值上限保留用于诊断。"
       },
       "recommended_ratio": {
         "min": 0.1,
@@ -95,6 +96,7 @@
       }
     },
     "dedupe": {
+      "mode": "execution_signature",
       "reject_over": 0.5,
       "warn_over": 0.15,
       "metric": "jaccard",
@@ -104,7 +106,7 @@
         "assertions.expect"
       ],
       "role": "gate",
-      "note": "跨批汇总时按合并后全集重算，不得各批独立计算。"
+      "note": "默认 mode=execution_signature：执行语义签名相同判 G5 BLOCK；签名不同仅按 Jaccard 阈值出 G5-W 复核提示并列差异维度，不阻断。缺失 mode 的旧策略沿用 text_similarity 兼容行为，reject_over/warn_over 阈值不变。跨批汇总时按合并后全集重算，不得各批独立计算。"
     },
     "small_sample": {
       "case_count_below": 20,
@@ -117,7 +119,7 @@
         "smoke_per_module_min": 1,
         "smoke_per_requirement_min": 1
       },
-      "note": "小样本下比率无判别力（4 条里 1 条即 25%），改用绝对数判定；比率越界仅记录提示。"
+      "note": "小样本下比率无判别力（4 条里 1 条即 25%），改用绝对数判定；比率越界仅记录提示。冒烟绝对规则仍 BLOCK；P0 每模块 ≥1 条受 thresholds.p0.distribution_level 控制，默认仅告警。"
     },
     "batch": {
       "split_over_cases": 30,
@@ -907,7 +909,7 @@
         "id": "G5",
         "name": "禁止模式与去重",
         "depends_on": "cases_json",
-        "rule": "Jaccard 相似度去重 + forbidden_patterns 并集"
+        "rule": "默认按执行语义签名判重：签名相同 → BLOCK；签名不同仅按 Jaccard 阈值出 G5-W 复核提示并列差异维度，不阻断；forbidden_patterns 并集仍 BLOCK；缺失 dedupe.mode 的旧策略沿用 Jaccard 相似度拒绝兼容行为"
       },
       {
         "id": "G6",
@@ -985,7 +987,7 @@
         "id": "RATIO-P0",
         "name": "P0 占比",
         "depends_on": "cases_json",
-        "rule": "P0 交付占比不超过 thresholds.p0.delivery_max_ratio；小样本每模块 ≥1 条 P0；批内超告警线仅提示"
+        "rule": "P0 交付占比超 thresholds.p0.delivery_max_ratio 与小样本每模块无 P0 默认按 thresholds.p0.distribution_level=WARN 出复核告警（列明分子/分母或模块名，不阻断）；缺 distribution_level 的旧策略保留 BLOCK；批内超告警线仍仅提示；不得为达标降级、稀释优先级、无理由升级或制造低价值用例"
       }
     ],
     "not_migrated": {

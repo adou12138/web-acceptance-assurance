@@ -1052,7 +1052,7 @@ class VerificationRoutingTests(unittest.TestCase):
 
         reuse = gv.build(coverage=gap(
             object_relation="same", independent_readback="present",
-            evidence_complete=True))
+            evidence_complete=True, independent_required=False))
         item = reuse["verification_routing"]["items"][0]
         self.assertEqual(item["route"], "main_only")
         self.assertIsNone(item["escalate_to"])
@@ -1060,9 +1060,18 @@ class VerificationRoutingTests(unittest.TestCase):
         self.assertEqual(item["evidence_reuse_decision"], "reuse_existing_evidence")
         self.assertEqual(reuse["counts"]["uncovered"], 1)
 
+        not_applicable = gv.build(coverage=gap(
+            object_relation="same", independent_readback="not_applicable",
+            evidence_complete=True, independent_required=False))
+        item = not_applicable["verification_routing"]["items"][0]
+        self.assertEqual(item["route"], "main_only")
+        self.assertIsNone(item["escalate_to"])
+        self.assertEqual(item["routing_basis"], "reuse_same_object_evidence")
+        self.assertEqual(item["evidence_reuse_decision"], "reuse_existing_evidence")
+
         missing_readback = gv.build(coverage=gap(
             object_relation="same", independent_readback="missing",
-            evidence_complete=False))
+            evidence_complete=False, independent_required=False))
         item = missing_readback["verification_routing"]["items"][0]
         self.assertEqual(item["route"], "main_then_api")
         self.assertEqual(item["escalate_to"], "api-test")
@@ -1071,7 +1080,8 @@ class VerificationRoutingTests(unittest.TestCase):
 
         other_entry = gv.build(coverage=gap(
             object_relation="different_entry_or_version",
-            independent_readback="present", evidence_complete=True))
+            independent_readback="present", evidence_complete=True,
+            independent_required=False))
         item = other_entry["verification_routing"]["items"][0]
         self.assertEqual(item["route"], "main_then_api")
         self.assertEqual(item["evidence_reuse_decision"],
@@ -1085,16 +1095,74 @@ class VerificationRoutingTests(unittest.TestCase):
         self.assertEqual(item["evidence_reuse_decision"],
                          "not_reusable_independent_required")
 
+        incomplete = gv.build(coverage=gap(
+            object_relation="same", independent_readback="present",
+            evidence_complete=False, independent_required=False))
+        item = incomplete["verification_routing"]["items"][0]
+        self.assertEqual(item["route"], "main_then_api")
+        self.assertEqual(item["escalate_to"], "api-test")
+        self.assertEqual(item["evidence_reuse_decision"],
+                         "unverified_scope_check_needed")
+
         plain = gv.build(coverage=gap())
         item = plain["verification_routing"]["items"][0]
         self.assertEqual(item["route"], "main_then_api")
         self.assertEqual(item["evidence_reuse_decision"],
                          "unverified_scope_check_needed")
-        # 三类分账计数在五组保持一致，路由不变量不变
-        for view in (reuse, missing_readback, other_entry, independent, plain):
+        # 三类分账计数在七组保持一致，路由不变量不变
+        for view in (reuse, not_applicable, missing_readback, other_entry,
+                     independent, incomplete, plain):
             self.assertEqual(view["counts"]["uncovered"], 1)
             self.assertEqual(view["counts"]["unconfirmed"], 0)
             self.assertTrue(view["verification_routing"]["advisory_only"])
+
+    def test_ui_reuse_requires_explicit_false_and_complete_conditions(self):
+        def view(**reuse):
+            return gv.build(coverage={"gaps": [{
+                "kind": "ui_quality_gap", "layer": "L2",
+                "target": "问卷编辑页键盘交互",
+                "reason": "无障碍检查未覆盖",
+                "next_action": "补测", "deadline": "2027-01-10",
+                "evidence_reuse": reuse}]})
+
+        missing_flag = view(object_relation="same", independent_readback="present",
+                            evidence_complete=True)
+        item = missing_flag["verification_routing"]["items"][0]
+        self.assertEqual(item["route"], "main_then_figma")
+        self.assertEqual(item["escalate_to"], "figma-ui-parity")
+        self.assertEqual(item["evidence_reuse_decision"],
+                         "unverified_scope_check_needed")
+        self.assertEqual(missing_flag["counts"]["uncovered"], 1)
+
+        reused = view(object_relation="same", independent_readback="present",
+                      evidence_complete=True, independent_required=False)
+        item = reused["verification_routing"]["items"][0]
+        self.assertEqual(item["route"], "main_only")
+        self.assertIsNone(item["escalate_to"])
+        self.assertEqual(item["routing_basis"], "reuse_same_object_evidence")
+        self.assertEqual(item["evidence_reuse_decision"], "reuse_existing_evidence")
+        self.assertEqual(reused["counts"]["uncovered"], 1)
+        self.assertTrue(reused["verification_routing"]["advisory_only"])
+
+    def test_reuse_requires_explicit_boolean_false(self):
+        for extra in [{}, *[dict(independent_required=v) for v in
+                           (None, 0, 1, "true", "false", [], {}, True, False)]]:
+            with self.subTest(extra=extra):
+                ev = dict(object_relation="same", independent_readback="present",
+                          evidence_complete=True, **extra)
+                row = dict(kind="server_gap", layer="L2", target="保存后持久化",
+                           reason="待核对落库", next_action="补测", deadline="2027-01-10",
+                           evidence_reuse=ev)
+                report = gv.build(coverage={"gaps": [row]})
+                item = report["verification_routing"]["items"][0]
+                flag = extra.get("independent_required")
+                allowed = flag is False
+                self.assertEqual(item["route"], "main_only" if allowed else "main_then_api")
+                self.assertEqual(item["escalate_to"] is None, allowed)
+                self.assertEqual(report["counts"]["uncovered"], 1)
+                self.assertTrue(item["advisory_only"])
+                if type(flag) is not bool:
+                    self.assertEqual(item["evidence_reuse_decision"], "unverified_scope_check_needed")
 
 
 if __name__ == "__main__":

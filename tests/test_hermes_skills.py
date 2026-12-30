@@ -31,7 +31,9 @@ class HermesSkillsPackTests(unittest.TestCase):
     def tearDownClass(cls):
         cls._tmp.cleanup()
 
-    def test_five_skills_with_skill_md(self):
+    def test_all_skills_have_skill_md(self):
+        self.assertEqual(len(hs.SKILLS), 4)
+        self.assertNotIn("waa-core", hs.SKILLS)
         for s in hs.SKILLS:
             self.assertTrue((self.out / s / "SKILL.md").is_file(), s)
 

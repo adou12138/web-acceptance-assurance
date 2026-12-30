@@ -304,6 +304,20 @@ class CrossSessionHandoffTests(PhaseGateTestBase):
         with self.assertRaises(ValueError):
             self.pg.checkpoint(self.state, "plan", self.handoff_dir, session="SESS-1")
 
+    def test_mixed_handoff_fails_without_consuming(self):
+        record = self.to_handoff()
+        self.assertIn('resume execute', self.pg.status(self.state)['next_action'])
+        for key, invalid in [('json', '{}'), ('markdown', 'other task')]:
+            path = Path(record[key])
+            original = path.read_bytes()
+            path.write_text(invalid, encoding='utf8')
+            self.assertNotIn('resume execute', self.pg.status(self.state)['next_action'])
+            with self.assertRaisesRegex(ValueError, '未消费交接'):
+                self.pg.resume(self.state, 'execute', 'SESS-2', record['token'], 'fast')
+            self.assertFalse(record['consumed'])
+            path.write_bytes(original)
+        self.assertIn('resume execute', self.pg.status(self.state)['next_action'])
+
     def test_checkpoint_writes_handoff_with_confirm_text(self):
         handoff = self.to_handoff()
         md = Path(handoff["markdown"])

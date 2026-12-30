@@ -341,10 +341,29 @@ def load(path):
     return state
 
 
+def _atomic_text(path, text):
+    import os
+    import tempfile
+    path = Path(path)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode='w', encoding='utf-8') as tmp:
+        staged = Path(tmp.name)
+        try:
+            tmp.write(text)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        except BaseException:
+            tmp.close()
+            staged.unlink(missing_ok=True)
+            raise
+    try:
+        os.replace(staged, path)
+    finally:
+        staged.unlink(missing_ok=True)
+
+
 def save(path, state):
     state["digest"] = _state_digest(state)
-    Path(path).write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n",
-                          encoding="utf-8")
+    _atomic_text(path, json.dumps(state, ensure_ascii=False, indent=2) + '\n')
 
 
 def _entry(state, phase):
@@ -1637,8 +1656,9 @@ def checkpoint(state, phase, handoff_dir, note=None, artifacts=None, session=Non
     }
     md_path = handoff_dir / HANDOFF_FILE.format(phase=phase)
     json_path = handoff_dir / HANDOFF_JSON.format(phase=phase)
-    md_path.write_text(_render_handoff_md(handoff), encoding="utf-8")
-    json_path.write_text(json.dumps(handoff, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    md_path, json_path = md_path.absolute(), json_path.absolute()
+    _atomic_text(md_path, _render_handoff_md(handoff))
+    _atomic_text(json_path, json.dumps(handoff, ensure_ascii=False, indent=2) + '\n')
     entry["handoff"] = {"at": _now(), "session": session, "token": token,
                         "markdown": str(md_path), "json": str(json_path),
                         "consumed": False, "next_phase": nxt}
@@ -1754,6 +1774,9 @@ def resume(state, phase, new_session, user_confirm, model_class=None, model_name
         raise ValueError(f"上一阶段 {prior} 的交接包未指向 {phase}：交接链断裂，须重新 checkpoint {prior}")
     if handoff.get("consumed"):
         raise ValueError(f"阶段 {prior} 的交接包已被消费：不得重复放行")
+    problem = _handoff_problem(state, prior)
+    if problem:
+        raise ValueError(problem + '；请核对原始交接文件，未消费交接')
     new_session = _text(new_session, "session")
     if new_session == handoff.get("session"):
         raise ValueError(f"新会话标识与交接会话 {new_session} 相同："
@@ -2336,11 +2359,36 @@ def check_verdict(state, assumptions=None, regression=None):
     }
 
 
+def _handoff_problem(state, prior):
+    record = state['phases'][prior].get('handoff') or {}
+    target = NEXT_PHASE[prior]
+    try:
+        md = Path(record['markdown']).read_text(encoding='utf-8-sig')
+        data = json.loads(Path(record['json']).read_text(encoding='utf-8-sig'))
+        if not isinstance(data, dict) or not md.strip():
+            return '交接包格式错误或为空'
+        expected = dict(schema='phase-handoff/1', task=state['task'], from_phase=prior,
+                        from_session=record['session'], next_phase=target, token=record['token'])
+        if (not record['token'] or record.get('consumed') or record.get('next_phase') != target
+                or any(data.get(k) != v for k, v in expected.items())):
+            return '交接包与任务、阶段或会话记录不一致'
+        if not data.get('confirm_text') or record['token'] not in data['confirm_text']:
+            return '交接确认文本不一致'
+        if _render_handoff_md(data).strip() != md.strip():
+            return '交接包 Markdown 与 JSON 内容不一致'
+    except (OSError, KeyError, TypeError, ValueError, AttributeError, IndexError):
+        return '交接包缺失、不可读或格式错误'
+    return None
+
+
 def _next_action(state):
     waiting_for = state.get("awaiting_session_for")
     if waiting_for:
         prior = PHASES[PHASES.index(waiting_for) - 1]
         handoff = (state["phases"][prior].get("handoff") or {})
+        problem = _handoff_problem(state, prior)
+        if problem:
+            return f'阶段 {prior} {problem}，暂勿切换会话；核对并恢复原始交接文件'
         return (f"阶段 {prior} 已收尾，交接包 {handoff.get('markdown')}："
                 f"**请结束本会话**，新开会话（切换为 {ROUTING[waiting_for]['model_hint']}）后执行 "
                 f"resume {waiting_for}，并把交接包里的确认文本原样发回")
@@ -2352,14 +2400,19 @@ def _next_action(state):
         if status == "rejected":
             return f"阶段 {phase} 被驳回：按驳回意见修订后重新 submit {phase}"
         if status == "awaiting_approval":
-            return (f"阶段 {phase}（{PHASE_LABELS[phase]}）等待放行：先完成上一阶段 checkpoint，"
+            return (f"阶段 {phase}（{PHASE_LABELS[phase]}）申请已登记，尚未生成交接包：先完成上一阶段 checkpoint，"
                     f"再在新会话 resume {phase}")
         if status == "approved":
             return (f"阶段 {phase}（{PHASE_LABELS[phase]}）已获放行，"
                     f"由会话 {entry.get('approval', {}).get('to_session') or state.get('active_session')} 开始")
         if status == "in_progress":
-            return (f"阶段 {phase}（{PHASE_LABELS[phase]}）进行中：完成后 complete、"
-                    f"submit 下一阶段申请，再 checkpoint 结束本会话")
+            if phase == 'adjudicate':
+                return '阶段 adjudicate 进行中：完成裁决与交付核验后 complete，核对最终结论，无下一阶段'
+            materials = '采集记录、探索和覆盖证据' if phase == 'execute' else '规划产物'
+            hint = f'阶段 {phase} 进行中：尚未登记收尾，非等待用户审批；核对{materials}及 complete 回执'
+            if is_autonomous(state):
+                return hint + f'，完成后同会话 submit {NEXT_PHASE[phase]} 并继续'
+            return hint
     return "三阶段均已完成且交接已消费，可按台账口径汇总结论"
 
 
@@ -2979,6 +3032,11 @@ def main(argv=None):
             return 0 if check["verdict_allowed"] else 1
         print(json.dumps(status(state), ensure_ascii=False, indent=2))
         return 0
+    except OSError as error:
+        print(json.dumps({'command': args.command, 'error': str(error),
+                          'recovery': '文件操作异常，先只读核对已保存状态；仅见文件不代表交接成功，不自动重放'},
+                         ensure_ascii=False), file=sys.stderr)
+        return 2
     except ValueError as error:
         print(json.dumps({"error": str(error)}, ensure_ascii=False), file=sys.stderr)
         return 2

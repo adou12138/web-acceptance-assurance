@@ -30,7 +30,7 @@ python scripts/start_test.py \
   --figma-url "<Figma URL>" \
   --page-url "<页面 URL>" \
   --safety-policy <all|safe|mockWrites|staticOnly> \
-  --user-safety-selection "<用户原始选择>" \
+  --user-safety-selection "<本轮授权原始表述>" \
   [--test-environment-confirmed]
 python scripts/run_parity_pipeline.py \
   --workdir ./parity-test \

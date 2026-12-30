@@ -121,6 +121,52 @@ def _fingerprint_case(tc, fields):
     return _bigrams("||".join(str(tc.get(f, "")) for f in fields))
 
 
+def _canonical(value):
+    """稳定 JSON 序列化，保留 0/""/false/null 与嵌套结构，不用于对外回显。"""
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def execution_payload(tc):
+    """抽取用例的执行语义；不含编号、标题、优先级、套件、来源标签或执行日志。"""
+    payload = {key: tc[key] for key in
+               ("role", "preconditions", "data", "dependency_mode", "layer")
+               if key in tc}
+    payload["steps"] = [
+        {"action": s.get("action"), "expected": s.get("expected")}
+        for s in tc.get("steps", []) if isinstance(s, dict)
+    ]
+    payload["assertions"] = [
+        {"check": a.get("check"), "expect": a.get("expect"), "oracle": a.get("oracle")}
+        for a in tc.get("assertions", []) if isinstance(a, dict)
+    ]
+    return payload
+
+
+def execution_key(tc):
+    return _canonical(execution_payload(tc))
+
+
+def _execution_diff_dimensions(payload_a, payload_b):
+    """只返回差异维度名，不回显字段值、输入或整份签名。"""
+    dims = []
+    for key in ("role", "preconditions", "data", "dependency_mode", "layer"):
+        left = [key in payload_a, payload_a.get(key)]
+        right = [key in payload_b, payload_b.get(key)]
+        if _canonical(left) != _canonical(right):
+            dims.append(key)
+    steps_a = payload_a.get("steps", [])
+    steps_b = payload_b.get("steps", [])
+    for sub, label in (("action", "steps.action"), ("expected", "steps.expected")):
+        if _canonical([s.get(sub) for s in steps_a]) != _canonical([s.get(sub) for s in steps_b]):
+            dims.append(label)
+    assertions_a = payload_a.get("assertions", [])
+    assertions_b = payload_b.get("assertions", [])
+    for sub, label in (("check", "assertions.check"), ("expect", "assertions.expect"), ("oracle", "assertions.oracle")):
+        if _canonical([a.get(sub) for a in assertions_a]) != _canonical([a.get(sub) for a in assertions_b]):
+            dims.append(label)
+    return dims or ["未知/嵌套差异"]
+
+
 class GateRunner:
     def __init__(self, policy):
         self.policy = policy
@@ -266,9 +312,20 @@ class GateRunner:
     # G5 禁止模式与去重
     def _g5(self, tcs):
         issues = []
+        seen = set()
+
+        def add_issue(issue):
+            marker = (issue.get("case_id"), issue.get("why"), issue.get("level"))
+            if marker not in seen:
+                seen.add(marker)
+                issues.append(issue)
+
         dedupe = self.policy.get("thresholds", {}).get("dedupe", {})
         reject = dedupe.get("reject_over", 0.5)
         warn = dedupe.get("warn_over", 0.15)
+        mode = dedupe.get("mode", "text_similarity")
+        if mode not in ("execution_signature", "text_similarity"):
+            raise ValueError(f"invalid thresholds.dedupe.mode: {mode!r}（仅支持 execution_signature/text_similarity）")
         fields = dedupe.get("compare_fields", ["title", "steps", "assertions.expect"])
         fps = []
         for tc in tcs:
@@ -280,13 +337,32 @@ class GateRunner:
                     parts.append(" ".join(str(a.get("expect", "")) for a in tc.get("assertions", [])))
                 else:
                     parts.append(str(tc.get(f, "")))
-            fps.append((tc.get("id", "?"), _bigrams("||".join(parts))))
-        for (id1, s1), (id2, s2) in itertools.combinations(fps, 2):
-            sim = _jaccard(s1, s2)
-            if sim >= reject:
-                issues.append({"case_id": f"{id1}~{id2}", "why": f"重复对（Jaccard={sim:.2f} ≥ {reject}）", "level": "BLOCK"})
-            elif sim >= warn:
-                issues.append({"case_id": f"{id1}~{id2}", "why": f"相似提示（Jaccard={sim:.2f} ≥ {warn}）", "level": "WARN"})
+            payload = execution_payload(tc)
+            fps.append((tc.get("id", "?"), _bigrams("||".join(parts)), payload, _canonical(payload)))
+        for (id1, s1, p1, k1), (id2, s2, p2, k2) in itertools.combinations(fps, 2):
+            pair_id = f"{id1}~{id2}"
+            if mode == "execution_signature":
+                # 先判定明确重复，再评估文本相似度；相似度只作提示。
+                if k1 == k2:
+                    add_issue({"case_id": pair_id, "why": "重复对（执行签名相同，结构等价）", "level": "BLOCK"})
+                    continue
+                sim = _jaccard(s1, s2)
+                if sim >= reject:
+                    dims = _execution_diff_dimensions(p1, p2)
+                    add_issue({
+                        "case_id": pair_id,
+                        "why": f"高相似但执行语义不同（Jaccard={sim:.2f} ≥ {reject}；差异维度：{'、'.join(dims)}），仅提示，保留对照",
+                        "level": "WARN",
+                    })
+                elif sim >= warn:
+                    add_issue({"case_id": pair_id, "why": f"相似提示（Jaccard={sim:.2f} ≥ {warn}）", "level": "WARN"})
+            else:
+                # 旧策略兼容路径：缺 mode 的外部固定策略保留原文本相似度拒绝行为。
+                sim = _jaccard(s1, s2)
+                if sim >= reject:
+                    add_issue({"case_id": pair_id, "why": f"重复对（Jaccard={sim:.2f} ≥ {reject}）", "level": "BLOCK"})
+                elif sim >= warn:
+                    add_issue({"case_id": pair_id, "why": f"相似提示（Jaccard={sim:.2f} ≥ {warn}）", "level": "WARN"})
         placeholders = list(self.policy.get("authority", {}).get("mirrored_constants", {}).get("PLACEHOLDERS", cd.PLACEHOLDERS))
         placeholders += self.policy.get("structure", {}).get("forbidden_patterns", {}).get("unresolved_placeholder", [])
         placeholders = sorted(set(placeholders))
@@ -298,11 +374,11 @@ class GateRunner:
             joined = "||".join(texts)
             for word in placeholders:
                 if word and word in joined:
-                    issues.append({"case_id": cid, "why": f"含占位/未落实内容「{word}」", "level": "BLOCK"})
+                    add_issue({"case_id": cid, "why": f"含占位/未落实内容「{word}」", "level": "BLOCK"})
         blocks = [i for i in issues if i.get("level") == "BLOCK"]
         warns = [i for i in issues if i.get("level") == "WARN"]
-        self.record("G5", "禁止模式与去重", "BLOCK", blocks, "无重复对与占位内容")
-        self.record("G5-W", "相似提示", "WARN", warns, "无高相似对")
+        self.record("G5", "禁止模式与去重", "BLOCK", blocks, "无执行语义重复对与占位内容")
+        self.record("G5-W", "相似提示", "WARN", warns, "无高相似提示")
 
     # G6 步骤原子性
     def _g6(self, tcs):
@@ -577,13 +653,28 @@ class GateRunner:
         self.record("RATIO-SMOKE-W", "冒烟批内告警", "WARN",
                     [i for i in issues if i.get("level") == "WARN"], "批内浓度正常")
 
-        # P0
+        # P0：分布信号默认仅告警，旧策略缺 distribution_level 时保留 BLOCK 兼容。
+        p0_level = p0_th.get("distribution_level", "BLOCK")
+        if p0_level not in ("BLOCK", "WARN"):
+            raise ValueError(
+                f"invalid thresholds.p0.distribution_level: {p0_level!r}（仅支持 BLOCK/WARN）")
         issues_p = []
+
+        def add_p0_issue(issue):
+            if issue not in issues_p:
+                issues_p.append(issue)
+
         if n:
             ratio = p0_n / n
-            if not below and ratio > p0_th.get("delivery_max_ratio", {}).get("max", 1):
-                issues_p.append({"case_id": "_ratio_", "level": "BLOCK",
-                                 "why": f"P0 交付占比 {p0_n}/{n}={ratio:.0%} 超上限 {p0_th.get('delivery_max_ratio', {}).get('max')}（上限方向：高风险义务不足时宁可 BLOCK 并披露，不得删减高风险用例或稀释优先级来满足比例）"})
+            max_ratio = p0_th.get("delivery_max_ratio", {}).get("max", 1)
+            if not below and ratio > max_ratio:
+                action = "告警不阻断" if p0_level == "WARN" else "旧策略阻断"
+                add_p0_issue({
+                    "case_id": "_ratio_", "level": p0_level,
+                    "why": (f"P0 分布信号：交付占比 {p0_n}/{n}={ratio:.0%} 超上限 {max_ratio:.0%}"
+                            f"（{action}，请核实业务损失与高风险义务是否已覆盖；不得为达标降级、稀释优先级、"
+                            "无理由升级或制造低价值用例）"),
+                })
             elif below:
                 leaf_module = {}
                 for top in cases.get("features", []):
@@ -594,16 +685,28 @@ class GateRunner:
                 all_mods_p = {leaf_module.get(fid) for tc in tcs for fid in tc.get("feature_ids", [])} - {None}
                 short_mods_p = sorted(all_mods_p - p0_mods)
                 if short_mods_p:
-                    issues_p.append({"case_id": "_ratio_", "level": "BLOCK",
-                                     "why": f"小样本例外：模块 {short_mods_p} 无 P0 用例（每模块 ≥1 条；下限方向：补充真实高风险覆盖，不稀释既有用例优先级）"})
+                    action = "分布告警不阻断" if p0_level == "WARN" else "旧策略阻断"
+                    add_p0_issue({
+                        "case_id": "_ratio_", "level": p0_level,
+                        "why": (f"小样本例外：模块 {short_mods_p} 无 P0 用例（每模块 ≥1 条；{action}，"
+                                "请核实这些模块是否确无高业务损失风险；不得为达标无理由升级、降级或制造低价值用例）"),
+                    })
             bwp = p0_th.get("batch_warn_ratio", {})
             if bwp and ratio > bwp.get("max", 1):
-                issues_p.append({"case_id": "_ratio_", "level": "WARN", "why": f"批内 P0 浓度 {ratio:.0%} 超告警线 {bwp.get('max')}（不自动降级）"})
-        self.record("RATIO-P0", "P0 占比（gate+小样本）", "BLOCK",
-                    [i for i in issues_p if i.get("level") == "BLOCK"],
-                    "P0 占比符合交付门禁（上限方向不以删减高风险用例来满足）")
-        self.record("RATIO-P0-W", "P0 批内告警", "WARN",
-                    [i for i in issues_p if i.get("level") == "WARN"], "批内 P0 浓度正常")
+                add_p0_issue({
+                    "case_id": "_ratio_", "level": "WARN",
+                    "why": (f"批内 P0 浓度 {p0_n}/{n}={ratio:.0%} 超批内提示线 {bwp.get('max')}"
+                            "（仅单批浓度提示，不自动降级；不得为压比例删减高风险用例、降级或无理由升级）"),
+                })
+        if p0_level == "WARN":
+            passed_msg = "未触发 P0 阻断项；比例与模块覆盖阈值仅作复核线索，不代表旧上限通过"
+        else:
+            passed_msg = "旧策略 P0 阻断项未触发；比例阈值仅作复核线索"
+        self.record("RATIO-P0", "P0 分布（复核线索/旧策略兼容）", "BLOCK",
+                    [i for i in issues_p if i.get("level") == "BLOCK"], passed_msg)
+        self.record("RATIO-P0-W", "P0 批次/分布告警", "WARN",
+                    [i for i in issues_p if i.get("level") == "WARN"],
+                    "无 P0 分布或批内浓度告警")
 
     # COV-PATH：异常/权限路径配比与豁免举证（方案 E7；豁免对象形态契约见 scripts/case_data.py 的 E5 校验）
     def _cov_path(self, cases):
@@ -753,6 +856,10 @@ def main():
     except (OSError, json.JSONDecodeError) as exc:
         print(f"输入解析失败：{exc}", file=sys.stderr)
         sys.exit(2)
+    if not isinstance(cases, dict):
+        print(f"输入格式错误：--cases 必须是 JSON 对象（含 testcases 数组），实际为 {type(cases).__name__}",
+              file=sys.stderr)
+        sys.exit(2)
     try:
         policy = json.loads(Path(args.policy).read_text(encoding="utf-8-sig"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -761,9 +868,15 @@ def main():
     scope_leaf_ids = None
     if args.scope:
         try:
-            scope_leaf_ids = set(json.loads(Path(args.scope).read_text(encoding="utf-8-sig")).get("leaf_ids", []))
+            scope_doc = json.loads(Path(args.scope).read_text(encoding="utf-8-sig"))
         except (OSError, json.JSONDecodeError):
             scope_leaf_ids = None
+        else:
+            if not isinstance(scope_doc, dict):
+                print(f"scope 输入格式错误：--scope 必须是 JSON 对象，实际为 {type(scope_doc).__name__}",
+                      file=sys.stderr)
+                sys.exit(2)
+            scope_leaf_ids = set(scope_doc.get("leaf_ids", []))
 
     report = GateRunner(policy).run(cases, scope_leaf_ids)
     report["file"] = str(path)
@@ -775,7 +888,12 @@ def main():
             mark = {"passed": "PASS", "warning": "WARN", "failed": "FAIL"}[c["status"]]
             print(f"  [{mark}] {c['id']} {c['name']}")
             for i in c["issues"][:10]:
-                print(f"        - {i.get('case_id', '')}: {i.get('why', '')}")
+                if isinstance(i, dict):
+                    cid = i.get("case_id", "")
+                    why = i.get("why", "")
+                    print(f"        - {cid}: {why}" if cid else f"        - {why}")
+                else:
+                    print(f"        - {i}")
     sys.exit(0 if report["status"] == "pass" else (1 if report["status"] == "fail" else 0))
 
 

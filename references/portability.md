@@ -56,7 +56,7 @@ figma-ui-parity 的 Figma token、MCP 工具等宿主侧配置，一律表述为
 
 > 本节是 B 类宿主的首份实测记录，只登记实际发生的结果，未实测项显式标注。
 
-### 7.1 实测结论
+### 7.1 实测结论（2026-12-16 五 skill 期历史记录；当前为 4 skill）
 
 | 环节（README 八环节） | 结果 | 证据 |
 |---|---|---|
@@ -83,7 +83,7 @@ figma-ui-parity 的 Figma token、MCP 工具等宿主侧配置，一律表述为
 
 ### 7.4 对本包的落地口径
 
-- **B 类适配包是 Hermes 的完整注册方式**（`build/hermes_skills.py` 产物：五 skill 平铺 + 共享层 + `identity/plugin.json` 壳）。identity 壳仅含 manifest、可被 `plugins enable` 成功启用（插件列表显示版本），但不携带任何 skills/工具——**两层缺一不可，验收 = `plugins list` enabled 且 `skills list` 5/5 enabled**。
+- **B 类适配包是 Hermes 的完整注册方式**（`build/hermes_skills.py` 产物：四 skill 平铺 + 共享层 + `identity/plugin.json` 壳）。identity 壳仅含 manifest、可被 `plugins enable` 成功启用（插件列表显示版本），但不携带任何 skills/工具——**两层缺一不可，验收 = `plugins list` enabled 且 `skills list` 4/4 enabled**。
 - 升级链路：源仓更新 → 重新生成适配包（`--out` 用全新临时目录，生成器会清空输出）→ 重新平铺 → 按 7.1 验收。目标侧平铺时不覆盖既有无关文件。
 - 共享层（`scripts/`、`references/`、`agents/`、`config/`）平铺至 `<HERMES_HOME>/` 根是适配包形态（SKILL.md 相对引用 `../../scripts/...` 依赖该布局），这是 B 类"独立 Skill 兼容包"定义的实例，不改变本文件"安装目录只读"的契约语义。
 - 技能列表在宿主会话启动时固定：安装/更新后须**新开会话**才可见；会话中途只可直读包文件使用。

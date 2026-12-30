@@ -23,7 +23,7 @@
 
 ### 1.2 风险分级与安全策略（核心）
 
-点击会改数据的按钮必须按风险分级处理，**禁止无差别真点**。在开始任何点击审计前，必须读取本次 `run-manifest.json` 的 `safetyPolicy`；未记录或值为 `unselected` 时停止本节并将 7.22、7.14、7.17、7.18、7.19 中依赖交互的子项标记为 `notRun:未获得本次安全策略授权`。不得继承任何历史会话的选择。若值为 `all`，还必须读取 `testEnvironmentConfirmed=true`；缺少该确认时拒绝执行 caution/danger 操作。
+点击会改数据的按钮必须按风险分级处理，**禁止无差别真点**。在开始任何点击审计前，必须读取本次 `run-manifest.json` 的 `safetyPolicy`；未记录或值为 `unselected` 时停止本节并将 7.22、7.14、7.17、7.18、7.19 中依赖交互的子项标记为 `notRun:未获得本轮安全策略授权`。不得继承任何历史会话或上一轮的选择；本轮已明确记录的有效授权（含完整验收传入）除外。若值为 `all`，还必须读取 `testEnvironmentConfirmed=true`；缺少该确认时拒绝执行 caution/danger 操作。
 
 | 级别 | 识别关键词（按钮文本 / title / aria-label） | 处理方式 |
 |---|---|---|
