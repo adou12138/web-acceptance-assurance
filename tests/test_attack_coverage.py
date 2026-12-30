@@ -420,6 +420,27 @@ class HypothesisLedger(unittest.TestCase):
         self.assertEqual(result["gaps"], [])
         self.assertEqual(result["verdict_ceiling"], "通过")
 
+    def test_explicit_scope_required_non_high_surface_needs_hypothesis(self):
+        records = [rec(i, "boundary") for i in range(4)]
+        result = ac.analyse(records, plan_surfaces={"SURF-01"},
+                            plan_risks={"SURF-01": "low"},
+                            plan_required={"SURF-01"}, residual_note="x")
+        self.assertIn("surface_without_hypothesis", [g["code"] for g in result["gaps"]])
+        self.assertEqual(result["verdict_ceiling"], "待核实")
+        # 非 high required 不触发高风险专属的单一方法复打义务
+        self.assertEqual(result["high_risk_single_method_surfaces"], [])
+
+    def test_explicit_scope_required_non_high_with_hypothesis_passes(self):
+        records = [rec(i, "boundary") for i in range(4)]
+        records[0]["hypothesis"] = "库存为 0 时提交订单应拒绝且不生成预占记录"
+        result = ac.analyse(records, plan_surfaces={"SURF-01"},
+                            plan_risks={"SURF-01": "low"},
+                            plan_required={"SURF-01"},
+                            residual_note={"items": [{"id": "SURF-01", "status": "unbroken"}]},
+                            atk_absent_reason=NO_ATK_REASON)
+        self.assertEqual(result["gaps"], [])
+        self.assertEqual(result["verdict_ceiling"], "通过")
+
     def test_low_risk_surface_needs_no_hypothesis(self):
         records = [rec(i, "boundary") for i in range(4)]
         result = ac.analyse(records, plan_surfaces={"SURF-01"},

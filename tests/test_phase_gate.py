@@ -65,12 +65,15 @@ class PhaseGateTestBase(unittest.TestCase):
     def session_for(self, phase):
         return f"SESS-{self.pg.PHASES.index(phase) + 1}"
 
-    def resume(self, phase, model_class=None):
-        """模拟用户在新会话里粘回确认文本。"""
+    def resume(self, phase, model_class=None, user_confirm=None, session=None):
+        """模拟用户在新会话里粘回交接包原确认文本（或显式传入文本）。"""
         prior = self.pg.PHASES[self.pg.PHASES.index(phase) - 1]
-        token = self.state["phases"][prior]["handoff"]["token"]
-        return self.pg.resume(self.state, phase, self.session_for(phase),
-                              f"续跑任务 TASK-1 的 {phase} 阶段，确认码 {token}",
+        handoff = self.state["phases"][prior]["handoff"]
+        if user_confirm is None:
+            data = json.loads(Path(handoff["json"]).read_text(encoding="utf-8"))
+            user_confirm = data["confirm_text"]
+        return self.pg.resume(self.state, phase, session or self.session_for(phase),
+                              user_confirm,
                               model_class or self.pg.ROUTING[phase]["model_class"],
                               self.pg.ROUTING[phase]["model_hint"])
 
@@ -259,17 +262,31 @@ class PhaseMachineTests(PhaseGateTestBase):
         self.assertEqual(self.state["amendments"][0]["status"], "approved")
 
     def test_routing_mismatch_blocks_until_acknowledged(self):
-        """路由误配属 downgrade 档：允许出具结论但压待核实；ack 后缺口清空、上限解除。"""
+        """模型路由仅效率建议：不同模型不阻断、不压上限，只在 warnings 可见。"""
         self.finish_all(model_classes={"plan": self.pg.ROUTING["execute"]["model_class"]})
         check = self.check()
-        self.assertTrue(check["verdict_allowed"], "B1 后误配允许受限交付")
-        self.assertEqual(check["phase_ceiling"], "待核实", "规划用快模型属路由误配，须压上限")
-        self.assertTrue(any(l["code"] == "routing_mismatch" for l in check["limitations"]))
+        self.assertTrue(check["verdict_allowed"])
+        self.assertIsNone(check["phase_ceiling"], "模型差异不得压结论上限")
+        self.assertFalse(any(l["code"] == "routing_mismatch" for l in check["limitations"]))
         self.assertTrue(any(w["code"] == "routing_mismatch" for w in check["warnings"]))
         self.pg.acknowledge_routing(self.state, "plan", "本会话仅有快模型可用，已在报告中披露")
         check = self.check()
         self.assertTrue(check["verdict_allowed"], check["reasons"])
         self.assertIsNone(check["phase_ceiling"])
+        self.assertTrue(any(w["code"] == "routing_mismatch_acknowledged" for w in check["warnings"]))
+
+    def test_routing_undeclared_is_advisory_only(self):
+        """不填模型/思考强度：不伪造实际模型，不阻断、不压上限。"""
+        self.finish_all(model_classes={"plan": None})
+        self.state["sessions"][0]["model_class"] = None
+        for phase in self.pg.PHASES:
+            entry = self.state["phases"][phase]
+            if isinstance(entry.get("routing"), dict):
+                entry["routing"]["declared_class"] = None
+        check = self.check()
+        self.assertTrue(check["verdict_allowed"], check["reasons"])
+        self.assertIsNone(check["phase_ceiling"])
+        self.assertTrue(any(w["code"] == "routing_undeclared" for w in check["warnings"]))
 
     def test_state_persists_and_reloads(self):
         self.finish_all()
@@ -343,47 +360,55 @@ class CrossSessionHandoffTests(PhaseGateTestBase):
         self.assertEqual(self.state["phases"]["execute"]["status"], "awaiting_approval")
 
     def test_resume_rejects_same_session(self):
+        """同会话仅给确认码/泛泛继续不给过；须绑定当前待接任务的明确用户指令。"""
         self.to_handoff()
         token = self.state["phases"]["plan"]["handoff"]["token"]
-        with self.assertRaises(ValueError) as ctx:
-            self.pg.resume(self.state, "execute", "SESS-1", f"确认码 {token}", "fast")
-        self.assertIn("必须换会话", str(ctx.exception))
+        for bad in (f"确认码 {token}", "继续", "是否确认进入第2阶段？", "不要进入第2阶段",
+                    "示例：我授权在本会话执行第2阶段", "确认进入第3阶段"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    self.pg.resume(self.state, "execute", "SESS-1", bad, "fast")
+                self.assertEqual(self.state["phases"]["execute"]["status"], "awaiting_approval")
+                self.assertFalse(self.state["phases"]["plan"]["handoff"]["consumed"])
+        self.pg.resume(self.state, "execute", "SESS-1", "我授权在本会话执行第2阶段", "fast")
+        self.assertEqual(self.state["phases"]["execute"]["status"], "approved")
+        self.assertEqual([s["id"] for s in self.state["sessions"]], ["SESS-1"])
+        self.assertEqual(self.state["active_session"], "SESS-1")
 
     def test_resume_rejects_reused_session_id(self):
+        """跨会话复用已用会话拒绝；同会话明确授权走当前已绑定会话而非新造会话。"""
         self.to_handoff()
-        token = self.state["phases"]["plan"]["handoff"]["token"]
-        with self.assertRaises(ValueError) as ctx:
-            self.pg.resume(self.state, "execute", "SESS-1", f"确认码 {token}", "fast")
-        self.assertIn("换会话", str(ctx.exception))
-        # 已完成阶段用过的会话标识不得复用
-        self.pg.resume(self.state, "execute", "SESS-2", f"确认码 {token}", "fast")
+        self.resume("execute", "fast", session="SESS-2")
         self.pg.start(self.state, "execute", "SESS-2")
         self.pg.complete(self.state, "execute", session="SESS-2",
                          collection=self.clean_collection_file(),
                          ui_handoff="not_applicable")
         self.submit_phase("adjudicate", session="SESS-2")
         self.pg.checkpoint(self.state, "execute", self.handoff_dir, session="SESS-2")
-        token2 = self.state["phases"]["execute"]["handoff"]["token"]
-        # 复用交接会话本身：直接拦
+        # 跨会话复用更早阶段用过的会话标识：拒绝（必须未使用过的新会话）
         with self.assertRaises(ValueError) as ctx:
-            self.pg.resume(self.state, "adjudicate", "SESS-2", f"确认码 {token2}", "strong-reasoning")
-        self.assertIn("换会话", str(ctx.exception))
-        # 复用更早阶段用过的会话标识：同样拦（不同阶段必须各自新会话）
-        with self.assertRaises(ValueError) as ctx:
-            self.pg.resume(self.state, "adjudicate", "SESS-1", f"确认码 {token2}", "strong-reasoning")
+            self.resume("adjudicate", session="SESS-1")
         self.assertIn("已使用过", str(ctx.exception))
+        # 同会话仅给确认码：拒绝且不改状态
+        token2 = self.state["phases"]["execute"]["handoff"]["token"]
+        with self.assertRaises(ValueError):
+            self.pg.resume(self.state, "adjudicate", "SESS-2", f"确认码 {token2}", "strong-reasoning")
+        self.assertEqual(self.state["phases"]["adjudicate"]["status"], "awaiting_approval")
+        # 同会话明确授权：沿用 SESS-2，无重复会话ID
+        self.pg.resume(self.state, "adjudicate", "SESS-2", "确认进入第三阶段", "strong-reasoning")
+        self.assertEqual([s["id"] for s in self.state["sessions"]], ["SESS-1", "SESS-2"])
+        self.assertEqual(self.state["active_session"], "SESS-2")
 
     def test_resume_cannot_double_consume_handoff(self):
         self.to_handoff()
-        token = self.state["phases"]["plan"]["handoff"]["token"]
-        self.pg.resume(self.state, "execute", "SESS-2", f"确认码 {token}", "fast")
+        self.resume("execute")
         with self.assertRaises(ValueError):
-            self.pg.resume(self.state, "execute", "SESS-3", f"确认码 {token}", "fast")
+            self.resume("execute", session="SESS-3")
 
     def test_resume_records_cross_session_approval(self):
         self.to_handoff()
         token = self.state["phases"]["plan"]["handoff"]["token"]
-        self.pg.resume(self.state, "execute", "SESS-2", f"确认码 {token}", "fast", "GLM-5.3-Flash high")
+        self.resume("execute", "fast", session="SESS-2")
         approval = self.state["phases"]["execute"]["approval"]
         self.assertEqual(approval["mode"], "cross_session")
         self.assertEqual(approval["from_session"], "SESS-1")
@@ -999,17 +1024,99 @@ class PhaseGateCliTests(PhaseGateTestBase):
 
         self.assertEqual(self.cli("checkpoint", str(state), "--phase", "plan",
                                   "--handoff-dir", str(handoff), "--session", "SESS-1").returncode, 0)
-        token = json.loads((handoff / "handoff-plan.json").read_text(encoding="utf-8"))["token"]
-        # 同会话续跑必须被拒
+        handoff_data = json.loads((handoff / "handoff-plan.json").read_text(encoding="utf-8"))
+        token = handoff_data["token"]
+        # 同会话仅给确认码必须被拒
         same = self.cli("resume", str(state), "--phase", "execute", "--session", "SESS-1",
                         "--user-confirm", f"确认码 {token}", "--model-class", "fast")
         self.assertEqual(same.returncode, 2)
         ok = self.cli("resume", str(state), "--phase", "execute", "--session", "SESS-2",
-                      "--user-confirm", f"确认码 {token}", "--model-class", "fast")
+                      "--user-confirm", handoff_data["confirm_text"], "--model-class", "fast")
         self.assertEqual(ok.returncode, 0, ok.stderr)
         status = json.loads(self.cli("status", str(state)).stdout)
         self.assertEqual(status["phases"]["execute"]["status"], "approved")
         self.assertEqual(status["active_session"], "SESS-2")
+
+    def test_cli_same_session_full_chain_without_model(self):
+        """真实 CLI 临时文件：同会话明确授权两跳走完三阶段（不声明模型），裁决可出。"""
+        state = self.folder / "same-cli-state.json"
+        handoff = self.folder / "same-cli-handoff"
+        handoff.mkdir()
+        self.assertEqual(self.cli("init", str(state), "--task", "TASK-CLI",
+                                  "--session", "SESS-1").returncode, 0)
+        self.assertEqual(self.cli("start", str(state), "--phase", "plan",
+                                  "--session", "SESS-1").returncode, 0)
+        self.assertEqual(self.cli("complete", str(state), "--phase", "plan",
+                                  "--session", "SESS-1").returncode, 0)
+        cmd = ["submit", str(state), "--phase", "execute", "--session", "SESS-1"]
+        for artifact in self.artifacts:
+            cmd += ["--artifact", artifact]
+        self.assertEqual(self.cli(*cmd).returncode, 0)
+        self.assertEqual(self.cli("checkpoint", str(state), "--phase", "plan",
+                                  "--handoff-dir", str(handoff), "--session", "SESS-1").returncode, 0)
+        before = state.read_bytes()
+        for bad_args in (["--user-confirm", "继续执行第二阶段"],
+                         ["--session", "SESS-1", "--user-confirm", "确认2阶"]):
+            bad = self.cli("resume", str(state), "--phase", "execute", *bad_args)
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertEqual(state.read_bytes(), before)
+        self.assertEqual(self.cli("resume", str(state), "--phase", "execute",
+                                  "--session", "SESS-1",
+                                  "--user-confirm", "继续执行第二阶段").returncode, 0)
+        self.assertEqual(self.cli("start", str(state), "--phase", "execute",
+                                  "--session", "SESS-1").returncode, 0)
+        coverage = self.folder / "coverage.json"
+        coverage.write_text(json.dumps({"verdict_ceiling": "通过", "gaps": [],
+                                        "attack_density": 0.4}, ensure_ascii=False), encoding="utf-8")
+        exploration = self.folder / "exploration.json"
+        exploration.write_text(json.dumps({
+            "verdict_ceiling": "通过", "ready_pending": 0, "missing_views": [],
+            "failed_items": [], "traversal_recorded": True,
+            "mandatory_attributes": {"security": "covered", "compatibility": "covered",
+                                     "copy": "covered"}, "message": "ok"}, ensure_ascii=False),
+            encoding="utf-8")
+        self.assertEqual(self.cli("complete", str(state), "--phase", "execute",
+                                  "--session", "SESS-1", "--attack-coverage", str(coverage),
+                                  "--exploration", str(exploration),
+                                  "--collection", self.clean_collection_file(),
+                                  "--ui-handoff", "not_applicable").returncode, 0)
+        self.assertEqual(self.cli("submit", str(state), "--phase", "adjudicate",
+                                  "--session", "SESS-1").returncode, 0)
+        self.assertEqual(self.cli("checkpoint", str(state), "--phase", "execute",
+                                  "--handoff-dir", str(handoff), "--session", "SESS-1").returncode, 0)
+        self.assertEqual(self.cli("resume", str(state), "--phase", "adjudicate",
+                                  "--session", "SESS-1",
+                                  "--user-confirm", "确认进入第三阶段").returncode, 0)
+        self.assertEqual(self.cli("start", str(state), "--phase", "adjudicate",
+                                  "--session", "SESS-1").returncode, 0)
+        (self.folder / "ledger-r1").mkdir(exist_ok=True)
+        for name, content in (
+                ("findings.jsonl", "[]\n"), ("裁决结果.csv", "id,classification\n"),
+                ("验收报告.md", "# 验收报告\n"), ("ledger-summary.json", "{}"),
+                ("attack-coverage.csv", "surf_id,status\n"), ("ledger-r1/events.jsonl", "{}\n")):
+            path = self.folder / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        spec = importlib.util.spec_from_file_location(
+            "delivery_bundle", ROOT / "scripts" / "delivery_bundle.py")
+        delivery_bundle = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(delivery_bundle)
+        manifest = delivery_bundle.build(str(self.folder))["manifest_path"]
+        self.assertEqual(self.cli("complete", str(state), "--phase", "adjudicate",
+                                  "--session", "SESS-1", "--delivery", manifest).returncode, 0)
+        assumptions = self.folder / "assumptions.json"
+        assumptions.write_text(json.dumps({"reviewed": True, "items": []}), encoding="utf-8")
+        regression = self.folder / "regression.json"
+        regression.write_text(json.dumps({"changed_areas": [], "candidates": [],
+                                          "no_impact_reason": "同会话 CLI 链"}), encoding="utf-8")
+        verdict = self.cli("check-verdict", str(state), "--assumptions", str(assumptions),
+                           "--regression", str(regression))
+        self.assertEqual(verdict.returncode, 0, verdict.stderr + verdict.stdout)
+        result = json.loads(verdict.stdout)
+        self.assertTrue(result["verdict_allowed"])
+        self.assertIsNone(result["phase_ceiling"])
+        status = json.loads(self.cli("status", str(state)).stdout)
+        self.assertEqual([s["id"] for s in status["sessions"]], ["SESS-1"])
 
     def test_cli_scan_collection_rc(self):
         bad = self.folder / "records.jsonl"
@@ -1170,16 +1277,17 @@ class PhaseLedgerIntegrationTests(PhaseGateTestBase):
         self.assertEqual(self.ledger.summarize(workspace, self.design, self.context, [])["verdict_ceiling"],
                          "待核实")
 
-    def test_unacknowledged_routing_mismatch_caps_verdict(self):
+    def test_routing_mismatch_is_advisory_not_capped(self):
+        """模型路由差异仅建议：台账前置不压结论上限、不写 phase_reasons。"""
         self.finish_all(model_classes={"adjudicate": self.pg.ROUTING["execute"]["model_class"]})
         workspace = self.folder / "routing"
         baseline = self.ledger.initialize(workspace, self.design, self.context, "R1",
                                           [], None, None, self.adversarial, None, self.state)
+        self.assertEqual(baseline["gate_precondition"]["phase_state"], "complete")
         reasons = baseline["gate_precondition"]["phase_reasons"]
-        self.assertTrue(any("路由误配" in reason for reason in reasons), reasons)
+        self.assertFalse(any("路由误配" in reason for reason in reasons), reasons)
         self.run_all_cases(workspace)
-        self.assertEqual(self.ledger.summarize(workspace, self.design, self.context, [])["verdict_ceiling"],
-                         "待核实")
+        self.assertEqual(self.ledger.summarize(workspace, self.design, self.context, [])["verdict_ceiling"], "通过")
 
     def test_cli_init_accepts_phase_state(self):
         state_file = self.folder / "cli-phase.json"
@@ -1723,11 +1831,13 @@ class HandoffMdRendering(PhaseGateTestBase):
 
     def test_operation_steps_compressed_but_confirm_intact(self):
         text = self._plan_checkpoint()
-        self.assertIn("1. 结束当前会话", text)
-        self.assertIn("2. 在新会话里", text)
-        self.assertNotIn("4. 新会话据此执行", text, "四步应压成两步")
+        self.assertIn("1. 同会话续跑", text)
+        self.assertIn("2. 跨会话续跑", text)
+        self.assertIn("phase-state.json", text)
+        self.assertNotIn("plan-state", text, "命令示例须指向实际 phase-state.json")
         self.assertIn("```text", text)
         self.assertIn("确认码", text)
+        self.assertIn("不强制", text, "模型与思考强度只作建议")
 
     def test_workspace_recorded_in_handoff_json(self):
         self._plan_checkpoint()
@@ -1746,6 +1856,352 @@ class HandoffMdRendering(PhaseGateTestBase):
         })
         self.assertNotIn("None", text, "None 是 Python 字面量，不是给人看的")
         self.assertIn("本任务三阶段已结束", text)
+
+
+class AuthorizedHandoffTests(PhaseGateTestBase):
+    """LH-LEAN-02 A：明确授权后可同会话/跨会话推进；模型只建议；旧包兼容。"""
+
+    def _to_handoff(self, phase="plan"):
+        session = self.state.get("active_session", "SESS-1")
+        if phase == "plan":
+            self.pg.start(self.state, phase, session)
+        self.pg.complete(self.state, phase, session=session,
+                         attack_coverage=({"verdict_ceiling": "通过", "gaps": [],
+                                           "attack_density": 0.4} if phase == "execute" else None),
+                         exploration=({"verdict_ceiling": "通过", "ready_pending": 0,
+                                       "missing_views": [], "failed_items": [],
+                                       "traversal_recorded": True,
+                                       "mandatory_attributes": {"security": "covered",
+                                                                "compatibility": "covered",
+                                                                "copy": "covered"},
+                                       "message": "ok"} if phase == "execute" else None),
+                         collection=self.clean_collection_file() if phase == "execute" else None,
+                         ui_handoff="not_applicable" if phase == "execute" else None)
+        nxt = self.pg.NEXT_PHASE[phase]
+        if nxt:
+            self.pg.submit(self.state, nxt, session=session,
+                           artifacts=self.artifacts if nxt == "execute" else None)
+        self.pg.checkpoint(self.state, phase, self.handoff_dir, session=session)
+        return self.state["phases"][phase]["handoff"]
+
+    def _delivery(self):
+        (self.folder / "ledger-r1").mkdir(exist_ok=True)
+        for name, content in (
+                ("findings.jsonl", "[]\n"), ("裁决结果.csv", "id,classification\n"),
+                ("验收报告.md", "# 验收报告\n"), ("ledger-summary.json", "{}"),
+                ("attack-coverage.csv", "surf_id,status\n"), ("ledger-r1/events.jsonl", "{}\n")):
+            path = self.folder / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        spec = importlib.util.spec_from_file_location(
+            "delivery_bundle", ROOT / "scripts" / "delivery_bundle.py")
+        delivery_bundle = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(delivery_bundle)
+        return delivery_bundle.build(str(self.folder))["manifest_path"]
+
+    def _finish_same_session_chain(self, confirm_execute="我授权在本会话执行第2阶段",
+                                   confirm_adjudicate="确认进入第三阶段",
+                                   execute_session=None):
+        self._to_handoff("plan")
+        self.pg.save(self.state_path, self.state)
+        self.state = self.pg.load(self.state_path)
+        self.pg.resume(self.state, "execute", execute_session, confirm_execute)
+        self.assertEqual(self.state["phases"]["execute"]["approval"]["mode"],
+                         "same_session_authorized")
+        self.pg.save(self.state_path, self.state)
+        self.state = self.pg.load(self.state_path)
+        self.pg.start(self.state, "execute", "SESS-1")
+        self._to_handoff("execute")
+        self.pg.resume(self.state, "adjudicate", "SESS-1", confirm_adjudicate)
+        self.pg.start(self.state, "adjudicate", "SESS-1")
+        self.pg.complete(self.state, "adjudicate", session="SESS-1", delivery=self._delivery())
+        self.assertEqual(self.state["phases"]["adjudicate"]["status"], "done")
+
+    def _fresh_demo_handoff(self, name, task="DEMO", token="1234ABCD"):
+        """临时样例：任务 DEMO + 阶段 execute + 确认码 1234ABCD，强制重算交接包双文件。"""
+        self.state_path = self.folder / f"{name}.json"
+        self.handoff_dir = self.folder / f"handoff-{name}"
+        self.handoff_dir.mkdir()
+        self.state = self.pg.init_state(self.state_path, task, "SESS-1",
+                                        self.pg.ROUTING["plan"]["model_class"],
+                                        self.pg.ROUTING["plan"]["model_hint"])
+        self._to_handoff("plan")
+        record = self.state["phases"]["plan"]["handoff"]
+        json_path, md_path = Path(record["json"]), Path(record["markdown"])
+        data = json.loads(json_path.read_text(encoding="utf-8"))
+        data["token"] = token
+        data["confirm_text"] = self.pg.HANDOFF_CONFIRM_TEMPLATE.format(
+            task=task, phase="execute", token=token)
+        json_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        md_path.write_text(self.pg._render_handoff_md(data), encoding="utf-8")
+        record["token"] = token
+        return self.state
+
+    def test_same_session_sentences_and_session_omission_matrix(self):
+        matrix = [
+            ("SESS-1", "我授权你在当前会话执行第二阶段", True),
+            ("SESS-1", "继续执行第二阶段", True),
+            ("SESS-1", "确认进入第2阶段", True),
+            ("SESS-1", "确认2阶", False),
+            ("SESS-1", "确认2阶段", False),
+            ("SESS-1", "我授权你在当前会话执行第二阶", False),
+            (None, "我授权你在当前会话执行第二阶段", True),
+            (None, "我授权你在本会话执行第2阶段", True),
+            (None, "继续执行第二阶段", False),
+            (None, "确认进入第2阶段", False),
+        ]
+        for index, (session, text, accepted) in enumerate(matrix):
+            with self.subTest(session=session, text=text):
+                state = self._fresh_demo_handoff(f"matrix-{index}")
+                before = json.dumps(state, sort_keys=True, ensure_ascii=False)
+                if accepted:
+                    self.pg.resume(state, "execute", session, text)
+                    self.assertEqual(state["phases"]["execute"]["status"], "approved")
+                    self.assertEqual(state["phases"]["execute"]["approval"]["mode"],
+                                     "same_session_authorized")
+                    self.assertEqual(state["phases"]["execute"]["approval"]["to_session"], "SESS-1")
+                    self.assertEqual([s["id"] for s in state["sessions"]], ["SESS-1"])
+                else:
+                    with self.assertRaises(ValueError):
+                        self.pg.resume(state, "execute", session, text)
+                    self.assertEqual(json.dumps(state, sort_keys=True, ensure_ascii=False), before)
+                    self.assertEqual(state["phases"]["execute"]["status"], "awaiting_approval")
+
+    def test_same_session_missing_session_requires_unique_current_binding(self):
+        state = self._fresh_demo_handoff("nobind")
+        state["sessions"] = []
+        with self.assertRaises(ValueError) as ctx:
+            self.pg.resume(state, "execute", None, "我授权你在当前会话执行第二阶段")
+        self.assertIn("会话记录缺失", str(ctx.exception))
+        self.assertEqual(state["phases"]["execute"]["status"], "awaiting_approval")
+        state = self._fresh_demo_handoff("ambig")
+        state["active_session"] = "SESS-OTHER"
+        before = json.dumps(state, sort_keys=True, ensure_ascii=False)
+        with self.assertRaises(ValueError) as ctx:
+            self.pg.resume(state, "execute", None, "我授权你在当前会话执行第二阶段")
+        self.assertIn("绑定不唯一", str(ctx.exception))
+        self.assertEqual(json.dumps(state, sort_keys=True, ensure_ascii=False), before)
+        state = self._fresh_demo_handoff("nobind-active")
+        state["active_session"] = None
+        before = json.dumps(state, sort_keys=True, ensure_ascii=False)
+        with self.assertRaises(ValueError) as ctx:
+            self.pg.resume(state, "execute", None, "我授权你在当前会话执行第二阶段")
+        self.assertIn("缺少唯一当前会话绑定", str(ctx.exception))
+        self.assertEqual(json.dumps(state, sort_keys=True, ensure_ascii=False), before)
+        # 显式传入原会话时仍可推进（不依赖缺失的宿主表示）
+        self.pg.resume(state, "execute", "SESS-1", "继续执行第二阶段")
+        self.assertEqual(state["phases"]["execute"]["status"], "approved")
+
+    def test_same_session_full_original_sentence_strict_sample_match(self):
+        good = "作为授权者 我授权你在本会话执行第2阶段：续跑「DEMO」execute，确认码 1234ABCD，"
+        for index, session in enumerate((None, "SESS-1")):
+            with self.subTest(session=session):
+                state = self._fresh_demo_handoff(f"full-ok-{index}")
+                self.pg.resume(state, "execute", session, good)
+                self.assertEqual(state["phases"]["execute"]["approval"]["mode"],
+                                 "same_session_authorized")
+                self.assertEqual(state["phases"]["execute"]["approval"]["to_session"], "SESS-1")
+        bads = [
+            "作为授权者 我授权你在本会话执行第2阶段：续跑「OTHER」execute，确认码 1234ABCD，",
+            "作为授权者 我授权你在本会话执行第2阶段：续跑「DEMO」adjudicate，确认码 1234ABCD，",
+            "作为授权者 我授权你在本会话执行第2阶段：续跑「DEMO」execute，确认码 1234ABCE，",
+            "作为授权者 我授权你在本会话执行第3阶段：续跑「DEMO」execute，确认码 1234ABCD，",
+            "作为授权者 我授权你在本会话执行第2阶段：续跑「DEMO」execute",
+        ]
+        for index, bad in enumerate(bads):
+            with self.subTest(bad=bad):
+                state = self._fresh_demo_handoff(f"full-bad-{index}")
+                before = json.dumps(state, sort_keys=True, ensure_ascii=False)
+                with self.assertRaises(ValueError):
+                    self.pg.resume(state, "execute", None, bad)
+                self.assertEqual(json.dumps(state, sort_keys=True, ensure_ascii=False), before)
+                self.assertEqual(state["phases"]["execute"]["status"], "awaiting_approval")
+        # 任务样例也必须严格匹配：状态任务非 DEMO 时同一原话拒绝
+        state = self._fresh_demo_handoff("full-task-mismatch", task="TASK-1")
+        with self.assertRaises(ValueError):
+            self.pg.resume(state, "execute", None, good)
+        self.assertEqual(state["phases"]["execute"]["status"], "awaiting_approval")
+
+    def test_cross_session_standard_sentence_with_trailing_comma_new_and_legacy(self):
+        standard = "续跑「DEMO」execute，确认码 1234ABCD，"
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy):
+                state = self._fresh_demo_handoff(f"cross-standard-{legacy}")
+                json_path = md_path = None
+                before_json = before_md = None
+                if legacy:
+                    record = state["phases"]["plan"]["handoff"]
+                    json_path, md_path = Path(record["json"]), Path(record["markdown"])
+                    data = json.loads(json_path.read_text(encoding="utf-8"))
+                    data.pop("auth_policy", None)
+                    data["confirm_text"] = self.pg.LEGACY_HANDOFF_CONFIRM_TEMPLATE.format(
+                        task="DEMO", phase="execute", label="批量执行与状态采集", token="1234ABCD",
+                        model_hint=self.pg.ROUTING["execute"]["model_hint"],
+                        model_class=self.pg.ROUTING["execute"]["model_class"])
+                    json_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n",
+                                         encoding="utf-8")
+                    md_path.write_text(self.pg._render_handoff_md(data), encoding="utf-8")
+                    before_json, before_md = json_path.read_bytes(), md_path.read_bytes()
+                self.pg.resume(state, "execute", "SESS-2", standard)
+                self.assertEqual(state["phases"]["execute"]["approval"]["mode"], "cross_session")
+                self.assertEqual(state["phases"]["execute"]["approval"]["authorization"],
+                                 "original_confirm_text")
+                self.assertEqual(state["active_session"], "SESS-2")
+                if legacy:
+                    self.assertEqual(json_path.read_bytes(), before_json, "旧包不因接受标准句而改写")
+                    self.assertEqual(md_path.read_bytes(), before_md)
+
+    def test_cross_session_standard_sentence_rejects_wrong_task_phase_or_code(self):
+        state = self._fresh_demo_handoff("cross-standard-bad")
+        before = json.dumps(state, sort_keys=True, ensure_ascii=False)
+        bads = [
+            "续跑「OTHER」execute，确认码 1234ABCD，",
+            "续跑「DEMO」adjudicate，确认码 1234ABCD，",
+            "续跑「DEMO」execute，确认码 1234ABCE，",
+            "续跑「DEMO」execute，确认码 1234ABCD，模型多余",
+        ]
+        for bad in bads:
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    self.pg.resume(state, "execute", "SESS-2", bad)
+                self.assertEqual(json.dumps(state, sort_keys=True, ensure_ascii=False), before)
+                self.assertEqual(state["phases"]["execute"]["status"], "awaiting_approval")
+
+    def test_same_session_two_hops_reach_verdict_without_duplicate_or_fake_model(self):
+        self._finish_same_session_chain()
+        self.assertEqual([s["id"] for s in self.state["sessions"]], ["SESS-1"])
+        self.assertIsNone(self.state["sessions"][0].get("closed_at"))
+        self.assertEqual(self.state["active_session"], "SESS-1")
+        self.assertIsNone(self.state["phases"]["execute"]["routing"]["declared_class"])
+        self.assertIsNone(self.state["phases"]["adjudicate"]["routing"]["declared_class"])
+        plan_history = [h for h in self.state["history"] if h["phase"] == "plan"]
+        self.assertTrue(any(h["action"] == "complete" and h["detail"].get("session") == "SESS-1"
+                            for h in plan_history), "原阶段完成留痕须保留")
+        self.assertTrue(any(h["action"] == "resume" and h["phase"] == "execute"
+                            for h in self.state["history"]))
+        self.assertFalse(self.state["phases"]["plan"]["handoff"]["consumed"] is False)
+        check = self.check()
+        self.assertTrue(check["verdict_allowed"], check["reasons"])
+        self.assertIsNone(check["phase_ceiling"], check["limitations"])
+        self.assertTrue(any(w["code"] == "routing_undeclared" for w in check["warnings"]))
+
+    def test_same_session_missing_host_id_uses_bound_session_and_reopen_not_conflict(self):
+        self._to_handoff("plan")
+        self.state["sessions"][0]["closed_at"] = "2026-01-01T00:00:00+00:00"
+        self.pg.resume(self.state, "execute", None, "我授权在本会话执行第2阶段")
+        self.assertEqual([s["id"] for s in self.state["sessions"]], ["SESS-1"])
+        self.assertIsNone(self.state["sessions"][0]["closed_at"])
+        self.assertIn("reopened_at", self.state["sessions"][0])
+        self.assertEqual(self.state["active_session"], "SESS-1")
+        self.assertEqual(self.state["phases"]["plan"]["handoff"]["consumed_by_session"], "SESS-1")
+        self.assertTrue(self.state["phases"]["plan"]["handoff"]["consumed"])
+
+    def test_same_session_bad_confirmations_rejected_without_state_change(self):
+        self._to_handoff("plan")
+        before = json.dumps(self.state, sort_keys=True, ensure_ascii=False)
+        token = self.state["phases"]["plan"]["handoff"]["token"]
+        bads = [
+            "继续", f"确认码 {token}", "确认进入第三阶段", "确认2阶", "确认2阶段",
+            "我授权你在当前会话执行第二阶", "确认进入第2阶", "我授权在本会话执行第3阶段",
+            "我不授权在本会话执行第2阶段", "是否确认进入第2阶段？", "不要进入第2阶段",
+            "示例：我授权在本会话执行第2阶段", "“我授权在本会话执行第2阶段”",
+            f"我授权在本会话执行第2阶段，确认码 DEADBEEF",
+        ]
+        for bad in bads:
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    self.pg.resume(self.state, "execute", "SESS-1", bad)
+                self.assertEqual(json.dumps(self.state, sort_keys=True, ensure_ascii=False), before)
+                self.assertEqual(self.state["phases"]["execute"]["status"], "awaiting_approval")
+        # 跨会话位置只给同会话授权句：不能把未知跨会话假定为原会话
+        with self.assertRaises(ValueError):
+            self.pg.resume(self.state, "execute", "SESS-2", "我授权在本会话执行第2阶段")
+        self.assertEqual(json.dumps(self.state, sort_keys=True, ensure_ascii=False), before)
+
+    def test_cross_session_original_text_and_short_form_and_once_only(self):
+        self._to_handoff("plan")
+        data = json.loads(Path(self.state["phases"]["plan"]["handoff"]["json"]).read_text(
+            encoding="utf-8"))
+        token = data["token"]
+        # 原确认文本
+        self.pg.resume(self.state, "execute", "SESS-2", data["confirm_text"])
+        self.assertEqual(self.state["phases"]["execute"]["approval"]["authorization"],
+                         "original_confirm_text")
+        self.assertIsNone(self.state["phases"]["execute"]["routing"]["declared_class"],
+                          "未声明模型时不得伪造实际模型")
+        before = json.dumps(self.state, sort_keys=True, ensure_ascii=False)
+        with self.assertRaises(ValueError):
+            self.pg.resume(self.state, "execute", "SESS-3", data["confirm_text"])
+        self.assertEqual(json.dumps(self.state, sort_keys=True, ensure_ascii=False), before)
+
+        fresh = self.pg.init_state(self.folder / "short.json", "TASK-1", "SESS-1")
+        self.pg.start(fresh, "plan", "SESS-1")
+        self.pg.complete(fresh, "plan", session="SESS-1")
+        self.pg.submit(fresh, "execute", session="SESS-1", artifacts=self.artifacts)
+        (self.folder / "short-handoff").mkdir()
+        self.pg.checkpoint(fresh, "plan", self.folder / "short-handoff", session="SESS-1")
+        token = fresh["phases"]["plan"]["handoff"]["token"]
+        short = f"TASK-1 execute {token}"
+        self.pg.resume(fresh, "execute", "SESS-2", short, model_class="fast")
+        self.assertEqual(fresh["phases"]["execute"]["approval"]["authorization"],
+                         "task_phase_code")
+
+    def test_cross_session_rejects_wrong_or_malformed_confirmations(self):
+        self._to_handoff("plan")
+        token = self.state["phases"]["plan"]["handoff"]["token"]
+        before = json.dumps(self.state, sort_keys=True, ensure_ascii=False)
+        bads = [
+            f"确认码 {token}", f"TASK-1 execute DEADBEEF", f"TASK-2 execute {token}",
+            f"TASK-1 adjudicate {token}", f"不续跑 TASK-1 execute {token}",
+            f"TASK-1 execute {token}？", f"示例：TASK-1 execute {token}",
+        ]
+        for bad in bads:
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    self.pg.resume(self.state, "execute", "SESS-2", bad)
+                self.assertEqual(json.dumps(self.state, sort_keys=True, ensure_ascii=False), before)
+
+    def test_legacy_handoff_preserved_and_original_confirm_text_works(self):
+        self._to_handoff("plan")
+        record = self.state["phases"]["plan"]["handoff"]
+        json_path, md_path = Path(record["json"]), Path(record["markdown"])
+        data = json.loads(json_path.read_text(encoding="utf-8"))
+        data.pop("auth_policy", None)
+        data["confirm_text"] = self.pg.LEGACY_HANDOFF_CONFIRM_TEMPLATE.format(
+            task="TASK-1", phase="execute", label="批量执行与状态采集", token=data["token"],
+            model_hint=self.pg.ROUTING["execute"]["model_hint"],
+            model_class=self.pg.ROUTING["execute"]["model_class"])
+        legacy_json = json.dumps(data, ensure_ascii=False, indent=2)
+        legacy_md = self.pg._render_handoff_md(data)
+        json_path.write_text(legacy_json, encoding="utf-8")
+        md_path.write_text(legacy_md, encoding="utf-8")
+        self.assertIsNone(self.pg._handoff_problem(self.state, "plan"))
+        self.assertIn("1. 结束当前会话", legacy_md)
+        js_before, md_before = json_path.read_bytes(), md_path.read_bytes()
+        self.pg.resume(self.state, "execute", "SESS-2", data["confirm_text"])
+        self.assertEqual(self.state["phases"]["execute"]["status"], "approved")
+        self.assertEqual(json_path.read_bytes(), js_before, "旧包确认文本不得改写或重算")
+        self.assertEqual(md_path.read_bytes(), md_before)
+
+    def test_package_inconsistency_and_incomplete_phase_rejected(self):
+        self._to_handoff("plan")
+        md_path = Path(self.state["phases"]["plan"]["handoff"]["markdown"])
+        original = md_path.read_text(encoding="utf-8")
+        md_path.write_text(original + "\n篡改\n", encoding="utf-8")
+        before = json.dumps(self.state, sort_keys=True, ensure_ascii=False)
+        with self.assertRaises(ValueError):
+            self.pg.resume(self.state, "execute", "SESS-1", "我授权在本会话执行第2阶段")
+        self.assertEqual(json.dumps(self.state, sort_keys=True, ensure_ascii=False), before)
+        md_path.write_text(original, encoding="utf-8")
+        # 阶段未 complete 时不能 checkpoint/resume 下一阶段
+        fresh = self.pg.init_state(self.folder / "fresh.json", "TASK-2", "SESS-1")
+        self.pg.start(fresh, "plan", "SESS-1")
+        before_fresh = json.dumps(fresh, sort_keys=True, ensure_ascii=False)
+        with self.assertRaises(ValueError):
+            self.pg.checkpoint(fresh, "plan", self.folder / "fresh-handoff", session="SESS-1")
+        with self.assertRaises(ValueError):
+            self.pg.resume(fresh, "execute", "SESS-1", "我授权在本会话执行第2阶段")
+        self.assertEqual(json.dumps(fresh, sort_keys=True, ensure_ascii=False), before_fresh)
 
 
 if __name__ == "__main__":

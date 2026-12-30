@@ -45,7 +45,7 @@ NOT_RUN表示尚无attempt，不提交FINISH；BLOCKED/SKIPPED需在actual说明
 
 ## 对抗探针与扰动台账
 
-对抗批次的扰动、注入与探针结果统一回到本台账体系登记：能力探测、预算停机与扰动启停纪律见 `adversarial-testing.md`；扰动残留按本文件「写操作台账」收尾，探针事件与候选复核另见 `finding-triage.md`。对抗不建立第二台账，不绕过单写者锁。
+对抗批次的扰动、注入与探针结果统一回到本台账体系登记：能力探测、预算停机与扰动启停纪律见 `adversarial-testing.md`；扰动残留按本文件「写操作台账」收尾，探针事件与候选复核另见 `finding-triage.md`。对抗不建立第二台账，不绕过单写者锁。**攻击指标自动统计**：探针数、有效缺陷、误报、未裁定、风险覆盖等由 `attack_coverage.py`/`adversarial_gate.py` 从已有台账、plan 与复核记录自动汇总，不要求每轮另行手填；仍需在台账留下真实高风险与显式专项范围探针事件及证据。
 
 ## 攻击面字段（每条 FINISH 必填）
 
@@ -56,7 +56,7 @@ NOT_RUN表示尚无attempt，不提交FINISH；BLOCKED/SKIPPED需在actual说明
 | `path_type` | positive / boundary / exception / permission / combo / ui_content / usability / accessibility / data_consistency / regression | 本用例打的是哪个攻击维度；`positive` 只用于"确认功能可用" |
 | `surf_id` | `SURF-…` | 对应的风险面，须在对抗 plan 的 surfaces 清单内 |
 | `method` | 方法库稳定 ID（`probe-playbook.md` B 节） | 用了哪种方法；多样性只作披露，不作配额 |
-| `hypothesis` | 自由文本 | **可证伪预测**："如果 <条件> 则 <可观察的坏结果>"，须含可核对的取值/对象/状态或明确预期方向；空话（如"输入不对就会坏"）不计入覆盖但保留披露。每个高风险风险面至少一条；写了要能被执行出来 |
+| `hypothesis` | 自由文本 | **可证伪预测**："如果 <条件> 则 <可观察的坏结果>"，须含可核对的取值/对象/状态或明确预期方向；空话（如"输入不对就会坏"）不计入覆盖但保留披露。每个必选风险面（`risk=high` 或显式专项范围 `required=true`）至少一条；写了要能被执行出来 |
 | `hypothesis_outcome` | broken / held / blocked | 该预测是否被打破；缺省时按 status 推导（FAIL→broken、PASS→held、BLOCKED→blocked）。**broken 是产出不是违规**。**推导不出结果时为「缺结果」，不得计入 held**——没跑出结果不等于假设没被打破 |
 | `oracle_source` | independent / self_attested | 判据来自独立通道还是被测物自己的回显 |
 | `oracle_channel` | 自由文本 | `independent` 必填且要点名通道（网页端 DOM/接口响应/持久化读回）；只写"读回一致"不算 |
@@ -85,7 +85,7 @@ NOT_RUN表示尚无attempt，不提交FINISH；BLOCKED/SKIPPED需在actual说明
 |---|---|
 | 缺 `path_type`、`method` 或 `path_type` 全为 positive | 攻击密度低于 0.30 |
 | 声明 `independent` 却拿不出通道/证据 | 计划外风险面（`surfaces_beyond_plan` 计为产出） |
-| 高风险风险面没有一条可证伪预测 | 方法多样性不足 |
+| 必选风险面（`risk=high` 或显式专项范围 `required=true`）没有一条可证伪预测 | 方法多样性不足 |
 | 一条独立判据都没有（绝对零，不是比例） | 风险面关联率偏低 |
 | 失效假设缺结果（`hypotheses.no_result`） | 高风险面单一方法但未全 held、或尚未验证（`high_risk_surface_single_method` 提示 + 复测建议） |
 | 高风险面写了预测但无可采信验证结果 | 可疑自然语言措辞（`suspicious_wording`） |

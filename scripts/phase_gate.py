@@ -1,17 +1,19 @@
-"""Three-phase execution gate: plan -> execute -> adjudicate, across separate sessions.
+"""Three-phase execution gate: plan -> execute -> adjudicate, with explicit user-authorized handoff.
 
 设计原则：
-1. **阶段之间换会话，不换会话不给过。** 一个阶段做完必须 `checkpoint` 收尾并结束本会话；
-   下一阶段只能在用户**新开的会话**里用 `resume` 启动。换会话才谈得上换模型——
-   同会话内确认（legacy `approve`）虽保留兼容，但一律记 `same_session`，结论上限压“待核实”。
-2. 阶段推进只认状态机，不认“我觉得可以了”。`resume` 必须带用户在新会话里原样粘回的
-   确认码（由 `checkpoint` 生成并打印），缺确认码即拒绝；确认文本随记录留痕。
+1. **阶段推进只认用户明确授权。** 一个阶段做完必须 `checkpoint` 收尾并生成交接包；
+   下一阶段可用用户原话在同一会话 `resume`（绑定当前唯一待接任务，不要求重输确认码），
+   也可在新会话凭原确认文本或“任务号+目标阶段+正确确认码” `resume`。同会话不再因
+   “未换会话”被压上限；legacy `approve` 仍保留旧路径并记 `same_session`。
+2. 阶段推进只认状态机，不认“我觉得可以了”。缺授权、错误码、错任务/阶段、否定、
+   疑问、引用示例、泛泛“继续”及已消费/不一致/阶段未完成一律拒绝且不改状态；
+   确认文本随记录留痕。
 3. 采集阶段只许记录观察，不许下判定：记录里出现判定字段或 PASS/FAIL 类枚举值时拒绝写入。
    这条把“采集方只负责点、填、读，不负责判定”落成机械约束，而不是口头约定。
 4. 裁决阶段只许依据实际观察下判定：无证据引用、依据来源非 observed_*、
    或声明“由脚本补全页面行为”时拒绝。这是诚实性规则的机械投影。
-5. 模型路由以“声明 + 核对”实现：每阶段必须声明实际执行模型类别，与路由表不符时
-   结论上限压“待核实”，除非显式记录误配理由。本脚本不切换模型，只核对声明。
+5. 模型路由只作效率建议：模型类别/思考强度不强制填写，实际未知可留空；
+   不阻断推进，也不压结论上限，只保留可见提示。本脚本不切换模型、不伪造实际模型。
 6. 本闸门只约束阶段顺序、会话边界与记录合规，不产生“通过/不通过”业务结论；
    技术结论仍由 execution_ledger / adversarial_gate 计算并按最严取齐。
 
@@ -24,7 +26,9 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import sys
+import unicodedata
 
 
 def _sibling(name):
@@ -99,10 +103,14 @@ ROUTING = {
 
 STATUSES = {"pending", "awaiting_approval", "approved", "in_progress", "done", "rejected"}
 
-# 交接确认文本模板：checkpoint 打印给用户，用户在**新会话**里原样粘回
-HANDOFF_CONFIRM_TEMPLATE = "续跑「{task}」{phase}，确认码 {token}，模型 {model_hint}（{model_class}）"
+# 交接确认文本模板（新包）：跨会话原样粘回；同会话可直接用明确授权原话。
+# 旧包没有 HANDOFF_AUTH_POLICY 标记，保留其原 confirm_text 与旧版 Markdown 以便读取校验。
+HANDOFF_AUTH_POLICY = "explicit-auth/1"
+HANDOFF_CONFIRM_TEMPLATE = "续跑「{task}」{phase}，确认码 {token}"
+LEGACY_HANDOFF_CONFIRM_TEMPLATE = "续跑「{task}」{phase}，确认码 {token}，模型 {model_hint}（{model_class}）"
 HANDOFF_FILE = "handoff-{phase}.md"
 HANDOFF_JSON = "handoff-{phase}.json"
+PHASE_ORDINALS = {"execute": ("2", "二"), "adjudicate": ("3", "三")}
 
 # 采集阶段禁入的判定类键名（出现即视为越界判定）
 # 采集阶段禁判定：同义字段必须一起禁，否则老实写 verdict 的被拦、写 status 的绕过。
@@ -1584,16 +1592,15 @@ def _runtime_diagnostics(budget_ledger, capabilities):
 
 def checkpoint(state, phase, handoff_dir, note=None, artifacts=None, session=None,
                budget_ledger=None, capabilities=None):
-    """阶段收尾：写交接包并停在 awaiting_new_session——**本会话到此结束**。
+    """阶段收尾：写交接包并停在 awaiting_session_for（等待用户明确授权后 resume）。
 
     D3：budget_ledger / capabilities 为两个 JSON 路径（可选）；提供时派生
     runtime_diagnostics 独立字段进交接包（不落 state、不进 pending_inputs）。
 
-
-    这是“每阶段停止会话、换会话换模型”的机械落点：
+    这是“阶段收尾、等待用户授权续跑”的机械落点：
     - 必须先把下一阶段 submit 好（最后一阶段除外），否则交接包没有明确的下一步；
-    - 生成确认码并打印确认文本，用户需在**新会话**里原样粘回；
-    - 状态置 awaiting_new_session 后，本会话任何推进命令都会被拒。
+    - 生成确认码与跨会话确认文本（模型仅建议）；同会话可由用户明确授权原话续跑；
+    - 状态置 awaiting_session_for 后，本会话任何推进命令都会被拒，直到 resume 消费交接。
     """
     session = _require_session(state, session)
     entry = _entry(state, phase)
@@ -1626,10 +1633,10 @@ def checkpoint(state, phase, handoff_dir, note=None, artifacts=None, session=Non
     confirm_text = None
     if nxt:
         confirm_text = HANDOFF_CONFIRM_TEMPLATE.format(
-            task=state.get("task"), phase=nxt, label=PHASE_LABELS[nxt], token=token,
-            model_hint=ROUTING[nxt]["model_hint"], model_class=ROUTING[nxt]["model_class"])
+            task=state.get("task"), phase=nxt, label=PHASE_LABELS[nxt], token=token)
     handoff = {
         "schema": "phase-handoff/1",
+        "auth_policy": HANDOFF_AUTH_POLICY,
         "task": state.get("task"),
         # 相对路径化基准：handoff 目录的父级即任务工作区根（只增字段，旧 JSON 兼容）。
         "workspace": str(Path(handoff_dir).resolve().parent),
@@ -1646,9 +1653,9 @@ def checkpoint(state, phase, handoff_dir, note=None, artifacts=None, session=Non
         "pending_inputs": _pending_verdict_inputs(state),
         "note": (note.strip() if isinstance(note, str) and note.strip() else None),
         "created_at": _now(),
-        "resume_command": (f"python scripts/phase_gate.py resume {phase}-state --phase {nxt} "
-                           f"--session <新会话标识> --user-confirm \"<粘贴确认文本>\" "
-                           f"--model-class {ROUTING[nxt]['model_class']}"
+        "resume_command": (f"python scripts/phase_gate.py resume phase-state.json --phase {nxt} "
+                           f"--user-confirm \"<用户原话或确认文本>\" "
+                           f"[--session <原会话标识；显式传入更稳，省略仅限明确“本会话/当前会话”且已唯一绑定；跨会话填未使用新会话>]"
                            if nxt else None),
         # D3：独立诊断字段（派生可重建；不落 state 顶层、不进 pending_inputs——X-06）
         "runtime_diagnostics": _runtime_diagnostics(
@@ -1674,6 +1681,7 @@ def checkpoint(state, phase, handoff_dir, note=None, artifacts=None, session=Non
 
 
 def _render_handoff_md(handoff):
+    new_style = handoff.get("auth_policy") == HANDOFF_AUTH_POLICY
     lines = [
         f"# 阶段交接包 · {handoff['task']}",
         "",
@@ -1685,11 +1693,18 @@ def _render_handoff_md(handoff):
         "",
     ]
     if handoff["next_routing"]:
-        lines += [
-            f"- **下一阶段建议模型**：{handoff['next_routing']['model_hint']}"
-            f"（类别 `{handoff['next_routing']['model_class']}`）",
-            "",
-        ]
+        if new_style:
+            lines += [
+                f"- **下一阶段建议模型（可选，不强制）**：{handoff['next_routing']['model_hint']}"
+                f"（类别 `{handoff['next_routing']['model_class']}`）；实际模型/思考强度未知可留空",
+                "",
+            ]
+        else:
+            lines += [
+                f"- **下一阶段建议模型**：{handoff['next_routing']['model_hint']}"
+                f"（类别 `{handoff['next_routing']['model_class']}`）",
+                "",
+            ]
     lines += ["## 本阶段产物", ""]
     items = (handoff.get("artifacts") or []) + (handoff.get("extra_artifacts") or [])
     base = handoff.get("workspace")
@@ -1727,19 +1742,43 @@ def _render_handoff_md(handoff):
     if handoff.get("note"):
         lines += ["", "## 交接说明", "", handoff["note"]]
     if handoff.get("next_routing"):
-        lines += [
-            "",
-            "## 操作步骤（必须由用户完成）",
-            "",
-            f"1. 结束当前会话，新开一个会话并把执行模型切换为 {handoff['next_routing']['model_hint']}"
-            "（同会话内换模型不视为跨阶段交接）；",
-            "2. 在新会话里把下面这段确认文本原样发出；新会话据此执行 resume 后，才允许 start 下一阶段：",
-            "",
-            "```text",
-            handoff["confirm_text"] or "（无下一阶段，本任务三阶段已结束）",
-            "```",
-            "",
-        ]
+        if new_style:
+            ordinals = PHASE_ORDINALS.get(handoff["next_phase"], ("?", "?"))
+            lines += [
+                "",
+                "## 操作步骤（由用户明确授权）",
+                "",
+                f"1. 同会话续跑：用户明确说出完整授权指令（如“我授权你在当前会话执行第{ordinals[0]}阶段”"
+                f"或“确认进入第{ordinals[1]}阶段”）；普通“继续执行第{ordinals[0]}阶段”须显式传入与原会话一致的 `--session`。"
+                f"省略 `--session` 仅允许明确指定“本会话/当前会话”且已有唯一绑定的指令。随后执行 `resume phase-state.json --phase "
+                f"{handoff['next_phase']} --user-confirm \"<用户原话>\" --session <原会话标识>`；"
+                "省略 `--session` 仅限明确“本会话/当前会话”且唯一绑定场景，残句/泛泛继续/仅确认码拒绝，无需重输确认码。",
+                "2. 跨会话续跑（可选）：新开会话后把下面这段确认文本原样发出，"
+                "或用“任务号+目标阶段+正确确认码”的简短表述，执行 `resume phase-state.json "
+                f"--phase {handoff['next_phase']} --session <新会话标识> --user-confirm \"<用户确认文本>\"`。"
+                "模型与思考强度仅为建议，实际未知可留空。",
+                "",
+                "```text",
+                handoff["confirm_text"] or "（无下一阶段，本任务三阶段已结束）",
+                "```",
+                "",
+                "resume 消费交接并放行后，才允许 start 下一阶段。",
+                "",
+            ]
+        else:
+            lines += [
+                "",
+                "## 操作步骤（必须由用户完成）",
+                "",
+                f"1. 结束当前会话，新开一个会话并把执行模型切换为 {handoff['next_routing']['model_hint']}"
+                "（同会话内换模型不视为跨阶段交接）；",
+                "2. 在新会话里把下面这段确认文本原样发出；新会话据此执行 resume 后，才允许 start 下一阶段：",
+                "",
+                "```text",
+                handoff["confirm_text"] or "（无下一阶段，本任务三阶段已结束）",
+                "```",
+                "",
+            ]
     else:
         lines += ["", "## 操作步骤（必须由用户完成）", "",
                   "本任务三阶段已结束，无需交接。", ""]
@@ -1752,21 +1791,132 @@ def _render_handoff_md(handoff):
     return "\n".join(lines)
 
 
+def _norm_auth_text(text):
+    value = unicodedata.normalize("NFKC", str(text or ""))
+    return re.sub(r"\s+", " ", value).strip()
+
+
+def _auth_rejected_reason(text):
+    """明确拒绝疑问、否定、引用示例与空内容；只做整句校验前的安全否决。"""
+    raw = _norm_auth_text(text)
+    if not raw:
+        return "缺少用户确认文本"
+    if re.search(r"[?？]", raw):
+        return "疑问句不构成明确授权"
+    if re.match(r"^[\"'“”‘’]", raw) or re.search(r"[\"'“”]$", raw):
+        return "引用/转述文本不构成用户授权"
+    if re.search(r"(^|[：:\s])(示例|例如|比如|举例|引用|模板|格式|演示)\s*[:：]?", raw):
+        return "引用示例不构成用户授权"
+    if re.search(r"(不授权|不同意|不确认|不批准|不要|不得|不能|不可以|勿|暂不|暂缓|取消|拒绝|未授权|无需|不用|别执行|别进入|别确认|别开始)", raw):
+        return "否定表述不构成授权"
+    return None
+
+
+def _explicit_wrong_code(raw, task, token):
+    """用户原文显式给出确认码时必须正确；不因未写确认码（同会话允许）而拒绝。"""
+    rest = raw.replace(str(task), " ") if task else raw
+    codes = [c.upper() for c in re.findall(r"(?<![0-9A-Za-z])[0-9A-Fa-f]{8}(?![0-9A-Za-z])", rest)]
+    if any(code != token for code in codes):
+        return True
+    if "确认码" in raw:
+        match = re.search(r"确认码\s*[:：]?\s*([0-9A-Za-z]+)", raw)
+        if match and match.group(1).upper() != token:
+            return True
+        if not match and token not in codes:
+            return True
+    return False
+
+
+def _strip_trailing_punct(text):
+    return re.sub(r"[\s,，。.;；、]+$", "", _norm_auth_text(text)).strip()
+
+
+def _confirm_text_matches(raw, task, phase, token, original_confirm=None):
+    """标准续跑整句（含旧包不含模型版本/尾逗号）或交接包原确认文本的严格整句匹配。"""
+    norm = _strip_trailing_punct(raw)
+    if original_confirm and norm == _strip_trailing_punct(original_confirm):
+        return True
+    if not task or not phase or not token:
+        return False
+    pattern = (rf"^续跑\s*「{re.escape(str(task))}」\s*{re.escape(str(phase))}\s*[,，]?\s*"
+               rf"确认码\s*[:：]?\s*{re.escape(str(token))}$")
+    return re.fullmatch(pattern, norm) is not None
+
+
+def _parse_same_session_core(text):
+    """解析明确的同会话授权整句；拒绝残句（如“确认2阶”），返回目标阶段与会话范围标记。"""
+    raw = _strip_trailing_punct(text)
+    raw = re.sub(r"^作为授权者\s*[：:,，]?\s*", "", raw)
+    phase_nums = {"2": "execute", "二": "execute", "3": "adjudicate", "三": "adjudicate"}
+    prefix = (
+        r"(?:(?:我)?(?:现在)?(?:授权|同意|确认|批准)(?:你)?"
+        r"(?:(?:在)?(?:本会话|当前会话))?(?:内)?"
+        r"(?:执行|进入|开始|推进|继续)"
+        r"|继续(?:执行|进入|开始|推进))"
+    )
+    match = re.fullmatch(rf"(?P<prefix>{prefix})第(?P<num>2|二|3|三)阶段", raw)
+    if not match:
+        return None
+    return {
+        "phase": phase_nums[match.group("num")],
+        "has_session_scope": bool(re.search(r"(?:本会话|当前会话)", match.group("prefix"))),
+    }
+
+
+def _parse_same_session_authorization(raw, task, token, original_confirm=None):
+    """解析同会话授权整句，可带“：续跑…确认码…”的完整交接原话后缀。"""
+    norm = _strip_trailing_punct(raw)
+    parts = re.split(r"\s*[:：]\s*", norm, maxsplit=1)
+    core = _parse_same_session_core(parts[0])
+    if core is None:
+        return None
+    if len(parts) == 1:
+        return dict(core, suffix_present=False, suffix_ok=True)
+    suffix = parts[1].strip()
+    return dict(core, suffix_present=True,
+                suffix_ok=bool(suffix) and _confirm_text_matches(
+                    suffix, task, core["phase"], token, original_confirm))
+
+
+def _same_session_authorization(raw, phase, task=None, token=None, original_confirm=None):
+    parsed = _parse_same_session_authorization(raw, task, token, original_confirm)
+    return bool(parsed and parsed["phase"] == phase and parsed.get("suffix_ok", True))
+
+
+def _cross_short_confirm(raw, task, phase, token):
+    nums = PHASE_ORDINALS.get(phase)
+    if not task or not nums:
+        return False
+    n, cn = nums
+    phase_alts = "|".join([
+        re.escape(phase), rf"第?{re.escape(n)}阶段", rf"第?{re.escape(cn)}阶段",
+        rf"阶段{re.escape(n)}", rf"阶段{re.escape(cn)}", rf"{re.escape(cn)}阶段",
+    ])
+    sep = r"(?:[\s,，、;；]+)"
+    pattern = (rf"^(?:任务{sep})?{re.escape(str(task))}{sep}"
+               rf"(?:{phase_alts}){sep}(?:确认码{sep}[:：]?)?{re.escape(token)}$")
+    return re.fullmatch(pattern, _strip_trailing_punct(raw)) is not None
+
+
 def resume(state, phase, new_session, user_confirm, model_class=None, model_name=None,
            note=None):
-    """新会话续跑：凭用户粘贴的确认文本放行某阶段。这是换会话（换模型）的唯一入口。"""
+    """续跑放行：同会话凭明确用户指令，跨会话凭原确认文本或“任务号+目标阶段+正确码”。
+
+    缺宿主会话标识时沿用交接会话（已绑定逻辑会话）；显式给出不同会话才按跨会话校验。
+    任何拒绝发生在修改 state 前，不落盘、不改状态。
+    """
     entry = _entry(state, phase)
     waiting_for = state.get("awaiting_session_for")
     if waiting_for != phase:
         if entry["status"] == "awaiting_approval":
             prior = PHASES[PHASES.index(phase) - 1] if PHASES.index(phase) else "（起点）"
             raise ValueError(f"阶段 {phase} 处于 awaiting_approval：须先由上一阶段"
-                             f"（{prior}）的会话执行 checkpoint 生成交接包，再在新会话 resume")
-        raise ValueError(f"phase {phase} 不在等待新会话状态（awaiting_session_for={waiting_for}, "
-                         f"status={entry['status']}）；跨会话续跑只能接在 checkpoint 之后")
+                             f"（{prior}）的会话执行 checkpoint 生成交接包，再 resume")
+        raise ValueError(f"phase {phase} 不在等待恢复状态（awaiting_session_for={waiting_for}, "
+                         f"status={entry['status']}）；resume 只能接在 checkpoint 之后")
     if entry.get("status") not in {"awaiting_approval", "pending", "rejected"}:
         raise ValueError(f"phase {phase} 状态为 {entry['status']}：交接点应停在待放行，"
-                         "不应已放行或已开始；疑似跨会话推进被绕过")
+                         "不应已放行或已开始；疑似阶段推进被绕过")
     prior = PHASES[PHASES.index(phase) - 1]
     prior_entry = state["phases"][prior]
     handoff = prior_entry.get("handoff") or {}
@@ -1777,39 +1927,76 @@ def resume(state, phase, new_session, user_confirm, model_class=None, model_name
     problem = _handoff_problem(state, prior)
     if problem:
         raise ValueError(problem + '；请核对原始交接文件，未消费交接')
-    new_session = _text(new_session, "session")
-    if new_session == handoff.get("session"):
-        raise ValueError(f"新会话标识与交接会话 {new_session} 相同："
-                         "阶段之间必须换会话——同会话续跑等于没换模型，不给过")
-    if _session_record(state, new_session):
-        raise ValueError(f"会话 {new_session} 已使用过：不同阶段必须各自使用新会话")
+    handoff_session = handoff.get("session")
+    given_session = str(new_session).strip() if isinstance(new_session, str) and new_session.strip() else None
+    session_omitted = given_session is None
+    same_session = session_omitted or given_session == handoff_session
+    if same_session:
+        if not handoff_session or not _session_record(state, handoff_session):
+            raise ValueError("交接会话记录缺失：缺少可沿用的已绑定逻辑会话")
+        active = state.get("active_session")
+        if session_omitted and active != handoff_session:
+            if active:
+                raise ValueError("省略 --session 时当前会话绑定不唯一：无法确认当前会话即交接会话；"
+                                 "请显式传入与原会话一致的 --session")
+            raise ValueError("省略 --session 时缺少唯一当前会话绑定：无法确认当前会话即交接会话；"
+                             "请显式传入与原会话一致的 --session")
+        target_session = handoff_session
+    else:
+        target_session = _text(given_session, "session")
+        if _session_record(state, target_session):
+            raise ValueError(f"会话 {target_session} 已使用过：跨会话续跑须使用未使用过的新会话标识")
     ok, why = _prior_done(state, phase)
     if not ok:
         raise ValueError(why)
-    # 范围变更先批后动：跨会话 resume 同样是"继续往前做"，未批准的范围变更
-    # 不得借换会话绕过。只读观察凭据齐备即可继续，不在此列。
     pending = _pending_scope_changes(state)
     if pending:
         raise ValueError("存在未批准的范围变更修订申请："
                          + "、".join(a["id"] for a in pending)
-                         + "（先批后动；不得借跨会话 resume 绕过）")
+                         + "（先批后动；不得借 resume 绕过）")
     confirm = _text(user_confirm, "user_confirm")
     token = str(handoff.get("token") or "").upper()
     if not token:
         raise ValueError("交接包缺少确认码：该阶段未正常 checkpoint，须重新收尾")
-    if token not in confirm.upper():
-        raise ValueError(f"用户确认文本未包含交接确认码 {token}："
-                         "须把交接包里的确认文本原样粘回，不得由智能体代填或改写")
-    # 确认文本由用户在新会话粘贴，但脚本无法证明这行字确实是人打的（同一进程也能
-    # 自拟会话标识与确认文本）。故 by 记 user_declared、verified=false：如实标注
-    # 「用户声明放行」而非冒充已核验的人工放行；不新增硬拦，置信边界写在模块文档里。
-    approval = {"by": "user_declared", "verified": False, "via": "new_session",
-                "mode": "cross_session",
-                "at": _now(), "note": confirm,
-                "from_session": handoff.get("session"), "to_session": new_session,
-                "confirm_token": token}
-    entry["approval"] = approval
-    entry["routing"] = {
+    raw = _norm_auth_text(confirm)
+    rejected = _auth_rejected_reason(confirm)
+    if rejected:
+        raise ValueError(f"用户确认文本被拒绝：{rejected}")
+    if _explicit_wrong_code(raw, state.get("task"), token):
+        raise ValueError("用户确认文本显式提供了错误确认码：拒绝放行且不改状态")
+    try:
+        handoff_data = json.loads(Path(handoff["json"]).read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"交接包 JSON 不可读：{exc}；请核对原始交接文件")
+    original_confirm = _norm_auth_text(handoff_data.get("confirm_text") or "")
+    if same_session:
+        parsed_auth = _parse_same_session_authorization(
+            raw, state.get("task"), token, original_confirm)
+        if parsed_auth is None:
+            raise ValueError("同会话续跑须绑定当前唯一待接任务的完整明确指令"
+                             "（如“我授权你在当前会话执行第2阶段”或“确认进入第三阶段”；"
+                             "普通“继续执行第2阶段”仅在显式传入与原会话一致的 --session 时接受）；"
+                             "省略 --session 仅允许明确指定“本会话/当前会话”且已有唯一绑定的指令；"
+                             "残句、泛泛“继续”、仅确认码、疑问、否定或引用示例均拒绝")
+        if parsed_auth["phase"] != phase:
+            raise ValueError(f"授权目标阶段不符：当前等待 {phase}，用户授权的是 {parsed_auth['phase']}")
+        if parsed_auth.get("suffix_present") and not parsed_auth.get("suffix_ok"):
+            raise ValueError("授权原话中的任务、阶段或确认码与当前交接不严格匹配：拒绝放行且不改状态")
+        if session_omitted and not parsed_auth["has_session_scope"]:
+            raise ValueError("省略 --session 仅允许明确指定“本会话/当前会话”且已有唯一绑定的用户指令；"
+                             "“继续执行第2阶段”等普通授权句须显式传入与原会话一致的 --session")
+        authorization = "user_instruction"
+    else:
+        if _confirm_text_matches(raw, state.get("task"), phase, token, original_confirm):
+            authorization = "original_confirm_text"
+        elif _cross_short_confirm(raw, state.get("task"), phase, token):
+            authorization = "task_phase_code"
+        else:
+            raise ValueError(f"跨会话确认文本不匹配：须为交接包原确认文本（旧包也接受不含模型的标准续跑整句）、"
+                             f"标准续跑整句“续跑「{state.get('task')}」{phase}，确认码 {token}”"
+                             f"（可带尾逗号），或“任务号+目标阶段+正确确认码 {token}”整句；"
+                             "错误码、异任务、目标不符、疑问、否定与示例均拒绝")
+    routing = {
         "declared_class": (_text(model_class, "model_class").lower() if model_class else None),
         "declared_model": (model_name.strip() if isinstance(model_name, str) and model_name.strip()
                            else None),
@@ -1817,23 +2004,44 @@ def resume(state, phase, new_session, user_confirm, model_class=None, model_name
         "model_hint": ROUTING[phase]["model_hint"],
         "ack": None,
     }
+    if same_session:
+        approval = {"by": "user_declared", "verified": False, "via": "user_instruction",
+                    "mode": "same_session_authorized", "authorization": authorization,
+                    "at": _now(), "note": confirm,
+                    "from_session": handoff_session, "to_session": target_session}
+    else:
+        approval = {"by": "user_declared", "verified": False, "via": "new_session",
+                    "mode": "cross_session", "authorization": authorization,
+                    "at": _now(), "note": confirm,
+                    "from_session": handoff_session, "to_session": target_session,
+                    "confirm_token": token}
+    entry["approval"] = approval
+    entry["routing"] = routing
     entry["status"] = "approved"
     handoff["consumed"] = True
     handoff["consumed_at"] = _now()
-    handoff["consumed_by_session"] = new_session
+    handoff["consumed_by_session"] = target_session
+    handoff["consumed_via"] = approval["via"]
     prior_entry["handoff"] = handoff
     state["awaiting_session_for"] = None
-    for item in state["sessions"]:
-        if item.get("id") == handoff.get("session"):
-            item["closed_at"] = _now()
-    state["sessions"].append({"id": new_session, "opened_at": _now(),
-                              "model_class": entry["routing"]["declared_class"],
-                              "model_name": entry["routing"]["declared_model"],
-                              "closed_at": None, "phases": []})
-    state["active_session"] = new_session
+    if same_session:
+        record = _session_record(state, target_session)
+        if record.get("closed_at") is not None:
+            record["reopened_at"] = _now()
+            record["closed_at"] = None
+        state["active_session"] = target_session
+    else:
+        for item in state["sessions"]:
+            if item.get("id") == handoff_session:
+                item["closed_at"] = _now()
+        state["sessions"].append({"id": target_session, "opened_at": _now(),
+                                  "model_class": routing["declared_class"],
+                                  "model_name": routing["declared_model"],
+                                  "closed_at": None, "phases": []})
+        state["active_session"] = target_session
     _record(state, "resume", phase, dict(approval, note=confirm,
-                                         declared_class=entry["routing"]["declared_class"],
-                                         declared_model=entry["routing"]["declared_model"]))
+                                         declared_class=routing["declared_class"],
+                                         declared_model=routing["declared_model"]))
     return state
 
 
@@ -1929,15 +2137,16 @@ def _routing_warnings(state):
         expected = routing.get("expected_class")
         if not declared:
             warnings.append({"phase": phase, "code": "routing_undeclared",
-                             "message": f"{phase} 未声明实际执行模型类别，无法核对路由"
-                                        f"（应路由 {expected} / {routing.get('model_hint')}）"})
+                             "message": f"{phase} 未填写实际执行模型类别（仅建议，不阻断；"
+                                        f"建议路由 {expected} / {routing.get('model_hint')}）"})
         elif declared != expected:
             acked = bool(routing.get("ack"))
             warnings.append({"phase": phase,
                              "code": "routing_mismatch" if not acked else "routing_mismatch_acknowledged",
                              "declared": declared, "expected": expected,
-                             "message": f"{phase} 声明模型类别 {declared} 与路由表 {expected} 不符"
-                                        + ("（已记录误配理由）" if acked else "")})
+                             "message": f"{phase} 声明模型类别 {declared} 与建议路由 {expected} 不同"
+                                        "（仅效率建议，不阻断、不压上限）"
+                                        + ("（已记录说明）" if acked else "")})
     return warnings
 
 
@@ -2106,10 +2315,10 @@ REASON_POLICY = {
                            "remedy": "补交 check-verdict --regression <regression.json>"},
     "regression_gap": {"mode": "downgrade", "needs_human": False,
                        "remedy": "补回归候选（带 basis）或写明 no_impact_reason 后重交 --regression"},
-    "routing_mismatch": {"mode": "downgrade", "needs_human": True,
-                         "remedy": "确认实际模型类别后执行 ack-routing 记录误配理由，并在报告范围限制中披露"},
+    "routing_mismatch": {"mode": "disclose", "needs_human": False,
+                         "remedy": "仅建议：模型类别/思考强度不强制；如需留痕可用 ack-routing 记录说明"},
     "routing_undeclared": {"mode": "disclose", "needs_human": False,
-                           "remedy": "声明实际模型类别（--model-class）"},
+                           "remedy": "可选：声明实际模型类别（--model-class）；实际未知可留空"},
     "routing_acknowledged": {"mode": "disclose", "needs_human": False,
                              "remedy": None},
     "inventory_unregistered": {"mode": "disclose", "needs_human": False,
@@ -2314,6 +2523,8 @@ def check_verdict(state, assumptions=None, regression=None):
             # input_not_retrievable 属 dataMissing 口径，只在盘点和报告中披露
     routing_warnings = _routing_warnings(state)
     warnings.extend(routing_warnings)
+    # 模型/思考强度只有建议作用：routing_mismatch / routing_undeclared 只进 warnings，
+    # 不进入 reasons/limitations，不压 phase_ceiling、不阻断。
     if is_autonomous(state):
         # 自主模式不是新门禁，只是把"放行由执行方自记"这件事披露出来：
         # 不改变 verdict_allowed / phase_ceiling，供人工复核时识别未经核验的批次。
@@ -2321,9 +2532,6 @@ def check_verdict(state, assumptions=None, regression=None):
                          "message": "自主模式：阶段放行由执行方自行记录（by=executor, "
                                     "verified=false），未经人工核验；采集禁判定与裁决诚实性"
                                     "检查仍照常执行"})
-    if any(w["code"] == "routing_mismatch" for w in routing_warnings):
-        reasons.append(_hit(hits, "routing_mismatch",
-                            "存在未确认的模型路由误配：阶段质量前提不成立，结论上限压待核实"))
     # 未放行时至少压到「待核实」；若上游已算出更严的「不通过」，不得降级成待核实。
     ceiling = "待核实"
     if attack.get("ceiling") in CEILINGS:
@@ -2390,8 +2598,9 @@ def _next_action(state):
         if problem:
             return f'阶段 {prior} {problem}，暂勿切换会话；核对并恢复原始交接文件'
         return (f"阶段 {prior} 已收尾，交接包 {handoff.get('markdown')}："
-                f"**请结束本会话**，新开会话（切换为 {ROUTING[waiting_for]['model_hint']}）后执行 "
-                f"resume {waiting_for}，并把交接包里的确认文本原样发回")
+                f"可同会话凭用户明确授权原话 resume {waiting_for}（普通“继续执行第2阶段”须显式传入原会话 --session；"
+                f"省略 --session 仅限明确“本会话/当前会话”且已有唯一绑定），或新开会话"
+                f"（建议模型 {ROUTING[waiting_for]['model_hint']}，可选）后用原确认文本 resume {waiting_for}")
     for phase in PHASES:
         entry = state["phases"][phase]
         status = entry["status"]
@@ -2401,7 +2610,7 @@ def _next_action(state):
             return f"阶段 {phase} 被驳回：按驳回意见修订后重新 submit {phase}"
         if status == "awaiting_approval":
             return (f"阶段 {phase}（{PHASE_LABELS[phase]}）申请已登记，尚未生成交接包：先完成上一阶段 checkpoint，"
-                    f"再在新会话 resume {phase}")
+                    f"再同会话或新会话 resume {phase}")
         if status == "approved":
             return (f"阶段 {phase}（{PHASE_LABELS[phase]}）已获放行，"
                     f"由会话 {entry.get('approval', {}).get('to_session') or state.get('active_session')} 开始")
@@ -2814,14 +3023,15 @@ def main(argv=None):
     p.add_argument("--capabilities",
                    help="runtime-capabilities.json 路径（D3 运行时诊断派生源，可选）")
 
-    p = sub.add_parser("resume", help="新会话续跑：凭用户粘贴的确认文本放行下一阶段")
+    p = sub.add_parser("resume", help="续跑放行：同会话凭明确用户指令，跨会话凭原确认文本或任务号+阶段+确认码")
     p.add_argument("state")
     p.add_argument("--phase", required=True)
-    p.add_argument("--session", required=True, help="**新会话**标识（不得与交接会话相同）")
+    p.add_argument("--session", default=None,
+                   help="会话标识；省略或与交接会话相同按同会话明确授权校验，不同会话按跨会话校验")
     p.add_argument("--user-confirm", required=True,
-                   help="用户在新会话中原样粘回的确认文本（须含交接确认码）")
-    p.add_argument("--model-class", help="新会话执行模型类别：strong-reasoning / fast")
-    p.add_argument("--model-name", help="新会话实际模型名（留痕用）")
+                   help="用户在可信输入通道给出的原话/确认文本（同会话明确授权或跨会话原确认文本/简短确认）")
+    p.add_argument("--model-class", help="可选：执行模型类别 strong-reasoning / fast；未知可留空")
+    p.add_argument("--model-name", help="可选：实际模型名（仅留痕，不强制）")
     p.add_argument("--note")
 
     p = sub.add_parser("approve", help="同会话放行（兼容路径；结论上限会压待核实）")

@@ -53,7 +53,7 @@
     }
   },
   "thresholds": {
-    "tiers_note": "比例分出两类： smoke.delivery_ratio 与冒烟小样本绝对规则仍为 gate（BLOCK）；P0 交付占比上限与小样本每模块 ≥1 条 P0 默认按 thresholds.p0.distribution_level=WARN 作为分布复核线索（告警不阻断），缺 distribution_level 的旧策略保留 BLOCK 兼容行为；batch_warn_ratio 仍仅批内浓度提示。无论下限还是上限方向，都不得以删减必选覆盖义务、降低高风险用例优先级、无理由升级或制造低价值用例来满足比例；业务损失由测试专家判断。",
+    "tiers_note": "比例分两类：冒烟交付占比（delivery_ratio）、有见证方法数量与异常路径比例均为纯统计分布信号，默认 level=WARN 仅在对应 *-W/COV-LAYERS-W/COV-PATH-W 告警可见，不阻断；缺失新增级别字段的旧固定策略沿用 BLOCK 兼容；级别仅允许 BLOCK/WARN，非法值拒绝。无论下限还是上限方向，都不得以删减必选覆盖义务、降低高风险用例优先级、无理由升级或制造低价值用例来满足比例；必测冒烟义务、方法见证真实性、必选异常/权限路径缺失仍 BLOCK。",
     "smoke": {
       "target_ratio": {
         "min": 0.1,
@@ -69,8 +69,9 @@
       "delivery_ratio": {
         "min": 0.05,
         "max": 0.2,
-        "role": "gate",
-        "note": "导出与全量汇总的判定线，越界即门禁不通过；用例数低于 small_sample.case_count_below 时降为告警。方向处置：低于 min 须补真实冒烟覆盖，高于 max 时 BLOCK 并披露、复核冒烟标注，两方向均不得删减必选覆盖义务。"
+        "level": "WARN",
+        "role": "distribution_warn",
+        "note": "默认 level=WARN：冒烟交付占比属纯统计分布信号，越界只在 RATIO-SMOKE-W 告警并核实，不阻断；必测冒烟义务（小样本每模块/每需求至少一条）仍 BLOCK。缺失 level 的旧固定策略沿用 BLOCK；level 仅允许 BLOCK/WARN，非法值拒绝。方向处置：低于 min 补真实冒烟覆盖，高于 max 复核冒烟标注，均不得删减必选覆盖义务。"
       }
     },
     "p0": {
@@ -136,7 +137,8 @@
     },
     "path_coverage": {
       "exception_coverage_min": 0.5,
-      "note": "E7：有异常路径的场景数/场景总数低于 0.5 判 BLOCK；小样本（用例 <20）仅比例降为告警，已声明的必选异常/权限路径缺失或无有效豁免仍硬阻断。分级阈值（异步/文件/网络依赖场景 1.0、纯展示场景 0）留阶段 3 校准。"
+      "ratio_level": "WARN",
+      "note": "E7：exception_coverage 低于 0.5 默认按 ratio_level=WARN 告警（纯统计比例），不阻断；小样本同样只告警。必选异常/权限路径无 TC 或合法豁免仍硬阻断。缺失 ratio_level 的旧固定策略沿用 BLOCK；仅允许 BLOCK/WARN，非法值拒绝。分级阈值留阶段 3 校准。"
     }
   },
   "prd_review": {
@@ -298,7 +300,10 @@
       {
         "id": "L3",
         "name": "设计方法",
-        "requirement": "按适用复杂度使用多种方法，且每种方法有实际见证，不以类别名称计数。"
+        "requirement": "按适用复杂度使用多种方法，且每种方法有实际见证，不以类别名称计数。",
+        "min_witnessed_methods": 2,
+        "min_witnessed_methods_level": "WARN",
+        "min_witnessed_methods_note": "默认 WARN：有见证的方法数量属纯统计指标，少于下限只在 COV-LAYERS-W 可见告警；方法名称无见证/占位见证仍 BLOCK。缺失 min_witnessed_methods_level 的旧固定策略沿用 BLOCK；仅允许 BLOCK/WARN，非法值拒绝。"
       },
       {
         "id": "L4",

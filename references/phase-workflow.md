@@ -1,12 +1,12 @@
-# 三阶段执行闸门（规划 → 采集 → 裁决，跨会话）
+# 三阶段执行闸门（规划 → 采集 → 裁决，明确授权交接）
 
-**gated 模式**下把一次测试拆成三段执行，**阶段之间要停会话、换会话**，在新会话里由用户确认后继续；只读 autonomous 路径沿用 `phase_gate.py` 实际条件：`init --mode autonomous` 后 `submit` 即放行，单会话跑完，不 checkpoint、不 resume、不需确认码。目的不是流程好看，而是三件实事：
+**gated 模式**下把一次测试拆成三段执行，**阶段收尾后必须由用户明确授权才能续跑下一阶段**：用户可用明确授权原话在同一会话 `resume`，也可在新会话凭原确认文本或“任务号+目标阶段+正确确认码” `resume`；未授权一律不给过。只读 autonomous 路径沿用 `phase_gate.py` 实际条件：`init --mode autonomous` 后 `submit` 即放行，单会话跑完，不 checkpoint、不 resume、不需确认码。目的不是流程好看，而是三件实事：
 
-1. 把"规划质量"和"判定质量"压在强推理模型，"点、填、读"交给快模型——**换会话才谈得上换模型**；
+1. 建议把"规划质量"和"判定质量"放在强推理模型，"点、填、读"交给快模型；模型与思考强度只是建议，不强制、实际未知可留空，同会话也可明确授权推进；
 2. 用机械手段禁止采集环节越界下结论；
 3. 让每个阶段的下游都拿到一份明确的交接包，而不是靠同一段上下文记忆滚动。
 
-同会话内确认（legacy `approve`）保留兼容，但一律记 `same_session`，结论上限压"待核实"——同会话既换不了模型，也没有"人真正看过交接包"的独立环节。
+同会话明确授权的 `resume` 记 `same_session_authorized`，不再因未换会话压上限；legacy `approve` 保留兼容但一律记 `same_session`，结论上限仍压"待核实"——两者不得混淆。
 
 ## 0. 需求可疑点（先声明，再执行）
 
@@ -14,23 +14,23 @@
 
 | 疑点 | 事实 | 处置 |
 |---|---|---|
-| 模型路由不可由专家包强制 | 专家包是提示词 + 脚本资产，实际模型由会话/平台决定。脚本换不了模型 | 降级为**声明 + 核对**：每阶段必须声明实际模型类别，与路由表不符时结论上限压"待核实"，除非记录误配理由（`ack-routing`）。**不得宣称"已实现自动路由"** |
+| 模型路由不可由专家包强制 | 专家包是提示词 + 脚本资产，实际模型由会话/平台决定。脚本换不了模型 | 仅作**效率建议**：不强制填写模型类别/思考强度，实际未知可留空；声明与建议路由不同只在 warnings 可见，不阻断、不压上限。**不得宣称"已实现自动路由"，不得伪造实际模型** |
 | 路由表依据的是外部对比数据 | "GPT-6.1-Sol medium 领先 33.5 分""GLM 约 2.3 倍速 / $0.41 每任务"等数值来自需求方陈述，本包无独立来源 | 只作为**选型建议**写进路由表，不作判据、不进报告结论 |
 | 采集环节的"不判定"只能机械拦一部分 | 脚本可拦判定字段与 PASS/FAIL 枚举，但拦不住把判定写进自然语言观察文本（如"看起来功能正常"） | 键名/枚举机械拦截 + 文档纪律双管；**如实标注该盲区**，不宣称"已杜绝误判" |
 | 阶段切分与自适应探索有张力 | 采集期发现新风险面时，严格执行“计划不可变”会扼杀探索 | 提供**修订申请**通道（`amend` → 用户批准），批准前不得出裁决；不许静默扩写计划 |
-| “停会话、新开会话”不是脚本能执行的动作（gated） | 脚本只能要求“换一个会话标识”，停会话与新开会话只能由人完成 | 交接包显式输出“操作步骤（必须由用户完成）”；`resume` 机械要求新会话标识且从未使用过；**如实声明**确认码防误操作不防伪造。只读 autonomous 路径不 checkpoint/resume，不套用本行 |
+| “停会话、新开会话”不是脚本能执行的动作（gated） | 脚本只能校验会话标识与用户原话，停会话、新开会话与授权由人完成 | 交接包显式输出“操作步骤（由用户明确授权）”；`resume` 同会话用受限整句匹配绑定当前唯一待接任务的明确用户指令，跨会话要求原确认文本或“任务号+目标阶段+正确确认码”整句且新会话标识未使用过；**如实声明**确认码防误操作不防伪造。缺宿主ID时沿用已绑定逻辑会话，不把未知跨会话假定为原会话。只读 autonomous 路径不 checkpoint/resume，不套用本行 |
 
 ## 1. 三阶段定义
 
 | 阶段 | 名称 | 路由类别 | 执行会话 | 核心产出 | 进门条件 | 准出条件 |
 |---|---|---|---|---|---|---|
-| `plan` | 规划与用例生成 | `strong-reasoning`（建议 GPT-6.1-Sol medium） | S1（`init` 创建） | 需求评审结论、功能点/场景/用例、风险面与对抗 plan | 收到需求/网址（`init` 即放行） | 产物齐备、下一阶段已 submit、已 checkpoint |
-| `execute` | 批量执行与状态采集 | `fast`（建议 GLM-5.3-Flash high） | **S2（新会话）** | 执行轨迹：每步页面快照、网络响应、控制台日志、元素状态、证据路径 | `plan` 已 done + 新会话 `resume` 成功 | 批次闭环、采集记录合规、下一阶段已 submit、已 checkpoint |
-| `adjudicate` | 结果裁决与缺陷分类 | `strong-reasoning`（建议 GPT-6.1-Sol medium） | **S3（新会话）** | 产品缺陷/环境故障/测试步骤问题/需求问题的分类与证据等级 | `execute` 已 done + 新会话 `resume` 成功 | 裁决条目合规、缺陷登记、已 checkpoint |
+| `plan` | 规划与用例生成 | 建议 `strong-reasoning`（可选 GPT-6.1-Sol medium） | S1（`init` 创建） | 需求评审结论、功能点/场景/用例、风险面与对抗 plan | 收到需求/网址（`init` 即放行） | 产物齐备、下一阶段已 submit、已 checkpoint |
+| `execute` | 批量执行与状态采集 | 建议 `fast`（可选 GLM-5.3-Flash high） | 建议 S2（同会话或新会话） | 执行轨迹：每步页面快照、网络响应、控制台日志、元素状态、证据路径 | `plan` 已 done + 用户明确授权 `resume` 成功 | 批次闭环、采集记录合规、下一阶段已 submit、已 checkpoint |
+| `adjudicate` | 结果裁决与缺陷分类 | 建议 `strong-reasoning`（可选 GPT-6.1-Sol medium） | 建议 S3（同会话或新会话） | 产品缺陷/环境故障/测试步骤问题/需求问题的分类与证据等级 | `execute` 已 done + 用户明确授权 `resume` 成功 | 裁决条目合规、缺陷登记、已 checkpoint |
 
-上表的执行会话、进门与准出条件均按 gated 描述；只读 autonomous 路径三阶段均在 S1 单会话推进，`submit` 即放行下一阶段，不要求 checkpoint、新会话、确认码与 resume，收尾按 `complete`/`verify` 的既有规则执行。
+上表的执行会话、进门与准出条件均按 gated 描述：同会话明确授权与新会话授权均可；只读 autonomous 路径三阶段均在 S1 单会话推进，`submit` 即放行下一阶段，不要求 checkpoint、新会话、确认码与 resume，收尾按 `complete`/`verify` 的既有规则执行。
 
-阶段与既有工作流程的映射：阶段一 ↔ 工作流程 1–3；阶段二 ↔ 工作流程 3–4；阶段三 ↔ 工作流程 4–6。**步骤是动作清单，阶段是放行边界与会话边界**——动作可以在同一阶段内反复，阶段内不因常规步骤停等确认；gated 模式下跨阶段必须结束当前会话、由用户在新会话确认，只读 autonomous 路径按脚本实际条件单会话推进。
+阶段与既有工作流程的映射：阶段一 ↔ 工作流程 1–3；阶段二 ↔ 工作流程 3–4；阶段三 ↔ 工作流程 4–6。**步骤是动作清单，阶段是放行边界**——动作可以在同一阶段内反复，阶段内不因常规步骤停等确认；gated 模式下跨阶段必须由用户明确授权并 `resume`，可同会话或新会话继续，只读 autonomous 路径按脚本实际条件单会话推进。
 
 ### 1.1 统一交付入口
 
@@ -40,55 +40,60 @@
 
 工作区若存在执行结果 CSV（`*执行结果*.csv` 或 `ledger-*.csv`），总装和 verify 会自动执行 S10：非 `NOT_RUN` 行必须有对应用例 FINISH，事件链必须可读且通过 digest/seq/previous 校验；缺失、坏行、篡改或多轮无法唯一绑定均形成交付缺口。无链旧事件只给 `case_id_presence_only`，产生 `s10_chain_unverified` 并压「待核实」；`evidence_reverified=false`，证据哈希/断言/统计仍以正式 `ledger-summary` 为准。没有执行结果 CSV 时 `s10_binding.state=not_applicable`，不要求为走门禁另造重复表格。
 
-## 2. 放行协议：停会话 → 新会话确认（机械，不靠口头）
+## 2. 放行协议：checkpoint 交接 → 用户明确授权 → resume（机械，不靠口头）
 
 状态机：`pending → awaiting_approval → approved → in_progress → done`，另有 `rejected`。会话维度另有两个字段：`active_session`（状态当前持有者）与 `awaiting_session_for`（交接未消费时指向待续跑阶段）。本节规则适用于 gated 模式；只读 autonomous 路径按第 1 节与脚本实际条件执行，不套用 checkpoint/resume。
 
 ### 2.1 一个阶段的标准动作序列
 
-以阶段一为例（规划在会话 S1，采集在会话 S2，裁决在会话 S3）：
+以阶段一为例（phase-state.json；同会话与新会话两种明确授权均可）：
 
 ```bash
 # ── 会话 S1：规划 ─────────────────────────────
-python scripts/phase_gate.py init <task>/phase-state.json --task "<任务名>" \
+python scripts/phase_gate.py init phase-state.json --task "<任务名>" \
   --session SESS-1 --model-class strong-reasoning --model-name "GPT-6.1-Sol medium"
-# init 即放行规划阶段（用户下达任务＝同意规划），无需再 approve
-python scripts/phase_gate.py start    <state> --phase plan  --session SESS-1
+# 模型/思考强度可省略；init 即放行规划阶段（用户下达任务＝同意规划），无需再 approve
+python scripts/phase_gate.py start    phase-state.json --phase plan  --session SESS-1
 # …规划工作：评审、功能点、场景、用例、风险面…
-python scripts/phase_gate.py complete <state> --phase plan  --session SESS-1
-python scripts/phase_gate.py submit   <state> --phase execute --session SESS-1 \
+python scripts/phase_gate.py complete phase-state.json --phase plan  --session SESS-1
+python scripts/phase_gate.py submit   phase-state.json --phase execute --session SESS-1 \
   --artifact <task>/cases-xxx.json            # 说明下一步要采什么
-python scripts/phase_gate.py checkpoint <state> --phase plan --session SESS-1
-# → 生成 handoff/handoff-plan.md，打印确认文本；本会话到此结束
+python scripts/phase_gate.py checkpoint phase-state.json --phase plan --session SESS-1
+# → 生成 handoff/handoff-plan.md 与原确认文本；等待用户明确授权
 
-# ── 用户操作（必须由人完成）──────────────────
-# 新开 S2，切换建议模型，原样粘贴交接行。必要的授权决定附在同一条消息里，单独核对，不由确认码推断。
-# 续跑「X」execute，确认码 19469EA8，模型 GLM-5.3-Flash high（fast）
+# ── 用户明确授权（同会话示例）────────────────
+# 用户说：“我授权你在当前会话执行第二阶段”或“继续执行第二阶段”
+# 完整原话样例：“作为授权者 我授权你在本会话执行第2阶段：续跑「DEMO」execute，确认码 1234ABCD，”
+python scripts/phase_gate.py resume phase-state.json --phase execute --session SESS-1 \
+  --user-confirm "继续执行第2阶段"       # 省略 --session 仅限用户明确说本会话/当前会话且绑定唯一
+python scripts/phase_gate.py start  phase-state.json --phase execute --session SESS-1
 
-# ── 会话 S2：采集（只采集，不判定）──────────
-python scripts/phase_gate.py resume <state> --phase execute --session SESS-2 \
-  --user-confirm "<上面那段确认文本原样>" --model-class fast --model-name "GLM-5.3-Flash high"
-python scripts/phase_gate.py start  <state> --phase execute --session SESS-2
-# …执行与采集…
-python scripts/phase_gate.py complete <state> --phase execute --session SESS-2 \
+# ── 或：跨会话示例（新开 S2，原样粘贴交接包确认文本）─
+# 续跑「X」execute，确认码 19469EA8
+python scripts/phase_gate.py resume phase-state.json --phase execute --session SESS-2 \
+  --user-confirm "<原确认文本或 任务号+目标阶段+正确码>"; # --model-class 可选
+
+# ── 采集阶段：只采集，不判定（以 SESS-1 同会话为例）──
+python scripts/phase_gate.py complete phase-state.json --phase execute --session SESS-1 \
     --attack-coverage <attack_coverage.json>   # 采集收尾必交，缺失即压待核实
 # 采集收尾/裁决前按需跑发现能力自检（命令/产物/消费方见 references/discovery-capabilities.md）：
 #   gap_audit.py（沉默格·条件4）、mutation_relations.py+pair_execution.py（变形·条件2）、
 #   independence_register.py（判据独立性）、resource_leak.py、exploration_expand.py、variant_leads.py
 # 跑到即交产物作证据；判断不适用须登记理由，不因未跑自动压档。
-python scripts/phase_gate.py submit   <state> --phase adjudicate --session SESS-2
-python scripts/phase_gate.py checkpoint <state> --phase execute --session SESS-2
+python scripts/phase_gate.py submit   phase-state.json --phase adjudicate --session SESS-1
+python scripts/phase_gate.py checkpoint phase-state.json --phase execute --session SESS-1
 
-# ── 会话 S3：裁决（强推理 + 诚实性规则）──────
-python scripts/phase_gate.py resume <state> --phase adjudicate --session SESS-3 \
-  --user-confirm "<交接包确认文本>" --model-class strong-reasoning
-python scripts/phase_gate.py start  <state> --phase adjudicate --session SESS-3
-python scripts/phase_gate.py complete <state> --phase adjudicate --session SESS-3
-python scripts/phase_gate.py checkpoint <state> --phase adjudicate --session SESS-3
+# ── 用户明确授权进入裁决（示例）──────────────
+# 用户说：“确认进入第三阶段”（必须显式传入与原会话一致的 --session）
+python scripts/phase_gate.py resume phase-state.json --phase adjudicate --session SESS-1 \
+  --user-confirm "确认进入第三阶段"
+python scripts/phase_gate.py start  phase-state.json --phase adjudicate --session SESS-1
+python scripts/phase_gate.py complete phase-state.json --phase adjudicate --session SESS-1
+python scripts/phase_gate.py checkpoint phase-state.json --phase adjudicate --session SESS-1
 
 # 随时查看与终检（风险假设与回归影响面缺一即压上限）
-python scripts/phase_gate.py status <state>
-python scripts/phase_gate.py check-verdict <state> \
+python scripts/phase_gate.py status phase-state.json
+python scripts/phase_gate.py check-verdict phase-state.json \
     --assumptions <assumptions.json> --regression <regression.json>
 ```
 
@@ -100,8 +105,8 @@ python scripts/phase_gate.py check-verdict <state> \
 
 - **未 `resume` 不得 `start`**（规划阶段由 `init` 放行）。不允许"边做边等同意"。
 - **前一阶段未 `done` 不得提交下一阶段**；`checkpoint` 必须先把下一阶段 `submit` 好（末阶段除外），否则交接包没有明确的下一步。
-- **`resume` 是跨会话唯一入口**，且必须满足四条：`--session` 与交接会话**不同**；该标识**从未使用过**；`--user-confirm` 含交接确认码；交接包未被消费（`consumed=false`）。
-- **每次交接只给一次完整恢复指引**：`checkpoint` 生成的交接包（`handoff/handoff-<phase>.md` 与 JSON）及其中确认文本是唯一完整指引；有效 `resume` 后直接开始该阶段工作，不再询问是否继续。恢复失效时（确认码不符、会话标识重复或与交接会话相同、交接包已消费、状态不匹配等）脚本拒绝并告知具体原因，按既有回退协议处理（`reject` 或重新 `submit`/`checkpoint` 生成交接），不手改确认码、不伪造放行、不新增模式取值。
+- **`resume` 是领取交接的唯一入口**：交接包未消费（`consumed=false`）且双文件与任务/阶段/会话一致；显式传入与交接一致的 `--session` 时接受受限整句（如“我授权你在当前会话执行第二阶段”“继续执行第二阶段”“确认进入第三阶段”），不要求重输确认码；省略 `--session` 本身不证明同会话，仅允许用户明确说“本会话/当前会话”且已有唯一绑定，普通“继续执行第二阶段”省略 `--session` 时拒绝，须显式传入与原会话一致的 session。完整原话 `作为授权者 我授权你在本会话执行第2阶段：续跑「DEMO」execute，确认码 1234ABCD，` 的后缀任务/阶段/确认码必须与临时样例严格匹配（允许尾标点），残句“确认2阶”等拒绝。跨会话须使用未使用过的新会话标识，且确认文本为交接包原确认文本（新旧包均接受不含模型的标准续跑整句及尾逗号）或“任务号+目标阶段+正确确认码”整句。疑问、否定、引用示例、泛泛“继续”、仅确认码、错误码、异任务或目标阶段不符一律拒绝且不改状态。
+- **每次交接只给一次完整恢复指引**：`checkpoint` 生成的交接包（`handoff/handoff-<phase>.md` 与 JSON）是唯一完整指引；有效 `resume` 后直接开始该阶段工作，不再询问是否继续。旧交接包（无 `auth_policy` 标记）保留原确认文本与旧版布局读取兼容，不改写或重算其原确认文本。恢复失效时（确认码不符、会话标识重复、交接包已消费、包不一致、阶段未完成等）脚本拒绝并告知具体原因，按既有回退协议处理（`reject` 或重新 `submit`/`checkpoint` 生成交接），不手改确认码、不伪造新会话或放行、不新增模式取值。
 - **交接点可以驳回**：用户在新会话不满意交接产物，可直接 `reject --session <新会话>`，无需先 resume。
 - **状态单写者**：`active_session` 之外的会话调任何推进命令一律拒绝（"无权操作"）。会话交替改同一份状态被机械禁止。
 - 放行人、放行时间、放行依据三者缺一，`approve` / `resume` 拒绝。
@@ -147,14 +152,14 @@ python scripts/phase_gate.py amend phase-state.json --phase plan --by tester \
 |---|---|---|
 | 智能体以 `--by agent` 给自己放行 | 成功 → 人工闸门变自动放行 | 放行人命中智能体身份集合（`agent`/`assistant`/`bot`/`system`/`ai`/`expert`/`砺衡`/`助手`/`智能体`）即拒绝 |
 | 直接改 `phase-state.json` 把三个阶段置 `done`，或删除 digest 绕过摘要校验 | 旧实现删除 digest 后可不校验状态摘要 | history 哈希链 + 非空状态摘要（含 `sessions`/`active_session`/`awaiting_session_for`）校验；**缺少 digest 同样拒绝**，不得自动补算摘要来继承被篡改/旧文件中的批准记录。极旧或摘要被删的状态须重建阶段状态并重新放行，`load` 时报"阶段状态不可信" |
-| 同会话换个会话标识假装跨会话 | 旧实现根本没有会话概念 | `resume` 要求新标识 ≠ 交接会话且从未使用过；同会话 `approve` 记 `same_session`，结论上限只能"待核实" |
+| 同会话换个会话标识假装跨会话 | 旧实现根本没有会话概念 | 跨会话 `resume` 要求新标识从未使用过；同会话 `resume` 须绑定当前唯一待接任务的明确用户指令并记 `same_session_authorized`；legacy `approve` 记 `same_session`，结论上限仍只能"待核实" |
 | 交接后在旧会话继续推进 | — | `active_session` 单写者校验 + 交接未消费时旧会话 `start` 被拒 |
 
 **诚实边界（必须写进报告，不得夸大）**：
 
-- 确认码存在状态文件里，能读文件的智能体理论上可以自行填入。它防的是**误操作与蒙混**，不是防有意伪造——那等同伪造哈希链，脚本在无签名密钥前提下无法证明"这行字确实是人打的"。gated 模式下真正的控制点是：**停会话与新开会话这两个动作只能由人做**，放行记录进报告供人核对，被检出的状态不得"修好再用"；autonomous 的放行如实标 `by: executor` / `verified: false`。
+- 确认码存在状态文件里，能读文件的智能体理论上可以自行填入。它防的是**误操作与蒙混**，不是防有意伪造——那等同伪造哈希链，脚本在无签名密钥前提下无法证明"这行字确实是人打的"。gated 模式下控制点是：用户明确授权经可信输入通道（`--user-confirm`）传入、同会话受限整句匹配绑定当前唯一待接任务、跨会话原确认文本/简短确认整句校验、交接只消费一次；放行记录（`by: user_declared`、`verified: false`）进报告供人核对，被检出的状态不得"修好再用"；autonomous 的放行如实标 `by: executor` / `verified: false`。
 - 哈希链能检出朴素手工改写，检不出"拿脚本按格式重算整条链"的伪造。
-- 本包不能切换模型，只核对声明的模型类别（见第 5 节）。
+- 本包不能切换模型；模型类别与思考强度只作建议，实际未知可留空，不得伪造实际模型（见第 5 节）。
 
 ## 3. 阶段二禁令：只采集，不判定
 
@@ -179,7 +184,7 @@ python scripts/phase_gate.py amend phase-state.json --phase plan --by tester \
 
 **收尾消费**：`complete execute --collection <records.jsonl>` 把上述禁令接入执行阶段收尾——有违规即拒绝收尾（修正后再交）。三态口径：提供且合规记 `provided`；文件为空（0 条记录）记 `empty`，与 `not_provided` 同样在裁决终检压「待核实」并留痕（空清单不构成"已校验通过"）；收尾未提供记 `not_provided`，保留受限交付能力。旧批次状态文件无该字段时按原契约披露，不拒绝。
 
-**漏交的补正入口**：采集缺口属 downgrade 档（B1 起允许受限交付、结论上限压「待核实」），而 `complete` 只能调一次——漏交必须能用 `revise execute --collection <records.jsonl>` 补登，否则补正无门。**`--collection` 补正必须带 `--note` 写明依据（B3）**：该入口无需人工放行即可解除采集缺口，note 连同 `{auto: true, basis}` 写进 history 留痕供人核对——**不防有意伪造**，gated 下防线是停会话/新开会话这两个人工控制点，autonomous 路径按脚本实际约束留痕；不占用 `approval`（后者只记人工放行）。补正走与 `complete` 同一套 `scan-collection` 校验（脏记录照拒、空文件照记 `empty`），只解除「采集未校验」这一档缺口，不改变 attack/exploration 各自算出的上限。交接包的 `pending_inputs` 会点名该缺口并给出补正命令（`remedy` 文案与 `check-verdict` 输出的 `limitations[].remedy` 同源，单一注册表 `REASON_POLICY` 承担）。裁决语义口径（`phase-verdict-check/2`）：`verdict_allowed` 仅由 block 档决定（阶段未完成/未批范围变更/交接未消费）；缺证据类缺口（attack/exploration/采集/假设/回归/路由误配）允许出具结论但上限压「待核实」，`blocking_reasons` 与 `limitations[]`（code/message/remedy/needs_human）分账呈现。
+**漏交的补正入口**：采集缺口属 downgrade 档（B1 起允许受限交付、结论上限压「待核实」），而 `complete` 只能调一次——漏交必须能用 `revise execute --collection <records.jsonl>` 补登，否则补正无门。**`--collection` 补正必须带 `--note` 写明依据（B3）**：该入口无需人工放行即可解除采集缺口，note 连同 `{auto: true, basis}` 写进 history 留痕供人核对——**不防有意伪造**，gated 下防线是停会话/新开会话这两个人工控制点，autonomous 路径按脚本实际约束留痕；不占用 `approval`（后者只记人工放行）。补正走与 `complete` 同一套 `scan-collection` 校验（脏记录照拒、空文件照记 `empty`），只解除「采集未校验」这一档缺口，不改变 attack/exploration 各自算出的上限。交接包的 `pending_inputs` 会点名该缺口并给出补正命令（`remedy` 文案与 `check-verdict` 输出的 `limitations[].remedy` 同源，单一注册表 `REASON_POLICY` 承担）。裁决语义口径（`phase-verdict-check/2`）：`verdict_allowed` 仅由 block 档决定（阶段未完成/未批范围变更/交接未消费）；缺证据类缺口（attack/exploration/采集/假设/回归）允许出具结论但上限压「待核实」，`blocking_reasons` 与 `limitations[]`（code/message/remedy/needs_human）分账呈现；模型路由差异与未声明仅进 `warnings`，不压上限。
 
 ## 4. 阶段三纪律：只依据实际观察裁决
 
@@ -217,7 +222,7 @@ execution_ledger.verdict_ceiling
   = strictest(台账事实上限, adversarial_ceiling, phase_ceiling)
 ```
 
-`phase_ceiling = "待核实"` 当且仅当：任一阶段未 done、存在**未批准的范围变更修订**（`scope_change`；只读观察 `readonly_lead` 不计）、存在未确认的路由误配、存在**同会话放行**（`approval.mode = same_session`）、交接未消费（`awaiting_session_for` 非空）、执行阶段收尾未交攻击覆盖结论、执行阶段收尾未交探索清单 gate 结论、风险假设未清算或有开放项、回归影响面未评估。
+`phase_ceiling = "待核实"` 当且仅当：任一阶段未 done、存在**未批准的范围变更修订**（`scope_change`；只读观察 `readonly_lead` 不计）、存在 legacy **同会话放行**（`approval.mode = same_session`；新授权 `same_session_authorized` 不在此列）、交接未消费（`awaiting_session_for` 非空）、执行阶段收尾未交攻击覆盖结论、执行阶段收尾未交探索清单 gate 结论、风险假设未清算或有开放项、回归影响面未评估。模型路由差异/未声明不在此列（仅警告提示）。
 
 执行阶段的 `--exploration`（`complete` 与 `revise` 均支持，参数可**重复传**）可登记一份或多份 gate：被测对象嵌入跨域 iframe、独立核验页在另一域时，单份同源清单无法表达，按域各出一份后用多个 `--exploration` 路径一起登记（单文件含 JSON 数组亦可）。每份清单必须严格同源——跨域混入单份会让视角覆盖跨池互补（一域的记录补齐另一域缺口），属放水旁路，`exploration_state` 直接拒绝。合并口径是取最严 `ceiling`、合并全部缺口（`mandatory_attributes` 逐键取最严）、任一份缺控件遍历即整体缺——不因「其中一份通过」而解锁验收；每份的判定原样记入 `sources` 供追溯。补登属机械结论回填，不改阶段状态、不清除同会话放行等流程缺口。
 
@@ -253,10 +258,11 @@ execution_ledger.verdict_ceiling
 | 错误 | 后果 | 正确做法 |
 |---|---|---|
 | 采集阶段顺手写“通过/失败” | 快模型的误判直接变成结论，方案的核心收益被抵消 | 只记 `observed` 与 `collection_state`，判定留到裁决阶段 |
-| （gated）在同一个会话里连续做两个阶段 | 换不了模型，规划/裁决质量前提不成立 | 每阶段结束 `checkpoint` → 停会话 → 新会话 `resume`（只读 autonomous 路径按脚本条件单会话推进） |
-| 交接后忘了把确认文本发回新会话 | `resume` 因缺确认码被拒（rc=2），流程停住 | 打开 `handoff/handoff-<phase>.md`，把 `text` 代码块里那段原样发出 |
-| 用同一个会话标识接两个阶段 | 被拒：“必须换会话”或“已使用过” | 每个阶段用新的会话标识（SESS-1/2/3…） |
-| 路由不符但不说 | 假设（规划强模型）不成立，结论可信度虚高 | `ack-routing` 记录误配理由，并在报告“范围限制”中披露 |
+| （gated）同会话未经明确授权就想推进下一阶段 | 没有用户明确授权，阶段放行不成立 | 阶段结束 `checkpoint` 后，由用户明确授权原话同会话 `resume`（跨会话则原确认文本/任务号+阶段+正确码），再 `start` |
+| 同会话授权说了疑问、否定、引用示例、残句（如“确认2阶”）或泛泛“继续” | 不构成明确授权，`resume` 拒绝且不改状态 | 用完整授权句（如“我授权你在当前会话执行第二阶段”“继续执行第二阶段”或“确认进入第三阶段”），显式传入原 session；确认码不需要重输 |
+| 跨会话忘了原确认文本/写错码 | `resume` 因确认文本不匹配被拒（rc=2），流程停住 | 打开 `handoff/handoff-<phase>.md` 原样发出，或用“任务号+目标阶段+正确确认码”整句 |
+| 跨会话复用已用过的会话标识 | 被拒：“已使用过” | 跨会话每个阶段用新的会话标识（SESS-2/3…）；同会话可沿用已绑定会话 |
+| 模型与建议路由不同或未填写 | 仅 warnings 可见，不阻断、不压上限 | 无需伪造模型或强度；必要时用 `ack-routing` 留痕说明 |
 | 用“页面应该有”填缺失证据 | 盲测里“帮页面把测试做完”的同型错误 | 记 `blocked` / `not_run`，在报告中列缺口 |
 | 阶段完成但台账不传 `--phase-state` | 阶段闸门形同虚设 | 建台账时显式传状态文件，报告引用 `phase_state` 字段 |
 | 交接产物写占位路径（`D:/不存在/review-result.json`） | 规划阶段等于没做，却显示"已放行" | `submit` 会逐条校验文件存在且为绝对路径，缺三件直接拒 |

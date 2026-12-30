@@ -25,7 +25,7 @@
 | features | 非空功能数组：id/name/description/children；每功能至少一个叶子 |
 | children | 叶子 id/name/description/requirement_ids；可选 apis，元素含 method/path/source，未知接口不编造 |
 | acceptance | 非空数组：id/requirement_id/description/required布尔/reason/confirmation/oracle/elements/case_mode/case_ids；elements为四要素对象（scene/object/condition/focus）；case_mode为AND或OR，OR须alternative_reason |
-| scenarios | workflow/stateful 必填且非空，simple可省略；场景 id/name/goal/feature_ids/paths/not_applicable |
+| scenarios | workflow/stateful 必填且非空，simple可省略；场景 id/name/goal/feature_ids/paths/not_applicable。评审桥接对 workflow/stateful 缺 scenarios 仅生成待补空骨架（`scenarios=[]`、`scope.scenarios_pending=true`、保留 `flow_kind`），不得虚构场景；空骨架不可交付，须补真实场景与双向绑定后方可通过校验；scenarios 非数组等错误类型仍拒绝 |
 | testcases | 非空用例数组，字段见下表 |
 | diagrams | 按需数组：id/scenario_ids/mermaid；源码无代码围栏；脚本只检查基本字段，不能证明图可渲染或语义正确 |
 | applicability | 按需对象：键限于 functional/security/performance/accessibility/compatibility/visual/reliability/usability/content，每项含 state 与 reason；缺类或状态非法产生告警/错误 |

@@ -242,8 +242,9 @@ class M3MissingTraceAndRefresh(LedgerBase):
             if phase != "plan":
                 prior = self.pg.PHASES[self.pg.PHASES.index(phase) - 1]
                 token = state["phases"][prior]["handoff"]["token"]
-                state = self.pg.resume(state, phase, session,
-                                        f"续跑 {phase}，确认码 {token}",
+                confirm = json.loads(Path(state["phases"][prior]["handoff"]["json"]).read_text(
+                    encoding="utf-8"))["confirm_text"]
+                state = self.pg.resume(state, phase, session, confirm,
                                         self.pg.ROUTING[phase]["model_class"],
                                         self.pg.ROUTING[phase]["model_hint"])
             self.pg.start(state, phase, session)

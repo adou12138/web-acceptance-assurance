@@ -80,6 +80,24 @@ class AdversarialGateTests(unittest.TestCase):
         self.assertTrue(any("无对应已执行探针" in reason for reason in result["reasons"]))
         self.assertEqual(result["stats"]["high_risk_uncovered"], 1)
 
+    def test_explicit_scope_required_medium_needs_executed_probe(self):
+        plan = build_plan()
+        plan["surfaces"][1]["required"] = True  # medium + 显式专项承诺：不抬 high 但仍必选
+        plan["obligations"][1]["status"] = "executed"
+        result = self.gate.evaluate(plan, [executed_event()], [], "通过", scenarios=build_scenarios())
+        self.assertEqual(result["verdict_ceiling"], "待核实")
+        self.assertTrue(any("显式专项范围风险面无对应已执行探针" in r for r in result["reasons"]))
+        self.assertEqual(result["stats"]["high_risk_surfaces"], 1)
+        self.assertEqual(result["stats"]["high_risk_uncovered"], 0)
+        self.assertEqual(result["stats"]["scope_required_surfaces"], 1)
+        self.assertEqual(result["stats"]["scope_required_uncovered"], 1)
+        # 补上事件即覆盖，且原 high 风险面不受影响
+        event2 = {"event_id": "EVT-02", "type": "challenge", "probe_ref": "ADV-02",
+                  "observation": "审批驳回状态读回正确", "evidence_paths": ["e2.json"]}
+        ok = self.gate.evaluate(plan, [executed_event(), event2], [], "通过", scenarios=build_scenarios())
+        self.assertEqual(ok["verdict_ceiling"], "通过")
+        self.assertEqual(ok["stats"]["scope_required_uncovered"], 0)
+
     def test_executed_obligation_without_event_is_not_covered(self):
         # executed 但无 EVT 佐证 → 同样视为未覆盖
         plan = build_plan()

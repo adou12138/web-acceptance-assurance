@@ -55,7 +55,7 @@ OBLIGATION_STATUSES = {"planned", "executed", "cancelled"}
 SCENARIO_KINDS = {"cross_module", "operation_sequence", "state_bypass"}
 SURF_FIELDS = {"id", "entry", "role", "state", "data", "dependencies", "failure_hypothesis", "risk"}
 # v1.55 R3（P25 校验双方向）：direction 为 SURF 可选字段；未声明按披露，不熔断。
-SURF_OPTIONAL_FIELDS = {"direction", "direction_reason", "persistence", "resource_axes"}
+SURF_OPTIONAL_FIELDS = {"direction", "direction_reason", "persistence", "resource_axes", "required"}
 SURF_DIRECTIONS = {"increase", "decrease", "both", "n/a"}
 # v1.56 S1：direction=n/a 必须附 direction_reason，堵"写 n/a 免打反向"逃逸口。
 # v1.56 S2/S3：persistence（bool）声明持久化面；resource_axes（轴清单）声明逐轴覆盖。
@@ -158,6 +158,8 @@ def validate(plan, material_path=None, cases_json_path=None):
             raise ValueError(f"{name}: direction=n/a 必须附非空 direction_reason（为何双方向不适用）")
         if "persistence" in item and type(item["persistence"]) is not bool:
             raise ValueError(f"{name}.persistence: 必须为布尔（是否涉及持久化写入面）")
+        if "required" in item and type(item["required"]) is not bool:
+            raise ValueError(f"{name}.required: 必须为布尔（显式专项范围承诺，不等于风险等级）")
         if "resource_axes" in item:
             axes = item["resource_axes"]
             if (not isinstance(axes, list) or not axes
@@ -257,11 +259,17 @@ def summarize_coverage(surfaces, obligations):
         if item.get("playbook_ref"):
             templates.add(item["playbook_ref"])
     high = [s["id"] for s in surfaces if s["risk"] == "high"]
-    uncovered = sorted(sid for sid in high if sid not in by_surface)
+    required_explicit = sorted(s["id"] for s in surfaces if s.get("required") is True)
+    required = sorted(set(high) | set(required_explicit))
+    high_uncovered = sorted(sid for sid in high if sid not in by_surface)
+    uncovered = sorted(sid for sid in required if sid not in by_surface)
     no_method = sorted(o["id"] for o in obligations if not o.get("method") and not o.get("playbook_ref"))
     return {
         "high_risk_ids": sorted(high),
-        "high_risk_uncovered": uncovered,
+        "high_risk_uncovered": high_uncovered,
+        "scope_required_ids": required_explicit,
+        "required_surface_ids": required,
+        "required_surface_uncovered": uncovered,
         "methods_used": sorted(methods),
         "methods_unused": sorted(METHOD_IDS - methods),
         "templates_used": sorted(templates),
@@ -287,6 +295,10 @@ def coverage_gaps(plan):
         return gaps
     for sid in coverage["high_risk_uncovered"]:
         gaps.append(f"高风险风险面 {sid} 未登记任何探针")
+    high_set = set(coverage["high_risk_ids"])
+    for sid in coverage["required_surface_uncovered"]:
+        if sid not in high_set:
+            gaps.append(f"显式专项范围 {sid} 未登记任何探针（承诺范围不可静默跳过；风险等级按实际影响另定）")
     for oid in coverage["obligations_without_method"]:
         gaps.append(f"探针 {oid} 未注明 method/playbook_ref：无法核对方法与挑刺模板是否有效使用")
 

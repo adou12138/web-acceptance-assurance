@@ -6,8 +6,10 @@
 - 只映射可生成范围（feature_id ∈ go_ahead 且未被 blocking 阻断）的 FP 与 AC；
 - 每个 requirement 映射后仍须至少有一个 required:true 的 AC 落在可生成范围，
   否则显式失败（不静默生成非法骨架）；
-- flow_kind 默认 simple；评审契约不产生场景实体，workflow/stateful 需在评审结果
-  顶层扩展 scenarios（本脚本检测到后原样搬运），否则拒绝。
+- flow_kind 默认 simple；评审契约不产生场景实体，workflow/stateful 缺 scenarios 或为空时仅
+  生成待补空骨架（scenarios=[]、scope.scenarios_pending=true，保留 flow_kind），不得虚构场景；
+  空骨架不可交付（case_data.validate 仍拒绝 workflow/stateful 无 scenarios），补齐真实场景与
+  双向绑定后方可校验；scenarios 非数组等已有错误类型仍显式拒绝。
 - testcases 由生成阶段（主会话）逐条写入，本脚本只写骨架与范围清单。
 
 退出码：0=成功；1=映射失败（范围/契约问题）；2=用法/输入错误。
@@ -54,13 +56,19 @@ def translate_gaps(review_gaps):
         if kind not in allowed:
             kind = "scene_unbound"
         area = str(gap.get("area") or gap.get("target") or "评审缺口")
-        out.append({
+        item = {
             "gap_id": str(gap.get("gap_id") or f"GAP-{i:02d}"),
             "kind": kind,
             "target": str(gap.get("target") or area),
             "reason": str(gap.get("reason") or ""),
             "obligation": str(gap.get("obligation") or f"补齐评审缺口：{area}（{gap.get('reason', '')}）"),
-        })
+        }
+        # 保留评审已显式给出的可选契约字段（不新增协议）：required=false +
+        # kind=data_unavailable 才能作为非必需材料缺口带提示进入规划；未标清默认阻断。
+        for key in ("required", "severity", "status", "closed_by"):
+            if key in gap:
+                item[key] = copy.deepcopy(gap[key])
+        out.append(item)
     return out
 
 
@@ -253,9 +261,12 @@ def build_skeleton(review, flow_kind):
                   f"需先解除 blocking 或调整 required AC 的 feature 归属，再重跑评审与映射")
 
     scenarios = review.get("scenarios")
+    if scenarios is not None and not isinstance(scenarios, list):
+        _fail(f"flow_kind={flow_kind} 的 scenarios 必须为数组，当前为 {type(scenarios).__name__}")
     if flow_kind in {"workflow", "stateful"}:
-        if not scenarios:
-            _fail(f"flow_kind={flow_kind} 需要 scenarios 实体；评审契约不产生场景，请改用 --flow-kind simple 或在评审结果顶层扩展 scenarios")
+        # 允许先产出待补场景的空骨架并保留请求类型；最终交付仍由 case_data 校验
+        # （workflow/stateful 无 scenarios 或缺少双向绑定照旧拒绝），不以空骨架交付。
+        scenarios = scenarios or []
     skeleton = {
         "meta": {
             "schema_version": "1.0",
@@ -288,13 +299,14 @@ def build_skeleton(review, flow_kind):
         if key in review and review[key] is not None:
             skeleton[key] = copy.deepcopy(review[key])
     if flow_kind in {"workflow", "stateful"}:
-        skeleton["scenarios"] = scenarios
+        skeleton["scenarios"] = scenarios or []
     scope = {
         "go_ahead_effective": sorted(go_all),
         "pending_flagged": pending_flagged,
         "blocked": sorted(blocked_fps),
         "not_in_scope": sorted(set(feat_by_id) - go_all - blocked_fps),
         "leaf_ids": sorted(leaf_ids),
+        "scenarios_pending": bool(flow_kind in {"workflow", "stateful"} and not (scenarios or [])),
     }
     return skeleton, scope
 

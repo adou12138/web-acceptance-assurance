@@ -125,11 +125,25 @@ class RegisteredGapsCount(unittest.TestCase):
         self.assertTrue(any(g.get("gap_id") == "GAP-01" and g.get("source") == "coverage_gaps"
                             for g in matrix["gaps"]))
 
-    def test_closed_gap_does_not_block(self):
+    def test_closed_gap_requires_real_evidence_payload(self):
         cases = fixture()
         cases["coverage_gaps"] = [{"gap_id": "GAP-01", "kind": "element_uncovered", "target": "FP-01",
                                    "reason": "全选边界未定义", "obligation": "已补边界用例",
                                    "closed_by": {"testcase": "TC-M01-002", "checked_at": "2026-11-17"}}]
+        matrix = self.cm.build_matrix(cases, self.pol)
+        # 仅挂 testcase/时间戳空壳不算关闭证据：缺口仍开放且须补真实证据
+        self.assertIn("L2", matrix["missing_layers"])
+        entry = matrix["open_registered_gaps"][0]
+        self.assertTrue(entry["closed_by_rejected"])
+        self.assertFalse(entry["verified"])
+        self.assertIn("真实证据", entry.get("closed_by_note", ""))
+
+    def test_closed_gap_with_real_evidence_does_not_block(self):
+        cases = fixture()
+        cases["coverage_gaps"] = [{"gap_id": "GAP-01", "kind": "element_uncovered", "target": "FP-01",
+                                   "reason": "全选边界未定义", "obligation": "已补边界用例",
+                                   "closed_by": {"evidence_refs": ["evidence/boundary-check.json"],
+                                                 "checked_at": "2026-11-17"}}]
         matrix = self.cm.build_matrix(cases, self.pol)
         self.assertNotIn("L2", matrix["missing_layers"])
         self.assertFalse(matrix["open_registered_gaps"])

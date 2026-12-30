@@ -88,7 +88,12 @@
               "high",
               "medium",
               "low"
-            ]
+            ],
+            "description": "按实际损失、权限与数据变化定级；专项名称本身不等于高风险，已按实际影响定为 high 的不因名称/口径调整而降级。"
+          },
+          "required": {
+            "type": "boolean",
+            "description": "显式专项范围承诺（可选）：显式声明本轮要完成的接口专项/figma/Agent 等范围登记 true；无论 risk 等级，该 SURF 都必须完成探针覆盖，用于避免专项名称被误当高风险或借定级躲开承诺。"
           }
         }
       }

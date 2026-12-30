@@ -187,7 +187,8 @@ class GateRunner:
         status = "passed" if not issues else ("warning" if level == "WARN" else "failed")
         self.checks.append({
             "id": gid, "name": name, "level": level, "status": status,
-            "issues": issues if len(issues) <= 50 else issues[:50] + [f"…共 {len(issues)} 条，仅显示前 50"],
+            # 结构化 JSON 保留全部条目（含 G5-W 完整配对），人读 CLI 自行抽样/聚合。
+            "issues": list(issues),
             "passed_msg": passed_msg,
         })
 
@@ -353,9 +354,18 @@ class GateRunner:
                         "case_id": pair_id,
                         "why": f"高相似但执行语义不同（Jaccard={sim:.2f} ≥ {reject}；差异维度：{'、'.join(dims)}），仅提示，保留对照",
                         "level": "WARN",
+                        "similarity": round(sim, 4),
+                        "diff_dimensions": dims,
                     })
                 elif sim >= warn:
-                    add_issue({"case_id": pair_id, "why": f"相似提示（Jaccard={sim:.2f} ≥ {warn}）", "level": "WARN"})
+                    dims = _execution_diff_dimensions(p1, p2)
+                    add_issue({
+                        "case_id": pair_id,
+                        "why": f"相似提示（Jaccard={sim:.2f} ≥ {warn}；差异维度：{'、'.join(dims)}）",
+                        "level": "WARN",
+                        "similarity": round(sim, 4),
+                        "diff_dimensions": dims,
+                    })
             else:
                 # 旧策略兼容路径：缺 mode 的外部固定策略保留原文本相似度拒绝行为。
                 sim = _jaccard(s1, s2)
@@ -532,6 +542,7 @@ class GateRunner:
         matrix = cm.build_matrix(cases, self.policy)
         self.coverage_matrix = matrix
         issues = []
+        warnings = []
         declared = matrix.get("applicability_declared")
         # 覆盖义务是判定前提：没有义务就只能靠 flags 自报。新资产缺义务直接 BLOCK；
         # 历史资产必须显式登记 meta.legacy_source（schema/迁移日期/责任人）才降为 WARN，
@@ -559,9 +570,17 @@ class GateRunner:
                            "why": "用例集未声明 applicability，L2 无法判定适用范围；按存量豁免降为告警，报告须列为覆盖缺口"})
         for gap in matrix.get("open_registered_gaps") or []:
             layer = gap.get("layer") or "未映射"
+            if gap.get("advisory"):
+                warnings.append({
+                    "case_id": gap.get("gap_id", "_gap_"),
+                    "why": f"非必需材料缺口未关闭（仅规划提示，告警不阻断；state={gap.get('state')}，"
+                           f"verified=false；target={gap.get('target')}）：{gap.get('reason')}",
+                })
+                continue
+            note = f"（{gap.get('closed_by_note')}）" if gap.get("closed_by_rejected") else ""
             issues.append({"case_id": gap.get("gap_id", "_gap_"),
                            "why": f"已登记覆盖缺口未关闭（{gap.get('kind')}→{layer}，target={gap.get('target')}）："
-                                  f"{gap.get('reason')}；须补测或用 closed_by 提供关闭证据"})
+                                  f"{gap.get('reason')}{note}；须补测或用 closed_by 提供真实证据关闭"})
         for ob in matrix.get("unmet_obligations") or []:
             issues.append({"case_id": ob.get("id", "_obligation_"),
                            "why": f"覆盖义务未绑定有效用例：{ob.get('target')}（{ob.get('kind')}，来源 {ob.get('source')}）"})
@@ -579,8 +598,21 @@ class GateRunner:
                 issues.append({"case_id": "_layers_",
                                "why": f"L3 方法见证不足（需 ≥{detail.get('min_witnessed_methods')} 种，实有 {payload.get('count')} 种）"
                                       + (f"；无见证：{targets}" if targets else "")})
+        l3 = (matrix.get("layer_matrix") or {}).get("L3") or {}
+        l3_detail = l3.get("detail") or {}
+        if (l3_detail.get("count_below_minimum")
+                and l3_detail.get("min_witnessed_methods_level") == "WARN"):
+            warnings.append({
+                "case_id": "_methods_",
+                "why": f"L3 有见证方法数量 {l3.get('count', 0)} 种低于下限 "
+                       f"{l3_detail.get('min_witnessed_methods')}（纯统计指标，告警不阻断；"
+                       "方法见证真实性不足仍阻断）",
+            })
         self.record("COV-LAYERS", "L2 业务分层 / L4 探索性", level, issues,
                     "L2 按功能点覆盖、L4 已统计（不计入已覆盖）")
+        if warnings:
+            self.record("COV-LAYERS-W", "L3 方法数量 / 非必需材料缺口提示", "WARN", warnings,
+                        "存在非阻断统计/材料缺口提示")
 
     # RATIO-SMOKE / RATIO-P0（三档判定 + 两种失效方向）
     # 三档：guidance（target/recommended_ratio，仅生成引导，不进判定）→
@@ -608,15 +640,20 @@ class GateRunner:
         bw = smoke_th.get("batch_warn_ratio", {})
         if n and bw and smoke_n / n > bw.get("max", 1):
             issues.append({"case_id": "_ratio_", "level": "WARN", "why": f"批内冒烟浓度 {smoke_n}/{n} 超提示线 {bw.get('max')}（多为该模块 P0 过密，交人工判断，不自动降级）"})
+        dr = smoke_th.get("delivery_ratio", {})
+        smoke_level = dr.get("level", "BLOCK")
+        if smoke_level not in ("BLOCK", "WARN"):
+            raise ValueError(
+                f"invalid thresholds.smoke.delivery_ratio.level: {smoke_level!r}（仅支持 BLOCK/WARN）")
         if not below:
-            dr = smoke_th.get("delivery_ratio", {})
             if dr and n and not (dr.get("min", 0) <= smoke_n / n <= dr.get("max", 1)):
+                action = "纯统计分布告警，不阻断" if smoke_level == "WARN" else "旧策略阻断"
                 if smoke_n / n < dr.get("min", 0):
-                    issues.append({"case_id": "_ratio_", "level": "BLOCK",
-                                   "why": f"交付冒烟占比 {smoke_n}/{n}={smoke_n/n:.0%} 低于下限 {dr.get('min')}（下限方向：缺口须通过补充真实冒烟覆盖弥合，不得灌水凑数，也不得删减必选覆盖义务来调整比例）"})
+                    issues.append({"case_id": "_ratio_", "level": smoke_level,
+                                   "why": f"交付冒烟占比 {smoke_n}/{n}={smoke_n/n:.0%} 低于下限 {dr.get('min')}（{action}；下限方向：缺口须通过补充真实冒烟覆盖弥合，不得灌水凑数，也不得删减必选覆盖义务来调整比例）"})
                 else:
-                    issues.append({"case_id": "_ratio_", "level": "BLOCK",
-                                   "why": f"交付冒烟占比 {smoke_n}/{n}={smoke_n/n:.0%} 高于上限 {dr.get('max')}（上限方向：不得删减高风险或必选用例来压比例；本条 BLOCK 并披露，人工复核冒烟标注是否过宽）"})
+                    issues.append({"case_id": "_ratio_", "level": smoke_level,
+                                   "why": f"交付冒烟占比 {smoke_n}/{n}={smoke_n/n:.0%} 高于上限 {dr.get('max')}（{action}；上限方向：不得删减高风险或必选用例来压比例，请复核冒烟标注是否过宽）"})
         else:
             # 方案语义：每「模块」≥1 条冒烟、每「需求」≥1 条（模块= features 顶层 id，
             # 需求= 叶子功能点的 requirement_ids），不按功能点粒度。
@@ -720,9 +757,15 @@ class GateRunner:
         # 不得因 flow_kind=simple 直接记 passed。
         tcs = cases.get("testcases", [])
         small_floor = (self.policy.get("thresholds", {}).get("small_sample", {}) or {}).get("case_count_below", 20)
-        min_ratio = (self.policy.get("thresholds", {}).get("path_coverage", {}) or {}).get("exception_coverage_min", 0.5)
+        path_cfg = self.policy.get("thresholds", {}).get("path_coverage", {}) or {}
+        min_ratio = path_cfg.get("exception_coverage_min", 0.5)
+        ratio_level = path_cfg.get("ratio_level", "BLOCK")
+        if ratio_level not in ("BLOCK", "WARN"):
+            raise ValueError(
+                f"invalid thresholds.path_coverage.ratio_level: {ratio_level!r}（仅支持 BLOCK/WARN）")
         below = len(tcs) < small_floor
         issues = []
+        ratio_warnings = []
         hard_issues = []  # 必选分支无 TC / 无豁免证据：小样本也不得豁免（v3 G05）
         exception_ok = 0
         tc_by_path = {}
@@ -770,8 +813,11 @@ class GateRunner:
         if coverage < min_ratio:
             ratio_issue = {"case_id": "_coverage_",
                            "why": f"exception_coverage={exception_ok}/{len(scenes)}={coverage:.0%} 低于 {min_ratio}"}
-            # 比例不足在小样本下降为告警；但“必选路径无 TC/无豁免”始终硬阻断
-            if not below:
+            if ratio_level == "WARN":
+                ratio_warnings.append(dict(
+                    ratio_issue, level="WARN",
+                    why=ratio_issue["why"] + "（纯统计比例告警，不阻断；必选异常/权限路径缺失仍硬阻断）"))
+            elif not below:
                 hard_issues.append(dict(ratio_issue, why=ratio_issue["why"] + "（有异常路径的场景占比过低）"))
             else:
                 issues.append(dict(ratio_issue, why=ratio_issue["why"] + "（小样本例外：比例降为告警，必选路径缺失仍阻断）"))
@@ -779,12 +825,15 @@ class GateRunner:
             self.record("COV-PATH", "异常与权限路径配比", "BLOCK", hard_issues,
                         f"必选异常/权限路径均有 TC 或合法豁免；exception_coverage={coverage:.0%}")
         elif issues:
-            # 仅小样本比例告警：本项降 warning（与既有 E7 契约一致），必选路径缺失仍走上面的 hard BLOCK
+            # 仅小样本/旧策略比例告警：本项降 warning，必选路径缺失仍走上面的 hard BLOCK
             self.record("COV-PATH", "异常与权限路径配比", "WARN", issues,
-                        f"小样本例外生效：exception_coverage={coverage:.0%}，比例降告警")
+                        f"例外比例告警：exception_coverage={coverage:.0%}，比例降告警")
         else:
             self.record("COV-PATH", "异常与权限路径配比", "BLOCK", [],
                         f"必选异常/权限路径均有 TC 或合法豁免；exception_coverage={coverage:.0%}")
+        if ratio_warnings:
+            self.record("COV-PATH-W", "异常路径比例（统计提示）", "WARN", ratio_warnings,
+                        "异常路径比例统计告警")
 
     # COV-UI：界面/无障碍维度为零时必须逐类裁定，不得静默跳过（E4）
     def _cov_ui(self, cases, tcs):
@@ -839,6 +888,22 @@ class GateRunner:
         return summary
 
 
+def format_g5w_digest(issues):
+    """G5-W 人读聚合：总数、代表对、差异维度（原始 JSON 保留完整配对）。"""
+    pairs, dim_counts = [], {}
+    for issue in issues:
+        if not isinstance(issue, dict):
+            continue
+        pairs.append(str(issue.get("case_id") or ""))
+        for dim in issue.get("diff_dimensions") or []:
+            dim_counts[dim] = dim_counts.get(dim, 0) + 1
+    reps = "、".join(pairs[:5]) + (" 等" if len(pairs) > 5 else "")
+    dims = "、".join(f"{k}×{v}" for k, v in sorted(dim_counts.items(),
+                                                    key=lambda kv: (-kv[1], kv[0]))) or "无"
+    return (f"聚合：共 {len(pairs)} 对；代表对：{reps or '无'}；"
+            f"差异维度：{dims}（完整配对见原始 JSON）")
+
+
 def main():
     ap = argparse.ArgumentParser(description="case-generator 门禁判定（只报不改）")
     ap.add_argument("--cases", required=True, help="cases-<short>.json 路径")
@@ -887,6 +952,9 @@ def main():
         for c in report["checks"]:
             mark = {"passed": "PASS", "warning": "WARN", "failed": "FAIL"}[c["status"]]
             print(f"  [{mark}] {c['id']} {c['name']}")
+            if c["id"] == "G5-W" and c["issues"]:
+                print(f"        - {format_g5w_digest(c['issues'])}")
+                continue
             for i in c["issues"][:10]:
                 if isinstance(i, dict):
                     cid = i.get("case_id", "")

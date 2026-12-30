@@ -266,7 +266,8 @@ def evaluate(plan, events, reviews, base_ceiling=None, enforce=True, waiver=None
                 "adversarial_disabled": False,
                 "disable_reason": None,
                 "stats": {"probes": 0, "effective_bugs": 0, "false_positives": 0, "unresolved": 0,
-                          "high_risk_surfaces": 0, "high_risk_uncovered": 0},
+                          "high_risk_surfaces": 0, "high_risk_uncovered": 0,
+                          "scope_required_surfaces": 0, "scope_required_uncovered": 0},
                 "scope": "只读输入的对抗补充上限；不替代缺陷、断言与证据判定，报告结论不得高于本上限",
             }
         if enforce and waiver:
@@ -295,7 +296,8 @@ def evaluate(plan, events, reviews, base_ceiling=None, enforce=True, waiver=None
             "adversarial_disabled": not enforce,
             "disable_reason": str(disable_reason).strip() if disable_reason else None,
             "stats": {"probes": 0, "effective_bugs": 0, "false_positives": 0, "unresolved": 0,
-                      "high_risk_surfaces": 0, "high_risk_uncovered": 0},
+                      "high_risk_surfaces": 0, "high_risk_uncovered": 0,
+                          "scope_required_surfaces": 0, "scope_required_uncovered": 0},
         }
 
     events = [e for e in events if isinstance(e, dict)]
@@ -322,10 +324,23 @@ def evaluate(plan, events, reviews, base_ceiling=None, enforce=True, waiver=None
             executed_by_surface.setdefault(obligation.get("surface_ref"), set()).add(adv_id)
 
     high_risk = [s for s in surfaces if isinstance(s, dict) and s.get("risk") == "high"]
-    uncovered = [s["id"] for s in high_risk if s.get("id") not in executed_by_surface]
-    if uncovered:
-        reasons.append("必选高风险风险面无对应已执行探针：" + "、".join(sorted(uncovered))
+    scope_required = [s for s in surfaces if isinstance(s, dict) and s.get("required") is True]
+    required_surfaces = list(high_risk)
+    seen_surface = {s.get("id") for s in required_surfaces}
+    for s in scope_required:
+        if s.get("id") not in seen_surface:
+            required_surfaces.append(s)
+            seen_surface.add(s.get("id"))
+    uncovered_high = [s["id"] for s in high_risk if s.get("id") not in executed_by_surface]
+    uncovered = [s["id"] for s in required_surfaces if s.get("id") not in executed_by_surface]
+    uncovered_explicit = [sid for sid in uncovered if sid not in set(uncovered_high)]
+    if uncovered_high:
+        reasons.append("必选高风险风险面无对应已执行探针：" + "、".join(sorted(uncovered_high))
                        + "；结论上限为待核实（风险面不可用单条 PASS 抵消）")
+        ceiling_flags.append("待核实")
+    if uncovered_explicit:
+        reasons.append("显式专项范围风险面无对应已执行探针：" + "、".join(sorted(uncovered_explicit))
+                       + "；结论上限为待核实（显式承诺范围仍必须完成，不因专项名称另定高风险）")
         ceiling_flags.append("待核实")
 
     # 方法/模板覆盖面：计划层面就要有依据，不靠执行期才发现“只用了 challenge”
@@ -387,7 +402,9 @@ def evaluate(plan, events, reviews, base_ceiling=None, enforce=True, waiver=None
         "false_positives": sum(1 for r in reviews if r.get("verdict") == "rejected"),
         "unresolved": len(unresolved),
         "high_risk_surfaces": len(high_risk),
-        "high_risk_uncovered": len(uncovered),
+        "high_risk_uncovered": len(uncovered_high),
+        "scope_required_surfaces": len(scope_required),
+        "scope_required_uncovered": len(uncovered_explicit),
         "obligations_without_method": sum(1 for o in obligations
                                           if isinstance(o, dict) and not o.get("method") and not o.get("playbook_ref")),
         "scenarios": len(scenarios or []),

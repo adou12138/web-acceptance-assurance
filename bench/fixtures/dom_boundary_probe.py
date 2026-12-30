@@ -302,11 +302,13 @@ def _new_page(browser, base, requests):
     return context, page
 
 
-def _wait_text(locator, expected):
-    locator.wait_for(state="visible")
-    text = locator.inner_text()
+def _wait_text(locator, expected, timeout_ms):
+    from playwright.sync_api import expect
+    locator.wait_for(state='visible', timeout=timeout_ms)
+    expect(locator).to_have_text(expected, use_inner_text=True, timeout=timeout_ms)
+    text = locator.inner_text(timeout=timeout_ms)
     if text != expected:
-        raise AssertionError("页面读回 %r，期望 %r" % (text, expected))
+        raise AssertionError('页面读回 %r，期望 %r' % (text, expected))
     return text
 
 
@@ -321,7 +323,7 @@ def _server_click_state(base, click_id):
     }
 
 
-def _run_one(page, base, check_id):
+def _run_one(page, base, check_id, timeout_ms):
     """每次重新 reset + 打开首页，避免上一交互的 DOM/计数污染。"""
     reset_fixture(base)
     page.goto(base + "/", wait_until="networkidle")
@@ -387,7 +389,7 @@ def _run_one(page, base, check_id):
                 "open_shadow_dom": "shadow-button",
                 "paginated_control": "page-two-button",
                 "dom_dialog": "dialog-confirm",
-            }[check_id])
+            }[check_id], timeout_ms)
             ui_ok = True
     except Exception as exc:  # noqa: BLE001
         ui_text = "readback error: %s: %s" % (type(exc).__name__, exc)
@@ -465,7 +467,7 @@ def run_probe(base, headless=True, timeout_ms=5000):
         context, page = _new_page(browser, base, requests)
         page.set_default_timeout(timeout_ms)
         for check_id in INTERACTION_IDS:
-            rows.append(_run_one(page, base, check_id))
+            rows.append(_run_one(page, base, check_id, timeout_ms))
         return build_report(base, rows, runtime=runtime, requests=requests)
     finally:
         try:

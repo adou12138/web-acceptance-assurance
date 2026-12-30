@@ -212,7 +212,8 @@ class GatedApprovalRecordTests(unittest.TestCase):
                        model_class="fast")
         self.pg.checkpoint(self.state, "plan", self.handoff_dir, session="SESS-1")
         token = self.state["phases"]["plan"]["handoff"]["token"]
-        self.pg.resume(self.state, "execute", "SESS-2", f"确认码 {token}", "fast")
+        handoff_data = json.loads((self.handoff_dir / "handoff-plan.json").read_text(encoding="utf-8"))
+        self.pg.resume(self.state, "execute", "SESS-2", handoff_data["confirm_text"], "fast")
         approval = self.state["phases"]["execute"]["approval"]
         self.assertEqual(approval["by"], "user_declared")
         self.assertIs(approval["verified"], False)

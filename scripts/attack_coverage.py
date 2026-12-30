@@ -893,7 +893,7 @@ def analyse_atk(entries):
 def analyse(records, density_threshold=DEFAULT_DENSITY_THRESHOLD,
             independent_rate=DEFAULT_INDEPENDENT_RATE,
             residual_note=None, plan_surfaces=None, plan_risks=None,
-            plan_directions=None, plan_meta=None,
+            plan_required=None, plan_directions=None, plan_meta=None,
             surf_linkage_threshold=DEFAULT_SURF_LINKAGE, amend_note=None,
             atk_entries=None, reviews=None, prev_atk_entries=None,
             atk_absent_reason=None, replay_notes=None, evidence_root=None):
@@ -1115,8 +1115,14 @@ def analyse(records, density_threshold=DEFAULT_DENSITY_THRESHOLD,
                      "message": f"{total} 条记录中没有任何 independent 判据："
                                 "结论全靠自证或未声明，无法排除同源假绿"})
     # —— 失效假设：替代"配额"的核心判据 ——
-    required_surfaces = {s for s, risk in (plan_risks or {}).items()
-                         if str(risk).strip().lower() == "high"}
+    required_surfaces = {
+        s for s, risk in (plan_risks or {}).items()
+        if str(risk).strip().lower() == "high"
+    } | {str(s) for s in (plan_required or []) if str(s).strip()}
+    high_risk_surfaces = {
+        s for s, risk in (plan_risks or {}).items()
+        if str(risk).strip().lower() == "high"
+    }
     # 覆盖 = 有结果 + 独立判据 + 有证据的假设。只写了一句预测不算覆盖——
     # 缺结果、缺独立通道、缺证据任一都撑不起"这个面被打过"。
     covered = {s for s, b in per_surf.items() if b["supported"] > 0}
@@ -1127,11 +1133,11 @@ def analyse(records, density_threshold=DEFAULT_DENSITY_THRESHOLD,
         stated_unverified = [s for s in missing_hyp if s not in never_stated]
         if never_stated:
             gaps.append({"code": "surface_without_hypothesis",
-                         "message": f"高风险风险面没有任何可证伪预测：{never_stated[:6]}"
-                                    "（每个高风险面至少要有一条「如果 X 则 Y 会坏」的构造）"})
+                         "message": f"必选风险面（高风险或显式专项范围）没有任何可证伪预测：{never_stated[:6]}"
+                                    "（每个必选面至少要有一条「如果 X 则 Y 会坏」的构造）"})
         if stated_unverified:
             gaps.append({"code": "surface_hypothesis_unverified",
-                         "message": f"高风险风险面写了预测但没有可采信的验证结果：{stated_unverified[:6]}"
+                         "message": f"必选风险面（高风险或显式专项范围）写了预测但没有可采信的验证结果：{stated_unverified[:6]}"
                                     "（缺结果、缺独立判据或缺证据，均不算已验证）"})
     if hyp_no_result:
         gaps.append({"code": "hypothesis_without_result",
@@ -1150,7 +1156,7 @@ def analyse(records, density_threshold=DEFAULT_DENSITY_THRESHOLD,
     plan_directions = plan_directions or {}
     direction_undeclared = []
     direction_single_held = []
-    for surf in sorted(required_surfaces):
+    for surf in sorted(high_risk_surfaces):
         direction = str(plan_directions.get(surf) or "").strip().lower()
         if direction not in SURF_DIRECTIONS:
             direction_undeclared.append(surf)
@@ -1337,7 +1343,7 @@ def analyse(records, density_threshold=DEFAULT_DENSITY_THRESHOLD,
     # high/medium/low）。未定级面不在 required_surfaces 内，由 single_method_surface
     # 泛提示另作披露。
     single_method_all = []
-    for surf in sorted(required_surfaces):
+    for surf in sorted(high_risk_surfaces):
         bucket = per_surf.get(surf)
         if not bucket or bucket["records"] < 3:
             continue
@@ -1386,7 +1392,7 @@ def analyse(records, density_threshold=DEFAULT_DENSITY_THRESHOLD,
 
     # v1.50 披露项：plan 有风险面却零 high，可能是整体定级下调以绕开高风险义务
     # （可证伪预测、单一方法复打）。按既定口径「密度/配比只披露」，只留痕不压档。
-    if plan_risks and not required_surfaces:
+    if plan_risks and not high_risk_surfaces:
         notices.append({
             "code": "high_risk_surface_absent",
             "message": f"对抗 plan 登记了 {len(plan_risks)} 个风险面但没有任何 risk=high："
@@ -1908,6 +1914,16 @@ def _plan_risks(path):
             if isinstance(s, dict) and s.get("id")}
 
 
+def _plan_required(path):
+    """显式专项范围承诺：required=true 的 SURF 无论风险等级都必须完成覆盖。"""
+    data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    surfaces = data.get("surfaces")
+    if not isinstance(surfaces, list):
+        raise ValueError("plan 缺 surfaces 数组")
+    return {str(s.get("id")) for s in surfaces
+            if isinstance(s, dict) and s.get("id") and s.get("required") is True}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="攻击面覆盖与判据独立性检查")
     parser.add_argument("--ledger", required=True,
@@ -1973,6 +1989,7 @@ def main(argv=None):
                          plan_directions=_plan_directions(args.plan) if args.plan else None,
                          plan_meta=_plan_meta(args.plan) if args.plan else None,
                          plan_risks=_plan_risks(args.plan) if args.plan else None,
+                         plan_required=_plan_required(args.plan) if args.plan else None,
                          surf_linkage_threshold=args.surf_linkage,
                          amend_note=args.amend_note,
                          atk_entries=atk_entries,

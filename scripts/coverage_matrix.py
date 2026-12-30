@@ -40,6 +40,33 @@ DEFAULT_POLICY = (Path(__file__).resolve().parents[1] / "skills" / "case-generat
 WITNESS_REQUIRED_LAYERS = ("L1", "L2", "L3")
 # 已登记缺口按类别回落到对应层：功能点缺失压 L1，元素/边界缺失压 L2，方法无见证压 L3。
 GAP_LAYER = {"feature_uncovered": "L1", "element_uncovered": "L2", "method_unwitnessed": "L3"}
+# 仅“明确非必需 + 执行阶段才能取得的材料缺口”可带提示继续：用现有 kind=data_unavailable
+# 与 required=false 两个显式字段表达，不新增协议；未标清/必测/关键缺口默认阻断。
+ADVISORY_MATERIAL_KINDS = {"data_unavailable"}
+CLOSED_EVIDENCE_KEYS = (
+    "evidence", "evidence_refs", "evidence_path", "evidence_paths",
+    "artifact", "artifacts", "proof", "observation", "observations", "report",
+)
+
+
+def _level(level, field, default="BLOCK"):
+    value = default if level is None else level
+    if value not in ("BLOCK", "WARN"):
+        raise ValueError(f"invalid {field}: {value!r}（仅支持 BLOCK/WARN）")
+    return value
+
+
+def _closed_by_has_evidence(closed_by):
+    """closed_by 必须是对象且含真实证据载荷；空壳/仅挂用例(testcase/tc_ids)不算关闭。"""
+    if not isinstance(closed_by, dict) or not closed_by:
+        return False
+    for key in CLOSED_EVIDENCE_KEYS:
+        value = closed_by.get(key)
+        if isinstance(value, str) and value.strip():
+            return True
+        if isinstance(value, (list, dict)) and _non_empty(value):
+            return True
+    return False
 
 # v1.55 R1：适用性"声明 applicable"必须配最小覆盖——每个声明适用的维度类，
 # 至少一条 coverage_flags 含该类大写标签（VISUAL/USABILITY/ACCESSIBILITY）的用例。
@@ -196,6 +223,8 @@ def _layer_l2(cases, points):
 def _layer_l3(cases, policy):
     cfg = _layer_cfg(policy, "L3")
     minimum = int(cfg.get("min_witnessed_methods") or 2)
+    count_level = _level(cfg.get("min_witnessed_methods_level"),
+                         "structure.coverage_layers[L3].min_witnessed_methods_level")
     method_ids = {str(m.get("id")) for m in ((policy.get("structure") or {}).get("design_methods") or [])}
     witnessed, declared_without_evidence = {}, []
     for case in cases.get("testcases") or []:
@@ -211,10 +240,16 @@ def _layer_l3(cases, policy):
                 witnessed.setdefault(str(method), []).append(case.get("id"))
             else:
                 declared_without_evidence.append({"case_id": case.get("id"), "method": str(method)})
+    evidence_ok = not declared_without_evidence
+    count_below = len(witnessed) < minimum
+    count_blocks = count_below and count_level == "BLOCK"
     return {
-        "covered": len(witnessed) >= minimum and not declared_without_evidence,
+        "covered": evidence_ok and not count_blocks,
         "count": len(witnessed),
-        "detail": {"min_witnessed_methods": minimum, "witnessed": witnessed,
+        "detail": {"min_witnessed_methods": minimum,
+                   "min_witnessed_methods_level": count_level,
+                   "count_below_minimum": count_below,
+                   "witnessed": witnessed,
                    "methods": sorted(witnessed),
                    "declared_without_evidence": declared_without_evidence},
     }
@@ -297,11 +332,22 @@ def _obligation_overlay(cases, layers):
     return unmet, overlay
 
 
+def _gap_is_advisory(gap, layer):
+    """仅明确 required=false 且 kind=data_unavailable（无必测层归属）的材料缺口可降级告警。"""
+    severity = str(gap.get("severity") or "").strip().lower()
+    return (gap.get("required") is False
+            and str(gap.get("kind") or "") in ADVISORY_MATERIAL_KINDS
+            and layer is None
+            and severity not in {"critical", "high", "blocking"})
+
+
 def _gap_overlay(cases, layers):
     """已登记覆盖缺口参与判定（v3 G06 判定侧）。
 
-    缺口只要没有关闭证据（closed_by 或 status=closed），就按其类别压回对应层，
-    避免"评审已登记缺口、矩阵却当没发生"。返回 (open_gaps, overlay_layers)。
+    只有携带真实证据载荷的 closed_by 才算关闭（status=closed 自述、空壳 closed_by、
+    仅挂 testcase/tc_ids 一律不算）。“明确非必需、执行阶段才能取得”的材料缺口
+    （required=false + kind=data_unavailable）未关闭时记 advisory 提示继续，保持
+    verified=false 与可追溯性；未标清、必测无设计、关键缺口默认仍阻断。
     """
     gaps = cases.get("coverage_gaps")
     if not isinstance(gaps, list) or not gaps:
@@ -312,15 +358,22 @@ def _gap_overlay(cases, layers):
             continue
         gid = str(gap.get("gap_id") or f"GAP-{i}")
         status = str(gap.get("status") or "open")
-        closed = status == "closed" or (isinstance(gap.get("closed_by"), dict) and bool(gap["closed_by"]))
+        closed_by = gap.get("closed_by")
+        closed = _closed_by_has_evidence(closed_by)
+        layer = GAP_LAYER.get(str(gap.get("kind") or ""))
+        advisory = _gap_is_advisory(gap, layer)
         if closed:
             continue
-        layer = GAP_LAYER.get(str(gap.get("kind") or ""))
         entry = {"gap_id": gid, "kind": str(gap.get("kind") or ""), "layer": layer,
                  "target": str(gap.get("target") or ""), "reason": str(gap.get("reason") or ""),
-                 "state": status}
+                 "state": status, "required": gap.get("required"),
+                 "advisory": advisory, "verified": False,
+                 "closed_by_rejected": bool(status == "closed" or closed_by is not None)}
+        if entry["closed_by_rejected"]:
+            entry["closed_by_note"] = ("closed_by 缺真实证据载荷（空壳或仅挂用例不算关闭），"
+                                       "缺口保持未关闭/未验证")
         open_gaps.append(entry)
-        if layer:
+        if layer and not advisory:
             by_layer.setdefault(layer, []).append(entry)
     overlay = {}
     for lid, items in by_layer.items():
@@ -420,7 +473,10 @@ def build_matrix(cases, policy=None, source=None):
         gaps.append({"kind": gap["kind"] or "registered_gap", "layer": gap["layer"],
                      "target": gap["target"], "reason": gap["reason"],
                      "gap_id": gap["gap_id"], "state": gap["state"],
+                     "required": gap.get("required"), "advisory": gap.get("advisory"),
+                     "verified": False, "closed_by_rejected": gap.get("closed_by_rejected"),
                      "source": "coverage_gaps"})
+    advisory_gaps = [g for g in open_gaps if g.get("advisory")]
     meta = cases.get("meta") if isinstance(cases.get("meta"), dict) else {}
     return {
         "generated_at": _dt.datetime.now().astimezone().isoformat(timespec="seconds"),
@@ -440,6 +496,7 @@ def build_matrix(cases, policy=None, source=None):
         "dimension_gaps": dimension_gaps,
         "dimension_notes": dimension_notes,
         "gaps": gaps,
+        "advisory_gaps": advisory_gaps,
         "unmet_obligations": unmet_obligations,
         "open_registered_gaps": open_gaps,
     }
@@ -484,6 +541,7 @@ def main(argv=None):
         print(json.dumps({"missing_layers": matrix["missing_layers"],
                           "dimension_gaps": matrix["dimension_gaps"],
                           "layers": brief,
+                          "advisory_gaps": [g["gap_id"] for g in matrix.get("advisory_gaps") or []],
                           "gaps": len(matrix["gaps"]), "out": args.out or ""},
                          ensure_ascii=False))
     # v1.55 R1：维度覆盖缺口与层缺口同权——声明了适用却没测，与层未覆盖一样不可交付。

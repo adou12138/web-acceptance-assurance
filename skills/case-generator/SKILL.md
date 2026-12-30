@@ -56,10 +56,11 @@ description: 砺衡专家包内 skill：测试用例生成。requirement-review 
 ### 1. 计划（分批判定）
 
 ```bash
-python scripts/batch.py plan --review <review-result.json 绝对路径> --workdir <任务工作区> --task-id <任务号>
+python scripts/batch.py plan --review <review-result.json 绝对路径> --workdir <任务工作区> --task-id <任务号> [--single-batch]
 ```
 
-- 条数主判据：`sum(modules[].estimated_case_count) > 30` 分批；≤ 15 一律单批；模块数只决定"怎么切"。
+- 条数主判据：`sum(modules[].estimated_case_count) > 30` 自动分批；≤ 15 一律单批；模块数只决定"怎么切"。
+- 规划时显式加 `--single-batch` 可整体生成（覆盖 30 条自动拆分阈值，单批 `unit_id=ALL`、`state.single_batch=true`，按全部 `go_ahead` 功能点圈定范围），默认自动分批行为不变；整体生成不因 30 条上限在后续强制续拆，但仍须一次完整登记全部 `case_ids` 并过全量门禁，门禁失败不可汇总。共享一份全量报告不表述为多次独立验证。
 - 产物：`batches.json`（状态机）+ 骨架 `cases-<short>.json` + 范围 `scope-<short>.json`。
 - 模块码由评审阶段分配，本阶段只读不改；需求变更先跑 `fingerprint` 比对，不一致 → 全量重跑。
 
@@ -75,7 +76,7 @@ python scripts/batch.py finish --workdir <工作区> --unit M01 --cases <cases J
 - **用例由主会话 LLM 逐条手写**：禁止脚本批量生成、禁止子代理派发、禁止把评审文本原样复制当用例。
 - 每条用例必须给齐 `design-spec.md` §2 的 16 个必填字段与扩展字段；四要素、方法见证（`method_evidence.<方法>` 须有实际见证值，"只有方法名没有见证"不算覆盖）、断言三键 `{check, oracle, expect}` 一个不能少。
 - 中断恢复：`batch.py resume` 检测 doing/done 但 `case_ids` 为空的批次并重置；从下一个 pending 批继续。
-- 单批实际超 30 条：该批结束后按一级功能点续拆（`batch.py resplit`），不重跑已完成部分。
+- 自动分批下单批实际超 30 条：该批结束后可按一级功能点续拆（`batch.py resplit`），不重跑已完成部分；显式 `--single-batch` 的整体生成不强制再切，仍走同一登记、恢复、全量门禁与汇总链。
 
 ### 2.5 对抗交接消费（可选，进入对抗循环前执行）
 
@@ -133,7 +134,7 @@ python scripts/batch.py aggregate --workdir <工作区> --cases <cases JSON>
 python scripts/review_bridge.py --review <review-result.json> --out <骨架路径> --scope-out <范围路径> [--flow-kind simple]
 
 # 分批
-python scripts/batch.py plan --review <...> --workdir <...> --task-id <...>
+python scripts/batch.py plan --review <...> --workdir <...> --task-id <...> [--single-batch]
 python scripts/batch.py start / finish / status / resume / resplit / fingerprint / aggregate
 
 # 门禁（只读）

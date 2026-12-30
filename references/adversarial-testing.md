@@ -16,11 +16,15 @@
 
 ## 独立专项的义务登记
 
-**声明"本轮要做"某项独立专项（接口专项 M2/M3/M11/M13、figma 50 维还原、Agent 专项），就应在对抗 plan 里为该专项登记一条 `risk=high` 的 SURF 面**，理由：这条声明本身就是规划者对"它对本轮结论重要"的断言；真不重要的应裁为不适用或阻塞并写明理由，而不是标 medium/low 躲开义务。
+**专项名称不等于高风险，风险等级按实际损失、权限与数据变化确定**；显式专项范围仍必须完成，已有高风险验证不得降级。
 
-这类 SURF 不必伪装成业务功能面，可为"契约一致性（M 系列）""设计还原 50 维覆盖率""Agent 审批与澄清路径"等；但必须给出可证伪预测（`hypothesis` + `hypothesis_outcome`）与独立判据通道。**为什么必须挂 high**：接口/设计/Agent 专项的产物不在探索清单里（`exploration_runner.py` 已承认接口类条目由 Agent 按 `blocked_reason` 自觉承担），若不登记为 high SURF，`attack_coverage.py` 的 `required_surfaces` 看不到它，"声明要做、实际没做"就没有任何机械后果——这正是静默漏测的口子。
+**声明"本轮要做"某项独立专项（接口专项 M2/M3/M11/M13、figma 50 维还原、Agent 专项）时，应在对抗 plan 里为该专项登记一条 SURF 并标 `required: true`（显式范围承诺）**；`risk` 按实际业务损失、权限范围与数据变化定级（可为 high/medium/low），不因专项名称自动定为 high，也不得把已有 `risk=high` 验证降为低档来躲义务。真不重要的应裁为不适用或阻塞并写明理由并说明实际依据。
+
+这类 SURF 不必伪装成业务功能面，可为"契约一致性（M 系列）""设计还原 50 维覆盖率""Agent 审批与澄清路径"等；仍须给出可证伪预测（`hypothesis` + `hypothesis_outcome`）与独立判据通道。**为什么必须标 `required: true`**：接口/设计/Agent 专项的产物不在探索清单里（`exploration_runner.py` 已承认接口类条目由 Agent 按 `blocked_reason` 自觉承担），`attack_coverage.py` 的必选面按 `risk=high` 或 `required=true` 识别；若不标记，"声明要做、实际没做"就没有机械后果——这正是静默漏测的口子。非 high 的 `required=true` SURF 仍须完成预测与探针覆盖，但不触发仅面向真实高风险面的单一方法复打/双方向义务；真实高风险面原有探针义务不删除。
 
 登记后，覆盖判定沿用既有三要素（有结果 + 独立判据 + 有证据的假设），不另建门禁；未执行即 `surface_without_hypothesis` 或未覆盖，压待核实。
+
+**普通局部补证**附于原义务、TC 或 EXP，不因调用次数另建需覆盖 SURF，也不得用改名规避显式专项范围承诺或真实高风险义务；是否对外交付不是风险标准。**攻击指标自动统计**：探针数、有效缺陷、误报、未裁定、风险覆盖等由 `attack_coverage.py` / `adversarial_gate.py` 从已有台账、plan 与复核记录派生，不要求每轮手填汇总；仍须实际执行高风险与显式专项探针并保留事件/证据。
 
 ## 探针（probe）
 

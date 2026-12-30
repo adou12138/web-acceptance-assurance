@@ -17,7 +17,7 @@
 3. **新需求分析与功能测试**：功能→功能点两级拆解、旧新行为差异、入口开关、状态迁移、边界与异常；稳定 ID 与 REQ→FP→AC→SCN→TC→执行→缺陷双向追溯。结构化用例契约见 `references/case-data-contract.md`（校验器 `scripts/case_data.py`）。
 4. **真实执行与证据**：浏览器通道唯一入口 `references/browser-connection.md`（默认 Chrome DevTools MCP，句柄纪律 `pageId`/`uid`/`ref`）；单写者执行台账 `scripts/execution_ledger.py` 逐例记 BEGIN/FINISH；关键交互做动作级观察采集（`OBS-ACT-` 记录含 `lead`/`blind_spot`，与探索草稿两条正交数据流，见 `references/exploration-runtime.md`）；证据等级 E1 真实执行 / E2 模拟只能写"待核实" / E3 仅出资产；裁决诚实性由 `scripts/phase_gate.py check-adjudication` 机械校验——禁止用脚本、桩或重放补全缺失页面行为后计为通过。
 5. **断言有效性验证**：关键结论做变异或已知故障挑战，证明"断言真的会报警"而不是"跑通了一次"：`scripts/assertion_mutation.py`（断言杀伤率，抽样由哈希决定）、`scripts/blind_eval.py`（独立盲测与 A/B 归档）。
-6. **三阶段换会话闸门**：plan（规划）→ execute（采集，只记不判）→ adjudicate（裁决）三阶段跨会话放行，机械状态机 `scripts/phase_gate.py`、协议见 `references/phase-workflow.md`；`gated` 模式阶段间停会话、换模型、新会话凭确认码 `resume`，`autonomous` 只读路径单会话推进；同会话放行结论上限压"待核实"；放行人不得为智能体身份。
+6. **三阶段授权交接闸门**：plan（规划）→ execute（采集，只记不判）→ adjudicate（裁决）三阶段经 `checkpoint` 交接，机械状态机 `scripts/phase_gate.py`、协议见 `references/phase-workflow.md`；`gated` 模式须用户明确授权后 `resume`，可同会话（绑定当前唯一待接任务的明确用户指令，不要求重输码）或跨会话（原确认文本或任务号+目标阶段+正确码）；模型/思考强度仅建议、未知可留空，实际未知不得伪造；legacy 同会话 `approve` 仍压"待核实"；`autonomous` 只读路径单会话推进；放行人不得为智能体身份。
 7. **影响面回归**：按有来源的依赖方向追踪多跳影响（`scripts/change_impact.py`），输出可解释回归候选；保留首败与波动口径，不以最新一条 PASS 覆盖未闭环失败。
 8. **发现能力工具箱**：包级 76 个脚本——统一降本策略与成本观测（`scripts/efficiency_policy.py`、`scripts/run_cost.py`）、探索清单与门禁（`scripts/exploration_state.py`）、攻击覆盖核算（`scripts/attack_coverage.py`）、对抗门禁（`scripts/adversarial_gate.py`）、成对组合（`scripts/pairwise.py`）、状态格点（`scripts/state_matrix.py`）、控件遍历（`scripts/control_traversal.py`）、文案一致性（`scripts/copy_consistency.py`）、UI 量化取数与核算（`scripts/ui_measure.js` + `scripts/ui_metrics.py`）、输入盘点（`scripts/input_inventory.py`）、性能劣化矩阵（`scripts/perf_matrix.py`）、单文件 HTML 报告（`scripts/render_report_html.py`）、观察候选桥接（`scripts/observation_bridge.py`）、只读浏览器观察器（`scripts/browser_observer.js`）、统一缺口视图（`scripts/gap_view.py`）、判据形式交叉表（`scripts/oracle_cross.py`）、变形关系编译（`scripts/mutation_relations.py`）、状态指纹（`scripts/state_fingerprint.py`）等；全部只做校验、派生与披露，不代判业务断言。
 9. **Web 专项**：界面样式、易用性、基础无障碍按规范实测（`references/visual-usability.md`、`references/a11y-audit.md`，对比度/目标尺寸/320px 重排等能算出数值的按公开规范判，不写"看起来正常"）；安全防护外部可验 12 项（`references/security-verification.md`）；业务坑点库 15 类（`references/business-pitfalls.md`）；检出维度全景见 `references/bug-detection-map.md`。
@@ -39,7 +39,7 @@
 
 主线：需求差异与缺口分析 → 功能点/旅程/状态及可判定验收条件 → 覆盖与风险检查 → 最小冒烟 → 功能及真实链路实测 ↔ 定向探索与界面/体验/性能检查 → 影响面回归与缺陷复测 → 证据复核和范围限定结论。每批更新未探索入口、状态、下一步理由和阻塞；不将探索仅安排在末尾。
 
-三阶段闸门 `plan → execute → adjudicate` 跨会话放行；execute 收尾必交 `--attack-coverage <json>` 与 `--collection <records.jsonl>`，漏交可在新会话 `revise execute --collection` 补正。条件具备且用户要求测试时，持续执行到实际结果；仅需求未部署时先完成设计并明确未执行；仅网址可做黑盒测试，无源码不阻塞。
+三阶段闸门 `plan → execute → adjudicate` 经用户明确授权交接放行（同会话或跨会话均可）；execute 收尾必交 `--attack-coverage <json>` 与 `--collection <records.jsonl>`，漏交可在新会话 `revise execute --collection` 补正。条件具备且用户要求测试时，持续执行到实际结果；仅需求未部署时先完成设计并明确未执行；仅网址可做黑盒测试，无源码不阻塞。
 
 **闭环六阶段（自主测试能力验收口径）**：阶段 0 冻结可比较基线（`baseline_freeze.py`，已知答案样本不得标为盲测）；阶段 1 任务与证据闭环（`task_pool.py` 授权分档/恢复语义/任务审计，`closed_loop.py` 状态机）；阶段 2 发现→操作→证据→追查（`closed_loop.py` 只从台账 BEGIN/FINISH 与证据哈希回写，`ready` 不等于授权或过闸）；阶段 3 业务理解与收尾补漏（`obligation_audit.py` 同对象绑定，跨对象关键词拼词不算覆盖）；阶段 4 前置数据与阻塞恢复（`blockage_recovery.py`，恢复需阻塞之后的新证据且只重排不判通过）；阶段 5 独立能力评测（`eval_compare.py`，同条件对照，样本不足或隔离失效固定写“尚未证明”）。操作细则见 `references/autonomous-testing.md` 第 6 节。六阶段只约束可观察行为与证据，不承诺“零漏测”。
 
@@ -135,7 +135,7 @@
 使用口径（v4.1 D8）：
 
 - 只读 + 单账号拿不到"通过"：没有写授权、第二账号与可回滚数据时，只能证明"看到过什么"，结论上限是"待核实"；要拿到"通过"必须补齐这三项，让写操作与权限路径真正被执行。
-- 只读任务默认单会话（autonomous）：`phase_gate.py init --mode autonomous` 后 `submit` 即放行，无需 checkpoint / 新会话 / 确认码 / resume；有写授权、或用户明确要求人工核验时用 gated（默认）走跨会话放行。
+- 只读任务默认单会话（autonomous）：`phase_gate.py init --mode autonomous` 后 `submit` 即放行，无需 checkpoint / 新会话 / 确认码 / resume；有写授权、或用户明确要求人工核验时用 gated（默认）走授权交接（同会话明确授权或跨会话确认均可）。
 - 批次台账：`python scripts/execution_ledger.py begin-batch <workspace> <design> <context> --file plan.json` 先声明，再用 `record-batch ... --file results.json` 一次写入整批；每条结果须带 `batch_id`，坏数据整批拒收，`write: true` 的写操作用例必须逐条 `begin`/`finish`。
 - 交付摘要：`python scripts/execution_ledger.py summary <本轮目录> <cases.json> <context.json> --out ledger-summary.json` 直接生成交付所需 JSON；默认拒绝覆盖已存在文件，确认刷新时加 `--force` 原子替换。多轮工作区可用 `delivery_bundle.py --workspace <任务目录> --round <round_id>` 选择台账，但根摘要必须已由同一轮生成并携带 `round_id`/`baseline`，错配或多轮无法唯一确定时 `verify` 不通过；旧的单轮无绑定摘要仍兼容。
 
@@ -143,7 +143,7 @@
 
 ### 交互与停点（三阶段自主推进）
 
-- **完整验收默认 `gated`**：正常路径只在两次换模型交接时需要用户操作（规划→采集、采集→裁决），按交接包确认文本完成一次恢复即可；恢复后直接继续当前阶段工作，不再二次询问或要求补发“继续”。阶段内从评审直接进入用例设计、覆盖与对抗规划，执行阶段连续处理可执行项，裁决后直接交付，不设常规确认。
+- **完整验收默认 `gated`**：正常路径只在两次阶段交接时需用户明确授权（规划→采集、采集→裁决），同会话明确授权或按交接包跨会话确认一次即可；模型建议可选、不强制切换或声明。恢复后直接继续当前阶段工作，不再二次询问或要求补发“继续”。阶段内从评审直接进入用例设计、覆盖与对抗规划，执行阶段连续处理可执行项，裁决后直接交付，不设常规确认。
 - **符合条件的只读任务**：可用 `init --mode autonomous` 单会话跑完，零次换模确认；采集只记不判、裁决诚实性与既有门禁照常执行。
 - **单项任务**：用户明确只要评审、只要用例、只测接口或只对比设计稿时，按该项原范围交付后结束，不启动完整验收；完整验收中子技能返回主流程继续，不向用户请求继续，也不代替主流程宣布阶段完成。
 - **必要停点与阻塞例外**：仅限既有 gated 阶段交接、当前授权范围已完成、用户主动暂停或确无安全可推进动作。局部阻塞先继续其余独立任务；缺权限、授权、环境或数据等全局阻塞时一次说明已完成工作、阻塞证据、影响与最小所需输入，不自行批准权限、伪造恢复信息或放宽门禁。

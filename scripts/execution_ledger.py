@@ -478,9 +478,8 @@ def _attack_precondition(attack_coverage):
 def _phase_precondition(phase_state):
     """三阶段闸门进门条件：未走完放行流程时压结论上限。
 
-    phase_state 为 phase_gate.py 状态文件内容；不传时返回空字典，
-    baseline 结构保持旧样（向后兼容，不留空字段）。
-    只认机械事实：三阶段均 done、无未批准修订、无未确认路由误配。
+    只认机械事实：三阶段均 done、无未批准修订、无未消费交接；legacy 同会话
+    approve 仍压上限。模型/思考强度只有建议作用，路由差异不进 phase_reasons。
     """
     if phase_state is None:
         return {}
@@ -499,21 +498,15 @@ def _phase_precondition(phase_state):
             kind = str(amendment.get("kind") or "scope_change")
             reasons.append(f"阶段修订 {amendment.get('id')} 未获批准"
                            f"（分类：{kind}）：{amendment.get('note')}")
-    for phase, entry in phases.items():
-        routing = (entry or {}).get("routing") or {}
-        declared = routing.get("declared_class")
-        expected = routing.get("expected_class")
-        if declared and expected and declared != expected and not routing.get("ack"):
-            reasons.append(f"阶段 {phase} 模型路由误配未确认（声明 {declared} / 要求 {expected}）")
-    # 跨会话交接：同会话放行 = 没换会话，也就没换模型，结论不得高于待核实
+    # 跨会话交接：legacy 同会话approve 属旧路径，结论不高于待核实；
+    # 新授权同会话 resume 记 same_session_authorized，不在此列。
     for phase, entry in phases.items():
         approval = (entry or {}).get("approval") or {}
         if approval.get("mode") == "same_session":
-            reasons.append(f"阶段 {phase} 为同会话放行：未跨会话交接（未换模型），"
-                           "不满足阶段间停会话换模型的要求")
+            reasons.append(f"阶段 {phase} 为同会话放行：未跨会话交接（legacy approve 路径）")
     waiting_for = phase_state.get("awaiting_session_for")
     if waiting_for:
-        reasons.append(f"交接未消费：阶段 {waiting_for} 仍等新会话 resume")
+        reasons.append(f"交接未消费：阶段 {waiting_for} 仍等待用户授权 resume")
     return {"phase_state": "incomplete" if reasons else "complete",
             "phase_ceiling": "待核实" if reasons else None,
             "phase_reasons": reasons}

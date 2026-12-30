@@ -159,6 +159,7 @@ class TestSingleChecks(unittest.TestCase):
         self.assertIn("COV", failed_ids(report))
 
     def test_delivery_ratio_gate_over_threshold(self):
+        """默认策略：冒烟交付占比越界仅 WARN 可见；必测冒烟义务仍 BLOCK。"""
         cases = load(CASES_12)
         for tc in cases["testcases"][4:10]:
             if "smoke" not in tc["suites"]:
@@ -167,7 +168,45 @@ class TestSingleChecks(unittest.TestCase):
         policy = copy.deepcopy(POLICY)
         policy["thresholds"]["small_sample"]["case_count_below"] = 5
         report = run_gate(cases, policy)
+        self.assertNotIn("RATIO-SMOKE", failed_ids(report))
+        smoke_warn = next(c for c in report["checks"] if c["id"] == "RATIO-SMOKE-W")
+        self.assertEqual(smoke_warn["status"], "warning")
+        self.assertTrue(any("高于上限" in i["why"] and "纯统计" in i["why"]
+                            for i in smoke_warn["issues"]))
+        # 旧固定策略缺 level 仍按 BLOCK 兼容
+        legacy = copy.deepcopy(policy)
+        legacy["thresholds"]["smoke"]["delivery_ratio"].pop("level", None)
+        self.assertIn("RATIO-SMOKE", failed_ids(run_gate(cases, legacy)))
+        # 下限方向同样只是 WARN
+        low_policy = copy.deepcopy(policy)
+        low_policy["thresholds"]["smoke"]["delivery_ratio"]["min"] = 0.8
+        low_report = run_gate(cases, low_policy)
+        self.assertNotIn("RATIO-SMOKE", failed_ids(low_report))
+        self.assertTrue(any("低于下限" in i["why"] for c in low_report["checks"]
+                            if c["id"] == "RATIO-SMOKE-W" for i in c["issues"]))
+
+    def test_invalid_smoke_delivery_level_raises(self):
+        policy = copy.deepcopy(POLICY)
+        policy["thresholds"]["smoke"]["delivery_ratio"]["level"] = "IGNORE"
+        with self.assertRaises(ValueError):
+            run_gate(load(CASES_12), policy)
+
+    def test_smoke_stat_warn_does_not_mask_required_smoke_obligation(self):
+        """统计 WARN 不削弱必测冒烟义务：小样本某需求零冒烟仍 BLOCK。"""
+        cases = load(CASES_12)
+        cases["requirements"].append({
+            "id": "REQ-02", "name": "彻底删除", "source": "需求正文",
+            "description": "二次确认后彻底删除", "confirmation": "confirmed"})
+        for feature in cases["features"][0]["children"]:
+            if feature["id"] == "FP-03":
+                feature["requirement_ids"] = ["REQ-02"]
+        for ac in cases["acceptance"]:
+            if ac["id"] == "AC-03":
+                ac["requirement_id"] = "REQ-02"
+        report = run_gate(cases)
         self.assertIn("RATIO-SMOKE", failed_ids(report))
+        self.assertTrue(any("REQ-02" in i["why"] for c in report["checks"]
+                            if c["id"] == "RATIO-SMOKE" for i in c["issues"]))
 
     def test_small_sample_smoke_per_requirement(self):
         """小样本绝对规则按需求生效：一个需求零冒烟也必须 BLOCK，不能只看全集为 0。"""
@@ -418,6 +457,211 @@ class TestSingleChecks(unittest.TestCase):
         scope = {"leaf_ids": ["FP-01", "FP-02"]}
         report = gc.GateRunner(copy.deepcopy(POLICY)).run(cases, set(scope["leaf_ids"]))
         self.assertIn("G7", failed_ids(report))
+
+
+class PolicySeverityAndGapTests(unittest.TestCase):
+    """B：纯统计指标默认 WARN 可见；旧策略缺级别保持 BLOCK；非法级别拒绝；真实义务/证据仍阻断。"""
+
+    def test_l3_method_count_warns_by_default_and_legacy_blocks(self):
+        cases = load(CASES_12)
+        for tc in cases["testcases"]:
+            if tc["id"] != "TC-M01-001":
+                tc.pop("method_evidence", None)
+        report = run_gate(cases)
+        self.assertNotIn("COV-LAYERS", failed_ids(report))
+        warn = next(c for c in report["checks"] if c["id"] == "COV-LAYERS-W")
+        self.assertEqual(warn["status"], "warning")
+        self.assertTrue(any("L3" in i["why"] and "低于下限" in i["why"] for i in warn["issues"]))
+        legacy = copy.deepcopy(POLICY)
+        for layer in legacy["structure"]["coverage_layers"]:
+            if layer["id"] == "L3":
+                layer.pop("min_witnessed_methods_level", None)
+        self.assertIn("COV-LAYERS", failed_ids(run_gate(cases, legacy)))
+
+    def test_l3_fake_or_missing_witness_still_blocks_by_default(self):
+        cases = load(CASES_12)
+        tc = next(t for t in cases["testcases"] if t["id"] == "TC-M01-006")
+        tc["method_evidence"] = {"boundary": {}}
+        report = run_gate(cases)
+        self.assertIn("COV-LAYERS", failed_ids(report))
+
+    def test_invalid_l3_method_level_raises(self):
+        policy = copy.deepcopy(POLICY)
+        for layer in policy["structure"]["coverage_layers"]:
+            if layer["id"] == "L3":
+                layer["min_witnessed_methods_level"] = "OFF"
+        with self.assertRaises(ValueError):
+            run_gate(load(CASES_12), policy)
+
+    def test_path_ratio_warns_by_default_but_hard_path_gaps_block(self):
+        cases = make_workflow_cases(
+            na_exception=[{"reason": f"场景{i}无失败重试入口：无重试按钮", "business_object": "失败重试",
+                           "checked_at": "2026-11-17"} for i in (1, 2)],
+            na_permission=[{"reason": f"场景{i}仅单角色可用", "business_object": "角色",
+                            "checked_at": "2026-11-17"} for i in (1, 2)])
+        policy = copy.deepcopy(POLICY)
+        policy["thresholds"]["small_sample"]["case_count_below"] = 0
+        report = run_gate(cases, policy)
+        self.assertNotIn("COV-PATH", failed_ids(report))
+        warn = next(c for c in report["checks"] if c["id"] == "COV-PATH-W")
+        self.assertEqual(warn["status"], "warning")
+        self.assertTrue(any("exception_coverage" in i["why"] and "纯统计" in i["why"]
+                            for i in warn["issues"]))
+        # 必选异常/权限路径无 TC/无合法豁免仍硬阻断（即使比例 WARN）
+        hard = make_workflow_cases(na_exception="字符串豁免", na_permission="字符串豁免", n=1)
+        self.assertIn("COV-PATH", failed_ids(run_gate(hard, policy)))
+        # 非法等级拒绝
+        bad = copy.deepcopy(policy)
+        bad["thresholds"]["path_coverage"]["ratio_level"] = "SKIP"
+        with self.assertRaises(ValueError):
+            run_gate(cases, bad)
+
+    def _with_gap(self, gap):
+        cases = load(CASES_12)
+        cases["coverage_gaps"] = [gap]
+        return cases
+
+    def test_non_required_material_gap_advisory_plan_continues_and_visible(self):
+        gap = {"gap_id": "GAP-01", "kind": "data_unavailable", "target": "成本实测",
+               "reason": "需执行阶段实测成本与耗时", "obligation": "执行阶段采集实测成本",
+               "required": False, "status": "open"}
+        report = run_gate(self._with_gap(gap))
+        self.assertNotIn("COV-LAYERS", failed_ids(report))
+        warn = next(c for c in report["checks"] if c["id"] == "COV-LAYERS-W")
+        self.assertEqual(warn["status"], "warning")
+        self.assertTrue(any(i.get("case_id") == "GAP-01" and "非必需材料缺口" in i["why"]
+                            for i in warn["issues"] if isinstance(i, dict)))
+        entry = report["coverage_matrix"]["open_registered_gaps"][0]
+        self.assertTrue(entry["advisory"])
+        self.assertFalse(entry["verified"])
+        self.assertEqual(entry["state"], "open")
+
+    def test_unclear_or_required_or_design_gap_blocks(self):
+        base = {"gap_id": "GAP-02", "kind": "data_unavailable", "target": "成本实测",
+                "reason": "原因", "obligation": "补齐动作"}
+        for label, extra in [
+            ("unmarked", {}),
+            ("required_true", {"required": True}),
+            ("required_string", {"required": "false"}),
+            ("design_gap", {"required": False, "kind": "element_uncovered"}),
+            ("critical", {"required": False, "severity": "critical"}),
+        ]:
+            with self.subTest(label=label):
+                gap = dict(base, **extra)
+                if label == "design_gap":
+                    gap["gap_id"] = "GAP-02"
+                report = run_gate(self._with_gap(gap))
+                if label == "required_string":
+                    self.assertIn("S0", failed_ids(report))
+                    self.assertEqual(report["status"], "fail")
+                    continue
+                self.assertIn("COV-LAYERS", failed_ids(report), label)
+
+    def test_shell_closed_by_not_evidence_and_real_evidence_closes(self):
+        advisory = {"gap_id": "GAP-03", "kind": "data_unavailable", "target": "成本实测",
+                    "reason": "执行阶段实测", "obligation": "执行阶段采集", "required": False,
+                    "status": "closed", "closed_by": {"testcase": "TC-M01-002",
+                                                      "tc_ids": ["TC-M01-002"]}}
+        report = run_gate(self._with_gap(advisory))
+        entry = report["coverage_matrix"]["open_registered_gaps"][0]
+        self.assertEqual(entry["gap_id"], "GAP-03")
+        self.assertTrue(entry["closed_by_rejected"], "空壳/仅挂用例不得冒充关闭证据")
+        self.assertFalse(entry["verified"])
+        self.assertTrue(any(c["id"] == "COV-LAYERS-W" and c["status"] == "warning"
+                            for c in report["checks"]))
+        # 必测缺口挂用例空壳 closed_by 也不得关闭
+        blocking = {"gap_id": "GAP-04", "kind": "element_uncovered", "target": "FP-01",
+                    "reason": "缺设计", "obligation": "补设计", "closed_by": {"testcase": "TC-M01-002"}}
+        self.assertIn("COV-LAYERS", failed_ids(run_gate(self._with_gap(blocking))))
+        # 真实证据载荷才关闭
+        real = dict(advisory, closed_by={"evidence_refs": ["evidence/cost-actual.json"],
+                                         "checked_at": "2026-12-30"})
+        report = run_gate(self._with_gap(real))
+        self.assertEqual(report["coverage_matrix"]["open_registered_gaps"], [])
+        self.assertFalse(any(c["id"] == "COV-LAYERS-W" for c in report["checks"]))
+
+    def test_g5w_digest_aggregates_human_view_but_json_keeps_all_pairs(self):
+        cases = load(CASES_12)
+        src = next(t for t in cases["testcases"] if t["id"] == "TC-M01-003")
+        for i in range(8):
+            clone = copy.deepcopy(src)
+            clone["id"] = f"TC-M01-{13 + i:03d}"
+            clone["data"] = {"input": f"样例值{i}"}
+            cases["testcases"].append(clone)
+        report = run_gate(cases)
+        g5w = next(c for c in report["checks"] if c["id"] == "G5-W")
+        self.assertEqual(g5w["status"], "warning")
+        self.assertGreater(len(g5w["issues"]), 50, "原始 JSON 保留完整配对且不截断")
+        self.assertTrue(all(isinstance(i, dict) for i in g5w["issues"]))
+        digest = gc.format_g5w_digest(g5w["issues"])
+        self.assertIn(f"共 {len(g5w['issues'])} 对", digest)
+        self.assertIn("代表对", digest)
+        self.assertIn("等", digest)
+        self.assertIn("data×", digest)
+        self.assertEqual(len(gc.format_g5w_digest(g5w["issues"]).split("代表对：")[1].split("；")[0].split("、")), 5)
+        # 真实执行签名重复仍 BLOCK，不因聚合降级
+        dup = make_pair_cases(dst_title="执行副本")
+        self.assertIn("G5", failed_ids(run_gate(dup)))
+
+    def _smoke_56(self, smoke_count):
+        cases = load(CASES_12)
+        src = cases["testcases"]
+        out = []
+        for n in range(1, 57):
+            base = src[(n - 1) % len(src)]
+            tc = copy.deepcopy(base)
+            tc["id"] = f"TC-M01-{n:03d}"
+            tc["data"] = dict(base.get("data") or {}, input=f"样本{n}")
+            suites = [s for s in (tc.get("suites") or []) if s != "smoke"]
+            if n <= smoke_count:
+                suites.append("smoke")
+            tc["suites"] = suites
+            out.append(tc)
+        cases["testcases"] = out
+        for ac in cases["acceptance"]:
+            ac["case_ids"] = [t["id"] for t in out
+                              if t.get("required") is True and ac["id"] in t.get("acceptance_ids", [])]
+        return cases
+
+    def test_56_sample_smoke_11_and_12_default_warn_legacy_block(self):
+        """11/56 在默认与旧策略均可交付；12/56 默认仅 RATIO-SMOKE-W，旧固定策略仍阻断。"""
+        for count in (11, 12):
+            with self.subTest(smoke=count, mode="default"):
+                rep = run_gate(self._smoke_56(count))
+                self.assertNotIn("RATIO-SMOKE", failed_ids(rep))
+                warn = next(c for c in rep["checks"] if c["id"] == "RATIO-SMOKE-W")
+                self.assertEqual(warn["status"], "warning" if count == 12 else "passed")
+            legacy = copy.deepcopy(POLICY)
+            legacy["thresholds"]["smoke"]["delivery_ratio"].pop("level", None)
+            rep = run_gate(self._smoke_56(count), legacy)
+            if count == 12:
+                self.assertIn("RATIO-SMOKE", failed_ids(rep))
+            else:
+                self.assertNotIn("RATIO-SMOKE", failed_ids(rep))
+
+    def test_cli_warning_exit_zero_and_visible(self):
+        """CLI 下游不把 WARN 当 BLOCK：状态 warning、退出码 0、提示可见。"""
+        import subprocess
+        cases = self._with_gap({"gap_id": "GAP-05", "kind": "data_unavailable",
+                                "target": "成本实测", "reason": "执行阶段实测",
+                                "obligation": "执行阶段采集", "required": False, "status": "open"})
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "cases.json"
+            path.write_text(json.dumps(cases, ensure_ascii=False), encoding="utf-8")
+            p = subprocess.run([sys.executable, str(SCRIPTS / "gate_checks.py"),
+                                "--cases", str(path), "--json"], capture_output=True, text=True,
+                               encoding="utf-8", errors="replace")
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            report = json.loads(p.stdout)
+            self.assertEqual(report["status"], "warning")
+            warn = next(c for c in report["checks"] if c["id"] == "COV-LAYERS-W")
+            self.assertEqual(warn["status"], "warning")
+            p2 = subprocess.run([sys.executable, str(SCRIPTS / "gate_checks.py"),
+                                 "--cases", str(path)], capture_output=True, text=True,
+                                encoding="utf-8", errors="replace")
+            self.assertEqual(p2.returncode, 0, p2.stdout + p2.stderr)
+            self.assertIn("GAP-05", p2.stdout)
+            self.assertIn("COV-LAYERS-W", p2.stdout)
 
 
 def _cov_tc(i, scn_id, path_id):

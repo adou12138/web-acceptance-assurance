@@ -223,5 +223,85 @@ class TestAggregate(unittest.TestCase):
             self.assertNotEqual(report["status"], "fail")
 
 
+class TestSingleBatch(unittest.TestCase):
+    def _cases_56(self, tmp):
+        cases = load(CASES_12)
+        base_tcs = cases["testcases"]
+        out = []
+        for n in range(1, 57):
+            tc = json.loads(json.dumps(base_tcs[(n - 1) % len(base_tcs)], ensure_ascii=False))
+            tc["id"] = f"TC-M01-{n:03d}"
+            data = tc.get("data") if isinstance(tc.get("data"), dict) else {}
+            tc["data"] = dict(data, input=f"{data.get('input', '样例值')}-{n}")
+            out.append(tc)
+        cases["testcases"] = out
+        for ac in cases["acceptance"]:
+            ac["case_ids"] = [t["id"] for t in out
+                              if t.get("required") is True
+                              and ac["id"] in t.get("acceptance_ids", [])]
+        p = Path(tmp) / "cases-56.json"
+        p.write_text(json.dumps(cases, ensure_ascii=False, indent=2), encoding="utf-8")
+        return p, cases
+
+    def test_explicit_single_batch_56_cases_one_registration_full_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            review = write_json(tmp, "review.json", two_module_review())
+            p = run_batch("plan", "--review", str(review), "--workdir", tmp,
+                          "--task-id", "T-SINGLE", "--single-batch")
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            state = json.loads((Path(tmp) / "batches.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(state["batches"]), 1)
+            self.assertEqual(state["batches"][0]["unit_id"], "ALL")
+            self.assertTrue(state["single_batch"])
+            self.assertIn("显式 --single-batch", state["split_reason"])
+            self.assertEqual(set(state["batches"][0]["feature_ids"]),
+                             {"FP-01", "FP-02", "FP-03", "FP-05"})
+            cases_path, _ = self._cases_56(tmp)
+            self.assertEqual(run_batch("start", "--workdir", tmp, "--unit", "ALL").returncode, 0)
+            p = run_batch("finish", "--workdir", tmp, "--unit", "ALL",
+                          "--cases", str(cases_path), "--gate", "pass")
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            p = run_batch("aggregate", "--workdir", tmp, "--cases", str(cases_path))
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            report = json.loads((Path(tmp) / "aggregate-report.json").read_text(encoding="utf-8"))
+            self.assertEqual(report["counts"]["testcases"], 56)
+            self.assertEqual(report["counts"]["testcases"], len(report["batches"][0]["case_ids"]))
+            self.assertEqual(len(report["batches"]), 1, "单批共享一份全量核验，不冒充多次独立验证")
+            self.assertTrue(report["aggregate"])
+            self.assertEqual(report["status"], "warning", "WARN 汇总不升级为 fail")
+
+    def test_single_batch_failed_gate_cannot_aggregate_and_cases_kept(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            review = write_json(tmp, "review.json", two_module_review())
+            run_batch("plan", "--review", str(review), "--workdir", tmp,
+                      "--task-id", "T-FAIL", "--single-batch")
+            cases_path, payload = self._cases_56(tmp)
+            before = cases_path.read_bytes()
+            run_batch("start", "--workdir", tmp, "--unit", "ALL")
+            p = run_batch("finish", "--workdir", tmp, "--unit", "ALL",
+                          "--cases", str(cases_path), "--gate", "fail")
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            p = run_batch("aggregate", "--workdir", tmp, "--cases", str(cases_path))
+            self.assertEqual(p.returncode, 1)
+            self.assertIn("门禁 fail", p.stderr)
+            self.assertEqual(cases_path.read_bytes(), before, "失败不得丢失用例")
+
+    def test_single_batch_interrupted_can_resume(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            review = write_json(tmp, "review.json", two_module_review())
+            run_batch("plan", "--review", str(review), "--workdir", tmp,
+                      "--task-id", "T-RESUME", "--single-batch")
+            run_batch("start", "--workdir", tmp, "--unit", "ALL")
+            p = run_batch("resume", "--workdir", tmp)
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            state = json.loads((Path(tmp) / "batches.json").read_text(encoding="utf-8"))
+            self.assertEqual(state["batches"][0]["status"], "pending")
+            self.assertIsNone(state["current"])
+            self.assertEqual(run_batch("start", "--workdir", tmp, "--unit", "ALL").returncode, 0)
+            p = run_batch("finish", "--workdir", tmp, "--unit", "ALL",
+                          "--cases", str(CASES_12), "--gate", "pass")
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -190,3 +190,58 @@ def test_real_browser_clicks_and_readbacks(local_server):
     assert by_id["cross_origin_iframe"]["status"] == "not_probed"
     assert by_id["native_browser_dialog"]["status"] == "not_probed"
     assert all(url.startswith(local_server) for url in report["requests"])
+
+
+def test_delayed_boundary_response(local_server, monkeypatch):
+    import time
+    import dom_boundary_probe as probe
+    cls = probe.fixture_server.BoundaryState
+    original = cls.add_click
+
+    def delayed(self, click_id):
+        result = original(self, click_id)
+        time.sleep(0.25)
+        return result
+
+    monkeypatch.setattr(cls, 'add_click', delayed)
+    report = probe.run_probe(local_server, headless=True)
+    if report['runtime']['status'] != 'available':
+        pytest.skip(report['runtime']['detail'])
+    rows = {r['id']: r for r in report['checks']}
+    expected = {'same_origin_iframe': 'iframe-button', 'open_shadow_dom': 'shadow-button',
+                'paginated_control': 'page-two-button', 'dom_dialog': 'dialog-confirm'}
+    for key, target in expected.items():
+        row = rows[key]
+        ev = row['evidence']
+        assert row['status'] == 'observed', row
+        assert ev['ui_output'] == 'observed:' + target
+        assert ev['server_clicks'] == [target]
+
+
+@pytest.mark.parametrize('actual', ['pending', 'observed:other'])
+def test_wrong_boundary_text(local_server, monkeypatch, actual):
+    import dom_boundary_probe as probe
+    original = probe._wait_text
+    def wrong_output(locator, expected, timeout_ms):
+        if expected == 'observed:shadow-button':
+            locator = locator.page.locator('#negative-output')
+            locator.page.evaluate('text => {const el=document.createElement("output"); el.id="negative-output"; el.textContent=text; document.body.append(el)}', actual)
+            return original(locator, expected, 350)
+        return original(locator, expected, timeout_ms)
+    monkeypatch.setattr(probe, '_wait_text', wrong_output)
+    report = probe.run_probe(local_server)
+    if report['runtime']['status'] != 'available':
+        pytest.skip(report['runtime']['detail'])
+    row = next(r for r in report['checks'] if r['id'] == 'open_shadow_dom')
+    ev = row['evidence']
+    assert row['status'] == 'not_observed'
+    assert ev['click_succeeded'] and ev['server_readback_ok']
+    assert not ev['ui_readback_succeeded'] and not ev['readback_succeeded']
+    assert actual in ev['ui_output']
+
+
+@pytest.mark.parametrize('clicks', [[], ['shadow-button', 'shadow-button']])
+def test_invalid_server_count(monkeypatch, clicks):
+    import dom_boundary_probe as probe
+    monkeypatch.setattr(probe, 'read_server_state', lambda base: {'clicks': clicks})
+    assert probe._server_click_state('http://127.0.0.1', 'shadow-button')['server_readback_ok'] is False

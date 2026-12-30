@@ -133,9 +133,30 @@ class TestBridgeMapping(unittest.TestCase):
         self.assertEqual(ctx.exception.code, 1)
 
     def test_workflow_requires_scenarios(self):
+        """缺 scenarios 可生成待补空骨架并保留 flow_kind；最终交付仍拒绝空场景。"""
+        skeleton, scope = rb.build_skeleton(load(REVIEW_PASS), "workflow")
+        self.assertEqual(skeleton["meta"]["flow_kind"], "workflow")
+        self.assertEqual(skeleton["scenarios"], [])
+        self.assertTrue(scope["scenarios_pending"])
+        errors, _ = cd.validate(skeleton)
+        self.assertTrue(any("scenarios: required for workflow/stateful" in e for e in errors), errors)
+        # 已有错误类型仍拒绝
+        bad = load(REVIEW_PASS)
+        bad["scenarios"] = {"not": "a list"}
         with self.assertRaises(SystemExit) as ctx:
-            rb.build_skeleton(load(REVIEW_PASS), "workflow")
+            rb.build_skeleton(bad, "workflow")
         self.assertEqual(ctx.exception.code, 1)
+
+    def test_translate_gaps_preserves_explicit_material_markers(self):
+        out = rb.translate_gaps([
+            {"area": "成本实测", "reason": "执行阶段才能测得",
+             "kind": "data_unavailable", "required": False},
+            {"area": "缺边界设计", "reason": "评审未覆盖"},
+        ])
+        self.assertEqual(out[0]["kind"], "data_unavailable")
+        self.assertIs(out[0]["required"], False)
+        self.assertEqual(out[1]["kind"], "scene_unbound")
+        self.assertNotIn("required", out[1], "未标清缺口默认阻断")
 
     def test_min_cases_from_review_passes_validate(self):
         """阶段 1 验收：评审输出拼一份最小 cases 样本后 case_data.validate 无 errors。"""

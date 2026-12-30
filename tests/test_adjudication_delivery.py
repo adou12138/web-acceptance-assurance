@@ -170,8 +170,9 @@ class AdjudicateCompleteWiringTests(unittest.TestCase):
         pg.checkpoint(self.state, "plan", self.handoff_dir, session=session_plan)
         exec_session = f"SESS-{pg.PHASES.index('execute') + 1}"
         token = self.state["phases"]["plan"]["handoff"]["token"]
-        pg.resume(self.state, "execute", exec_session,
-                  f"续跑任务 TASK-1 的 execute 阶段，确认码 {token}",
+        confirm = json.loads(Path(self.state["phases"]["plan"]["handoff"]["json"]).read_text(
+            encoding="utf-8"))["confirm_text"]
+        pg.resume(self.state, "execute", exec_session, confirm,
                   pg.ROUTING["execute"]["model_class"], pg.ROUTING["execute"]["model_hint"])
         pg.start(self.state, "execute", exec_session)
         pg.complete(self.state, "execute", session=exec_session,
@@ -191,8 +192,9 @@ class AdjudicateCompleteWiringTests(unittest.TestCase):
         pg.checkpoint(self.state, "execute", self.handoff_dir, session=exec_session)
         adj_session = f"SESS-{pg.PHASES.index('adjudicate') + 1}"
         token = self.state["phases"]["execute"]["handoff"]["token"]
-        pg.resume(self.state, "adjudicate", adj_session,
-                  f"续跑任务 TASK-1 的 adjudicate 阶段，确认码 {token}",
+        confirm = json.loads(Path(self.state["phases"]["execute"]["handoff"]["json"]).read_text(
+            encoding="utf-8"))["confirm_text"]
+        pg.resume(self.state, "adjudicate", adj_session, confirm,
                   pg.ROUTING["adjudicate"]["model_class"], pg.ROUTING["adjudicate"]["model_hint"])
         pg.start(self.state, "adjudicate", adj_session)
         return adj_session

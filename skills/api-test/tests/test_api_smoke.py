@@ -133,7 +133,7 @@ class TestSkillContract(unittest.TestCase):
         for i in range(1, 9):
             self.assertIn(f"**R{i}**", self.text)
         self.assertIn("## 4. 执行前决策点矩阵", self.text)
-        self.assertIn("不得沿用上次运行", self.text)
+        self.assertIn("不跨运行沿用", self.text)
 
     def test_two_quality_system_boundary(self):
         self.assertIn("不套用砺衡的 S0/G/V/COV/COV-PATH 门禁", self.text)

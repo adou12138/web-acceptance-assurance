@@ -3,6 +3,8 @@
 
 状态机：pending -> doing -> done；gate: pass/fail/waived/not_run。
 - 分批主判据是条数：sum(estimated_case_count) > 30 分批；≤ 15 一律单批；模块数只决定怎么切。
+- 显式 `--single-batch` 允许规划时选择整体生成（一次登记、全量核验），不受 30 条/模块数
+  自动分批阈值强制续拆；默认自动分批行为保持兼容，大任务仍可断点恢复与 resplit。
 - 中断检测：doing 或 done 但 case_ids 为空 → 视为中断，重跑该批。
 - 指纹比对：需求正文 SHA-256 与 review-result.json 的 fingerprint 不一致 → 全量重跑、作废旧批次结论。
 - 单写者：batches.json 只由本脚本写；cases JSON 的 testcases 由生成会话逐条写入，
@@ -84,7 +86,13 @@ def cmd_plan(args):
         print("评审结果缺少 modules，先跑 review_check", file=sys.stderr)
         sys.exit(2)
 
-    mode, total, reason = decide_split(modules, policy)
+    if getattr(args, "single_batch", False):
+        mode = "single"
+        total = sum(int(m.get("estimated_case_count") or 0) for m in modules)
+        reason = (f"显式 --single-batch：整体生成（一次登记、全量核验；"
+                  f"覆盖自动分批阈值，预估 {total} 条 / {len(modules)} 模块）")
+    else:
+        mode, total, reason = decide_split(modules, policy)
     feat_by_id = {str(f.get("feature_id")): f for f in review.get("features") or [] if isinstance(f, dict)}
     go_all = [f for f in review.get("go_ahead") or [] if f in feat_by_id]
 
@@ -101,9 +109,11 @@ def cmd_plan(args):
                     "started_at": None, "finished_at": None, "gate_report": None,
                 })
     else:
+        explicit_single = bool(getattr(args, "single_batch", False))
+        unit_id = "ALL" if explicit_single else str(modules[0].get("module_code"))
         batches.append({
-            "unit_id": str(modules[0].get("module_code")),
-            "module_code": str(modules[0].get("module_code")),
+            "unit_id": unit_id,
+            "module_code": "ALL" if explicit_single else str(modules[0].get("module_code")),
             "feature_ids": sorted(go_all),
             "status": "pending", "gate": "not_run", "case_ids": [],
             "started_at": None, "finished_at": None, "gate_report": None,
@@ -117,6 +127,7 @@ def cmd_plan(args):
         "requirement_fingerprint": str(req.get("fingerprint", "")),
         "task_id": args.task_id,
         "split_reason": reason,
+        "single_batch": bool(getattr(args, "single_batch", False)),
         "estimated_total": total,
         "batches": batches,
         "current": None,
@@ -425,6 +436,8 @@ def main():
     p.add_argument("--workdir", required=True)
     p.add_argument("--task-id", required=True)
     p.add_argument("--flow-kind", choices=["simple", "workflow", "stateful"], default="simple")
+    p.add_argument("--single-batch", action="store_true",
+                   help="显式整体生成：复用单批结构一次登记与全量核验，不受30条/模块数自动分批阈值约束")
     p.add_argument("--policy", default=None)
     p.set_defaults(func=cmd_plan)
 

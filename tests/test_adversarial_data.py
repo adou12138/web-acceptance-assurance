@@ -115,6 +115,39 @@ class AdversarialDataTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.tool.validate(plan)
 
+    def test_explicit_scope_required_medium_not_high_still_required(self):
+        plan = build_plan(surfaces=[
+            {"id": "SURF-01", "entry": "接口契约", "role": "r", "state": "s",
+             "data": "d", "dependencies": "x", "failure_hypothesis": "h",
+             "risk": "medium", "required": True},
+            {"id": "SURF-02", "entry": "低频页面", "role": "r", "state": "s",
+             "data": "d", "dependencies": "x", "failure_hypothesis": "h", "risk": "low"},
+        ], obligations=[
+            {"id": "ADV-01", "surface_ref": "SURF-02", "oracle_ref": "ORC-01",
+             "probe_type": "challenge", "budget": "1 次", "status": "planned"},
+        ])
+        summary = self.tool.validate(plan)
+        self.assertEqual(summary["high_risk_surfaces"], 0, "专项名称/required 不等于高风险")
+        cov = self.tool.summarize_coverage(plan["surfaces"], plan["obligations"])
+        self.assertEqual(cov["scope_required_ids"], ["SURF-01"])
+        self.assertEqual(cov["high_risk_ids"], [])
+        self.assertEqual(cov["required_surface_uncovered"], ["SURF-01"])
+        gaps = self.tool.coverage_gaps(plan)
+        self.assertTrue(any("显式专项范围 SURF-01" in g for g in gaps), gaps)
+        # required 仅在显式 true 时生效；非布尔拒绝
+        bad = build_plan(surfaces=[dict(plan["surfaces"][0], required="true")])
+        with self.assertRaises(ValueError):
+            self.tool.validate(bad)
+
+    def test_explicit_scope_required_medium_with_probe_passes_gap_check(self):
+        plan = build_plan(surfaces=[
+            {"id": "SURF-01", "entry": "接口契约", "role": "r", "state": "s",
+             "data": "d", "dependencies": "x", "failure_hypothesis": "h",
+             "risk": "medium", "required": True},
+        ])
+        gaps = self.tool.coverage_gaps(plan)
+        self.assertFalse(any("SURF-01" in g for g in gaps), gaps)
+
     def test_empty_surfaces_rejected(self):
         plan = build_plan(surfaces=[])
         with self.assertRaises(ValueError):
