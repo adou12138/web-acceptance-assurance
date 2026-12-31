@@ -1834,7 +1834,7 @@ def _writer_lock_state(workspace):
 
 
 def resume_view(workspace, design, context, *, phase_state_path=None,
-                delivery_manifest_path=None, summary_path=None):
+                delivery_manifest_path=None, summary_path=None, guard_state_path=None):
     """从唯一可信台账派生只读恢复视图；不追加/改写/清锁，重复调用结果稳定。
 
     区分：active（写锁进程仍存活且有未收尾尝试）、unknown（有未收尾尝试但
@@ -1919,11 +1919,42 @@ def resume_view(workspace, design, context, *, phase_state_path=None,
     for row in pending_finalize:
         next_actions.append({"kind": "finalize", "detail": row["kind"],
                              "why": row["next_action"]})
+    # 执行守卫只作为辅助状态接入：台账终态、计数、签名与结论上限优先，不被覆盖也不生成 PASS。
+    guard_path = Path(guard_state_path) if guard_state_path else workspace / "execution-guard.json"
+    guard_section = {"ok": True, "state": "absent", "compatible": True,
+                     "next_actions": [], "unknowns": [], "forbidden": []}
+    if guard_state_path or guard_path.exists():
+        try:
+            import execution_guard as _guard
+            guard_target = context.get("target_url") if isinstance(context, dict) else None
+            guard_section = _guard.resume(
+                guard_path, round_id=summary.get("round_id"), target=guard_target)
+        except Exception as exc:  # noqa: BLE001 - 守卫损坏/错绑不得放行写入，也不影响台账事实
+            guard_section = {
+                "ok": False, "state": "error",
+                "error": getattr(exc, "code", "guard_invalid"),
+                "message": str(exc),
+                "next_actions": [{"kind": "guard_state_repair",
+                                  "why": "执行守卫状态损坏或错绑：修复前禁止写操作，不覆盖台账终态"}],
+                "forbidden": [{"kind": "all_writes",
+                               "why": "守卫状态不可用，写操作不得放行"}],
+            }
+    done_ids = {row["case_id"] for row in done}
+    if guard_section.get("ok"):
+        for action in guard_section.get("next_actions") or []:
+            if isinstance(action, dict):
+                case = action.get("case_id")
+                if case and case in done_ids:
+                    continue  # 台账已终态：辅助状态不得追加执行或覆盖终态
+                next_actions.append({**action, "source": "execution_guard"})
+    else:
+        next_actions.extend(guard_section.get("next_actions") or [])
     return {"ok": True, "round_id": summary.get("round_id"),
             "event_count": len(events), "writer_lock": lock,
             "active": active, "unknown": unknown, "executable": executable,
             "blocked": blocked, "done": done, "pending_finalize": pending_finalize,
             "next_actions": next_actions,
+            "execution_guard": guard_section,
             "counts": summary.get("counts"), "verdict_ceiling": summary.get("verdict_ceiling"),
             "note": "只读恢复视图；不判定通过、不新增事件、不改历史、不清锁"}
 
@@ -2002,6 +2033,8 @@ def main():
             part.add_argument("--phase-state", help="phase_gate.py 状态文件（可选，用于识别待登记交付）")
             part.add_argument("--delivery-manifest",
                               help="已生成的交付清单路径（可选，用于识别 delivery_unregistered）")
+            part.add_argument("--guard-state",
+                              help="execution-guard.json 路径（可选；缺省自动发现 <workspace>/execution-guard.json）")
         elif command == "finalize":
             part.add_argument("--summary-out", help="摘要输出路径；缺省 <workspace>/ledger-summary.json")
             part.add_argument("--phase-state", help="phase_gate.py 状态文件（仅用于识别待登记交付，不改变摘要重算口径）")
@@ -2053,7 +2086,8 @@ def main():
                 args.workspace, design, context,
                 phase_state_path=getattr(args, "phase_state", None),
                 delivery_manifest_path=getattr(args, "delivery_manifest", None),
-                summary_path=getattr(args, "summary", None))
+                summary_path=getattr(args, "summary", None),
+                guard_state_path=getattr(args, "guard_state", None))
             print(json.dumps(result, ensure_ascii=True, indent=2))
             return 0 if result.get("ok") else 2
         elif args.command == "finalize":

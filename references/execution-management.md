@@ -168,3 +168,21 @@ python -m unittest discover -s tests -v
 result.json必填字段：attempt_id、status、actual、evidence_paths（绝对本地路径数组）、assertions（check/actual/matched数组，与规格check一一对应）、cause、bug_ids、cleanup。PASS要求所有matched为true且cause=none；FAIL至少一个false；BLOCKED/SKIPPED可无断言与证据，但原因不得缺失。退出码0仅表示记录/摘要命令完成，输入/状态错误为2，**不是质量门禁退出码**。
 
 可选字段 `evidence_grade`（E1/E2/E3）登记该条结果的证据等级：未提供时按旧格式兼容处理（不校验）；status=PASS 且 evidence_grade 为 E2/E3 时台账拒收该条（ValueError："PASS 须 E1 证据，E2/E3 请记 BLOCKED 或降级"），须改记 BLOCKED 或补齐 E1 证据后重写；E2/E3 配合非 PASS 状态正常入账，等级随 FINISH 事件留痕。
+
+## 执行期守卫、环境事实与隔离（LH-EFF-R3）
+
+- **独立状态文件**：`<轮次目录>/execution-guard.json`（schema `execution-guard/1`）单独原子写入并带单协调者锁，不混入 `events.jsonl`；`execution_ledger.resume_view`/`task_pool.resume_pool` 只把它的恢复视图并入 `execution_guard` 与 `next_actions`，**台账终态、签名、审批与 `verdict_ceiling` 优先，守卫不得覆盖终态或生成 PASS**。缺失时旧工作区兼容（`state=absent`）；已存在但损坏/错绑时 `resume` 报错且 `before` 拒绝放行，不自动重置。
+- **命令**：`python scripts/execution_guard.py before|record|resume|summary --help` 查看全部参数；`summary` 按轮次输出唯一事件调用/重试/停派/恢复/等待（累计与区间并集分开、缺时间标未知、跨夜中断单列）/前置返工/知识命中，只作机器可读度量，不改变交付成绩。`python scripts/execution_ledger.py resume ... --guard-state <path>` 可显式指定守卫状态；`phase_gate.py checkpoint ... --guard-state <path>` 仅在显式提供时向既有交接包增加脱敏白名单摘要（旧交接包与旧格式渲染不变，阶段内不调用 checkpoint）。
+- **环境事实最小脱敏示例**（不写账号/令牌/真实业务数据，路径用占位符）：
+  ```bash
+  python scripts/environment_facts.py register --store runs/facts.json \
+    --project demo --environment test --version v1.0.0 \
+    --object-type published_survey --action delete --initial-state published \
+    --claim published_delete_forbidden \
+    --guidance "已发布原卷禁删禁改；改用未发布副本或隔离的已发布副本" \
+    --evidence evidence/draft/delete-button.txt --now-ms 1000
+  python scripts/environment_facts.py query --store runs/facts.json --tasks runs/tasks.json --apply-task-pool --now-ms 2000
+  python scripts/environment_facts.py isolation-check --input request.json
+  python scripts/environment_facts.py demo --workdir runs/facts-demo
+  ```
+  规则自动采纳条件：`confirmed`、未过期、证据文件存在、无同键冲突、项目/环境/版本/对象类型/动作/初态匹配；候选、过期、冲突、缺证据、跨项目只跳过。`isolation-check` 保护栏恒为 `auto_copy=false / auto_publish=false / modify_original=false / modify_history_results=false`；已发布原卷删除/重排一律暂停，隔离的已发布副本（`isolated=true, is_copy=true, is_original=false` + 授权 allowed + `cleanup.method`）为例外；普通删除优先未发布副本；新增写入/越权返回 `scope_change_required` 并指向既有 `phase_gate` 范围变更入口；对象声明冲突（`paused_conflict`）不自动执行。

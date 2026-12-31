@@ -111,3 +111,7 @@
 ## 八、深层排障入口
 
 跨域 iframe 读取、审批卡循环、流式输出结束判定、标签接管失败等细节，若本机装有 `web-agent-stream-capture` 技能，按其 references 目录下的 MCP 适配层与排障文档处理；没有该技能时按本文件与当次工具 schema 自行收敛，并把新踩的坑补进当轮工作记录，不写回站点专属选择器。
+
+## 九、跨调用通道止损与脏页导航（LH-EFF-R3 EFF-01/02）
+
+每次外部浏览器/接口派发前调用 `python scripts/execution_guard.py before --state <轮次目录>/execution-guard.json --round-id <轮次> --target <目标> --browser-channel <通道> --case-id <用例> --attempt-id <尝试> --step-id <步骤> --action-kind <readonly|readback|write|navigation> --action <动作短名>`，返回后调用 `record --outcome <ok|timeout|empty|error|unknown|interrupted|pending_verification|...>`；`allowed=false` 一律不派发。同轮同通道同目标首次只读超时只允许一次有界只读诊断或重等，第二次连续只读超时立即冻结该共享通道并停派，换命令或重启 CLI 不清零，其他独立通道/对象继续；冻结只在 `record --record-kind recovery --outcome recovered --evidence <本地证据>` 确认恢复后解除。业务异步查询等待无终态记 `pending_verification`（不判产品失败、不计入只读超时预算）。写前落盘意图、写后记确认或未知：超时、空返回、进程中断立即禁止重放，恢复第一步必须换独立只读通道读回；读回 `confirmed_effect` 才转只读验证，`unconfirmed` 保持待核实。离开编辑页前必须提供 `--page-state clean|dirty|unknown`，`dirty` 或未知暂停导航，不自动保存/丢弃/强关。交接摘要只使用 `resume` 返回的脱敏白名单字段，不传密码、Cookie、令牌、原始响应或含查询参数的地址。

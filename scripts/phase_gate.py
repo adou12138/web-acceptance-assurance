@@ -1684,7 +1684,7 @@ def _runtime_diagnostics(budget_ledger, capabilities):
 
 
 def checkpoint(state, phase, handoff_dir, note=None, artifacts=None, session=None,
-               budget_ledger=None, capabilities=None):
+               budget_ledger=None, capabilities=None, guard_state=None):
     """阶段收尾：写交接包并停在 awaiting_session_for（等待用户明确授权后 resume）。
 
     D3：budget_ledger / capabilities 为两个 JSON 路径（可选）；提供时派生
@@ -1754,6 +1754,15 @@ def checkpoint(state, phase, handoff_dir, note=None, artifacts=None, session=Non
         "runtime_diagnostics": _runtime_diagnostics(
             _load_json_or_none(budget_ledger), _load_json_or_none(capabilities)),
     }
+    if guard_state:
+        try:
+            import execution_guard as _guard
+            _view = _guard.resume(guard_state)
+        except Exception as exc:  # noqa: BLE001 - 交接状态无效时拒绝写入
+            raise ValueError(f"执行守卫状态无效，拒绝写入阶段交接：{exc}")
+        if _view.get("state") == "present" and _view.get("handoff"):
+            # 只增字段（旧 JSON/旧格式无此键时渲染与校验保持原样）；白名单脱敏摘要
+            handoff["intra_phase_handoff"] = _guard.handoff_view(_view)
     md_path = handoff_dir / HANDOFF_FILE.format(phase=phase)
     json_path = handoff_dir / HANDOFF_JSON.format(phase=phase)
     md_path, json_path = md_path.absolute(), json_path.absolute()
@@ -1832,6 +1841,18 @@ def _render_handoff_md(handoff):
         for item in diag.get("blocked_by_capability") or []:
             lines.append(f"- 能力阻塞：`{item['channel']}`（{item['state']}）→ {item['recovery']}")
         lines.append("- 以上为只读呈现，不是待补前置；不自动 resume、不自动放行")
+    intra = handoff.get("intra_phase_handoff")
+    if intra:
+        pending_actions = ", ".join(intra.get("pending_actions") or []) or "无"
+        evidence_refs = ", ".join(intra.get("evidence_refs") or []) or "无"
+        lines += ["", "## 执行期交接摘要（脱敏白名单）", "",
+                  f"- 角色代号：{intra.get('role_code')}；登录状态：{intra.get('login_status')}",
+                  f"- 恢复入口代号：{intra.get('recovery_entry')}；对象标识：{intra.get('object_id')}",
+                  f"- 最后确认步骤：{intra.get('last_confirmed_step')}",
+                  f"- 待核实动作：{pending_actions}",
+                  f"- 下一步：{intra.get('next_step')}",
+                  f"- 证据引用：{evidence_refs}",
+                  "- 以上为阶段内脱敏摘要，不替代台账终态；仅白名单字段，拒绝密码/会话凭据/令牌/原始响应/查询参数地址"]
     if handoff.get("note"):
         lines += ["", "## 交接说明", "", handoff["note"]]
     if handoff.get("next_routing"):
@@ -3204,6 +3225,8 @@ def main(argv=None):
                    help="budget-consumption.json 路径（D3 运行时诊断派生源，可选）")
     p.add_argument("--capabilities",
                    help="runtime-capabilities.json 路径（D3 运行时诊断派生源，可选）")
+    p.add_argument("--guard-state",
+                   help="execution-guard.json 路径（可选；阶段显示时嵌入脱敏白名单执行期交接摘要）")
 
     p = sub.add_parser("resume", help="续跑放行：同会话凭明确用户指令，跨会话凭原确认文本或任务号+阶段+确认码")
     p.add_argument("state")
@@ -3374,7 +3397,8 @@ def main(argv=None):
             handoff_dir.mkdir(parents=True, exist_ok=True)
             checkpoint(state, args.phase, handoff_dir, args.note, args.artifact, args.session,
                        budget_ledger=getattr(args, "budget_ledger", None),
-                       capabilities=getattr(args, "capabilities", None))
+                       capabilities=getattr(args, "capabilities", None),
+                       guard_state=getattr(args, "guard_state", None))
         elif args.command == "resume":
             resume(state, args.phase, args.session, args.user_confirm, args.model_class,
                    args.model_name, args.note)

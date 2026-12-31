@@ -599,6 +599,7 @@ STEPWISE_HALT_SIGNALS = {
     "page_changed": "页面结构发生重要改变",
     "needs_rejudgement": "出现需要重新判断的业务信息",
     "evidence_conflict": "证据之间出现矛盾",
+    "guard_blocked": "执行守卫阻断派发（通道冻结/脏状态/未知写重放/状态校验失败）",
 }
 
 
@@ -610,10 +611,12 @@ class StepwiseExecutor:
     不允许后续动作覆盖；未执行步骤保留；异常后仍意外发生的执行事实单独如实记录。
     """
 
-    def __init__(self, tasks, flags=None, max_steps=5):
+    def __init__(self, tasks, flags=None, max_steps=5, guard=None):
         rows = _rows(tasks)
         self.flags = dict(flags or {})
         self.max_steps = max_steps
+        self.guard = dict(guard) if isinstance(guard, dict) else None
+        self._guard_pending = {}
         self.tasks = {str(t.get("id") or ""): t for t in rows if str(t.get("id") or "")}
         plan_flags = dict(self.flags)
         plan_flags["deterministic_batch"] = True
@@ -640,6 +643,61 @@ class StepwiseExecutor:
             "next_action": "模型重新判断现场与授权后再决定是否继续；未执行步骤保留",
         }
 
+    def _guard_meta(self, ident, task):
+        """构造一步的守卫绑定：任务级 guard 字段可覆盖通道/动作类型/对象等。"""
+        cfg = self.guard or {}
+        meta = task.get("guard") if isinstance(task.get("guard"), dict) else {}
+        channel = meta.get("browser_channel") or task.get("browser_channel") or cfg.get("browser_channel") or "default"
+        kind = meta.get("action_kind") or task.get("action_kind")
+        if kind not in ("readonly", "readback", "write", "navigation"):
+            kind = "write" if task.get("requires_write") is True else "readonly"
+        action = meta.get("action") or task.get("title") or task.get("operation") or ident
+        if not isinstance(action, str):
+            action = json.dumps(action, ensure_ascii=False, sort_keys=True) if isinstance(action, (dict, list)) else str(action)
+        action = action.strip()[:120] or ident
+        object_id = meta.get("object_id") or task.get("object_id") or task.get("object")
+        if not isinstance(object_id, str):
+            object_id = str(object_id) if object_id not in (None, "") else None
+        if object_id and len(object_id) > 120:
+            object_id = object_id[:120]
+        step_id = meta.get("step_id") or f"{ident}#{len(self.results) + 1}"
+        attempt_id = meta.get("attempt_id") or cfg.get("attempt_id") or "A1"
+        page_state = meta.get("page_state") or task.get("page_state")
+        if kind == "navigation" and page_state is None:
+            page_state = cfg.get("page_state")
+        return {
+            "browser_channel": channel, "action_kind": kind, "action": action,
+            "object_id": object_id, "step_id": step_id, "attempt_id": attempt_id,
+            "write_group": meta.get("write_group"), "page_state": page_state,
+            "evidence": meta.get("evidence") or task.get("evidence"),
+            "retry_of": meta.get("retry_of"),
+            "round_id": cfg.get("round_id") or "round",
+            "target": cfg.get("target") or "local",
+            "state_path": cfg.get("state_path"),
+            "role_code": cfg.get("role_code"), "login_status": cfg.get("login_status"),
+            "environment": cfg.get("environment"), "version": cfg.get("version"),
+        }
+
+    def _guard_before(self, ident, task):
+        """派发前检查并落盘意图；返回 (meta, decision)。"""
+        meta = self._guard_meta(ident, task)
+        import execution_guard as guard
+        independent = [{"case_id": tid, "note": "独立任务，不共用被冻结通道或未知写对象"}
+                       for tid in self.not_run if tid != ident]
+        independent += list(self.remaining_ready_ids)
+        decision = guard.before(
+            meta["state_path"], round_id=meta["round_id"], target=meta["target"],
+            browser_channel=meta["browser_channel"], case_id=ident,
+            attempt_id=meta["attempt_id"], step_id=meta["step_id"],
+            action_kind=meta["action_kind"], action=meta["action"],
+            object_id=meta["object_id"], write_group=meta["write_group"],
+            page_state=meta["page_state"] if meta["action_kind"] == "navigation" else None,
+            role_code=meta["role_code"], login_status=meta["login_status"],
+            environment=meta["environment"], version=meta["version"],
+            evidence=meta["evidence"], retry_of=meta["retry_of"],
+            independent_items=independent)
+        return meta, decision
+
     def next_step(self):
         if self.halt is not None:
             return {"status": "halted", "halted_at": self.halted_at,
@@ -661,9 +719,36 @@ class StepwiseExecutor:
             self.halt["permit"] = permit
             return {"status": "halted", "halted_at": self.halted_at,
                     "halt": self.halt, "not_run": list(self.not_run)}
+        guard_decision = None
+        if self.guard and self.guard.get("state_path"):
+            task = self.tasks.get(ident) or {}
+            try:
+                meta, guard_decision = self._guard_before(ident, task)
+            except Exception as exc:  # noqa: BLE001 - 守卫损坏/错绑/输入错误一律停派
+                self._halt(ident, "guard_blocked",
+                           "执行守卫阻断派发：" + str(exc),
+                           signals=["guard_blocked"])
+                self.halt["guard"] = {"ok": False, "error": getattr(exc, "code", "guard_error"),
+                                      "message": str(exc)}
+                self.halt["at"] = "before_execution"
+                return {"status": "halted", "halted_at": self.halted_at,
+                        "halt": self.halt, "not_run": list(self.not_run)}
+            if not guard_decision.get("allowed"):
+                self._halt(ident, "guard_blocked",
+                           "执行守卫阻断派发：" + "；".join(guard_decision.get("reasons") or
+                                                      guard_decision.get("reason_codes") or []),
+                           signals=["guard_blocked"])
+                self.halt["guard"] = guard_decision
+                self.halt["at"] = "before_execution"
+                return {"status": "halted", "halted_at": self.halted_at,
+                        "halt": self.halt, "not_run": list(self.not_run)}
+            self._guard_pending[ident] = {**meta, "before_event": guard_decision.get("event_id")}
         step = next((s for s in self.plan.get("steps") or []
                      if str(s.get("task_id")) == ident), None)
-        return {"status": "ready", "step": step, "permit": permit}
+        result = {"status": "ready", "step": step, "permit": permit}
+        if guard_decision is not None:
+            result["guard"] = guard_decision
+        return result
 
     def record(self, task_id, outcome):
         ident = str(task_id)
@@ -692,6 +777,44 @@ class StepwiseExecutor:
         if ident in self.not_run:
             self.not_run.remove(ident)
         self._current = None
+        guard_result = None
+        pending_guard = self._guard_pending.pop(ident, None)
+        if self.guard and self.guard.get("state_path") and pending_guard:
+            try:
+                import execution_guard as guard
+                guard_outcome = outcome.get("guard_outcome")
+                if guard_outcome is None:
+                    status_text = str(outcome.get("status") or "")
+                    if outcome.get("pending_verification") is True:
+                        guard_outcome = "pending_verification"
+                    elif outcome.get("interrupted") is True:
+                        guard_outcome = "interrupted"
+                    elif outcome.get("timeout") is True:
+                        guard_outcome = "timeout"
+                    elif outcome.get("empty") is True:
+                        guard_outcome = "empty"
+                    elif outcome.get("result_unknown") is True or status_text == "":
+                        guard_outcome = "unknown"
+                    elif pending_guard.get("action_kind") == "write":
+                        guard_outcome = "ok" if status_text == "PASS" else "unknown"
+                    elif status_text == "BLOCKED":
+                        guard_outcome = "blocked"
+                    else:
+                        guard_outcome = "ok"
+                guard_result = guard.record(
+                    pending_guard["state_path"],
+                    round_id=pending_guard["round_id"], target=pending_guard["target"],
+                    browser_channel=pending_guard["browser_channel"], case_id=ident,
+                    attempt_id=pending_guard["attempt_id"], step_id=pending_guard["step_id"],
+                    outcome=guard_outcome, action_kind=pending_guard["action_kind"],
+                    action=pending_guard["action"], object_id=pending_guard["object_id"],
+                    duration_ms=outcome.get("duration_ms"), wait_start_ms=outcome.get("wait_start_ms"),
+                    wait_end_ms=outcome.get("wait_end_ms"), evidence=outcome.get("evidence"),
+                    interrupted=True if outcome.get("interrupted") is True else None,
+                    cross_night=True if outcome.get("cross_night") is True else None)
+            except Exception as exc:  # noqa: BLE001 - 保留业务结果，同时如实报告守卫记录失败
+                guard_result = {"ok": False, "error": getattr(exc, "code", "guard_error"),
+                                "message": str(exc)}
         signals = [key for key in STEPWISE_HALT_SIGNALS if outcome.get(key) is True]
         status = str(outcome.get("status") or "")
         if status == "":
@@ -702,8 +825,18 @@ class StepwiseExecutor:
             codes = list(dict.fromkeys(signals))
             self._halt(ident, codes[0], _text(outcome.get("reason")) or STEPWISE_HALT_SIGNALS[codes[0]],
                        signals=codes)
-        return {"recorded": True, "halted": self.halt is not None, "halt": self.halt,
-                "not_run": list(self.not_run)}
+        if guard_result and guard_result.get("pending_readback"):
+            if self.halt is None:
+                self._halt(ident, "guard_blocked",
+                           "写入结果未知/空返回/中断：禁止重放，先用独立只读通道读回",
+                           signals=["guard_blocked"])
+                self.halt["at"] = "after_execution"
+            self.halt["guard"] = guard_result
+        result = {"recorded": True, "halted": self.halt is not None, "halt": self.halt,
+                  "not_run": list(self.not_run)}
+        if guard_result is not None:
+            result["guard"] = guard_result
+        return result
 
     def to_state(self):
         """持久化快照，供 CLI 跨进程继续逐步执行（不新增判定逻辑）。"""
@@ -715,6 +848,7 @@ class StepwiseExecutor:
             "results": self.results, "evidence": self.evidence,
             "not_run": self.not_run, "halted_at": self.halted_at, "halt": self.halt,
             "unexpected": self.unexpected, "current": self._current,
+            "guard": self.guard, "guard_pending": self._guard_pending,
         }
 
     @classmethod
@@ -726,7 +860,7 @@ class StepwiseExecutor:
         if not isinstance(tasks, dict) or not tasks:
             raise ValueError("逐步执行状态缺少 tasks")
         ex = cls(list(tasks.values()), state.get("flags") or {},
-                 int(state.get("max_steps") or 5))
+                 int(state.get("max_steps") or 5), guard=state.get("guard"))
         for key in ("results", "evidence", "unexpected"):
             value = state.get(key)
             if isinstance(value, dict):
@@ -736,6 +870,8 @@ class StepwiseExecutor:
         ex.halted_at = state.get("halted_at")
         ex.halt = state.get("halt")
         ex._current = state.get("current")
+        if isinstance(state.get("guard_pending"), dict):
+            ex._guard_pending = dict(state["guard_pending"])
         return ex
 
     def summary(self):
@@ -795,7 +931,8 @@ def normalize_candidate(row, index=0, source="lead"):
             "basis": row.get("basis") or row.get("source") or "候选输入"}
 
 
-def build_task_pool(formal_cases=None, exploration_report=None, candidates=None, authorizations=None):
+def build_task_pool(formal_cases=None, exploration_report=None, candidates=None, authorizations=None,
+                    environment_facts=None, environment_context=None, now_ms=None):
     tasks, consumed = [], {}
     auth = authorizations if isinstance(authorizations, dict) else {}
     trace_index = _case_trace_index(formal_cases or {})
@@ -822,7 +959,12 @@ def build_task_pool(formal_cases=None, exploration_report=None, candidates=None,
         if ident:
             tasks.append({"id": ident, "source": "exploration", "title": row.get("action", ident),
                           "disposition": "ready", "status": "pending", "priority": row.get("risk", "medium"),
-                          "object": row.get('object'), "authorization": classify_authorization(row, auth)})
+                          "object": row.get('object'), "authorization": classify_authorization(row, auth),
+                          "project": row.get("project"), "environment": row.get("environment"),
+                          "application_version": row.get("application_version"),
+                          "version": row.get("version"), "object_type": row.get("object_type"),
+                          "action": row.get("action"), "initial_state": row.get("initial_state"),
+                          "fact_context": row.get("fact_context")})
     for i, row in enumerate(candidates or []):
         item = normalize_candidate(row, i, 'lead')
         if item['id'] in consumed:
@@ -888,7 +1030,9 @@ def build_task_pool(formal_cases=None, exploration_report=None, candidates=None,
             continue
         original = (formal_by_id if task['source'] == 'formal' else by_id).get(task['id'], {})
         for key in ('risk', 'requires_write', 'side_effect_pending', 'page_known', 'new_entry', 'result_unknown',
-                    'needs_business_judgement', 'anomaly', 'investigating_anomaly', 'anomaly_investigation', 'required'):
+                    'needs_business_judgement', 'anomaly', 'investigating_anomaly', 'anomaly_investigation', 'required',
+                    'project', 'environment', 'application_version', 'version', 'object_type',
+                    'action', 'initial_state', 'fact_context'):
             if key in original:
                 task[key] = original[key]
         if task['source'] == 'exploration':
@@ -902,14 +1046,26 @@ def build_task_pool(formal_cases=None, exploration_report=None, candidates=None,
             task.update(object=original.get('object'), authorization=classify_authorization(original, auth))
         task['permit'] = classify_permit(task)
         task['permit_text'] = PERMIT_TEXT[task['permit']['state']]
+    env_result = None
+    if environment_facts:
+        import environment_facts as _env_facts
+        env_result = _env_facts.annotate_tasks(
+            tasks, environment_facts, defaults=environment_context, now_ms=now_ms)
+        for task in tasks:
+            if task.get("isolation_pending"):
+                task["permit"] = classify_permit(task)
+        ready = [t for t in tasks if t["disposition"] == "ready"]
     ready = [t for t in tasks if t["disposition"] == "ready"]
     # 重复 id 不静默覆盖：保留每个候选的来源与去向。
     cand_rows = [t for t in tasks if t["source"] == "lead"]
-    return {"schema": SCHEMA, "tool_version": TOOL_VERSION, "tasks": tasks,
-            "ready_count": len(ready), "counts": {d: sum(1 for t in tasks if t["disposition"] == d) for d in DISPOSITIONS},
-            "candidate_disposition": [{"id": t["id"], "disposition": t["disposition"]} for t in cand_rows],
-            "stop_allowed_only_after_candidates_disposed": True,
-            "limits": "任务池是派生待办视图，不替代正式台账；未授权写入保留审批，不自行放行。"}
+    result = {"schema": SCHEMA, "tool_version": TOOL_VERSION, "tasks": tasks,
+              "ready_count": len(ready), "counts": {d: sum(1 for t in tasks if t["disposition"] == d) for d in DISPOSITIONS},
+              "candidate_disposition": [{"id": t["id"], "disposition": t["disposition"]} for t in cand_rows],
+              "stop_allowed_only_after_candidates_disposed": True,
+              "limits": "任务池是派生待办视图，不替代正式台账；未授权写入保留审批，不自行放行。"}
+    if env_result is not None:
+        result["environment_facts"] = env_result
+    return result
 
 
 def check_candidates(candidates, ready_ids=()):
@@ -966,7 +1122,8 @@ def _followup_fingerprint(payload):
 
 
 def resume_pool(cases, report, candidates, auth, workspace, context, observations, rules,
-                live_attempts=None, previous_followups=None):
+                live_attempts=None, previous_followups=None, environment_facts=None,
+                environment_context=None, now_ms=None):
     """只派生业务待办。每次从当前设计、事件链和观察重算，不签发授权。
 
     live_attempts 仅在调用方能证明对应尝试仍由存活进程持有写锁时传入；未传时
@@ -979,7 +1136,9 @@ def resume_pool(cases, report, candidates, auth, workspace, context, observation
     summary = ledger.summarize(workspace, cases, context)
     if summary['compatible'] is not True or summary['baseline']['design_hash'] != ledger.fingerprint(cases):
         raise ValueError('设计或环境已变化，请重新核对基线')
-    pool = build_task_pool(cases, report, candidates, auth)
+    pool = build_task_pool(cases, report, candidates, auth,
+                           environment_facts=environment_facts,
+                           environment_context=environment_context, now_ms=now_ms)
     pending = set(summary['needs_reconcile']) | set((report or {}).get('needs_reconcile', []))
     for task in pool['tasks']:
         if task['source'] != 'formal':
@@ -1190,6 +1349,44 @@ def resume_pool(cases, report, candidates, auth, workspace, context, observation
         if task['source'] == 'formal' and task['id'] in summary['outcomes']:
             task['recovery'] = classify_recovery(summary['outcomes'][task['id']],
                                                  live_attempts or ())
+    # 衔接执行守卫恢复视图：台账终态/审批优先；辅助状态只把未终态的相关项标为待读回，
+    # 不覆盖 done、不改变 outcomes/verdict_ceiling，也不生成 PASS。
+    guard_path = Path(workspace) / "execution-guard.json"
+    guard_section = {"ok": True, "state": "absent", "compatible": True,
+                     "next_actions": [], "unknowns": [], "forbidden": []}
+    if guard_path.exists():
+        try:
+            import execution_guard as _guard
+            guard_target = context.get("target_url") if isinstance(context, dict) else None
+            guard_section = _guard.resume(guard_path, round_id=summary.get("round_id"),
+                                          target=guard_target)
+        except Exception as exc:  # noqa: BLE001
+            guard_section = {"ok": False, "state": "error",
+                             "error": getattr(exc, "code", "guard_invalid"),
+                             "message": str(exc), "next_actions": [], "unknowns": [],
+                             "forbidden": [{"kind": "all_writes", "why": "守卫状态不可用，写操作不得放行"}]}
+    guarded_blocked = []
+    if guard_path.exists():
+        for task in pool["tasks"]:
+            if task.get("status") == "done" or task.get("disposition") in ("done", "deferred"):
+                continue
+            if not guard_section.get("ok"):
+                if task.get("disposition") == "ready":
+                    task.update(disposition="blocked", reason="执行守卫状态损坏或错绑：修复前暂停派发")
+                    guarded_blocked.append(task["id"])
+                continue
+            unknown_ids = {row.get("case_id") for row in guard_section.get("unknowns") or []}
+            unknown_objs = {row.get("object_id") for row in guard_section.get("unknowns") or []
+                            if row.get("object_id")}
+            if task["id"] in unknown_ids or (task.get("object") and task.get("object") in unknown_objs):
+                if task.get("disposition") == "ready":
+                    task.update(disposition="blocked",
+                                reason="执行守卫：存在未核实写入，先只读读回当前状态，禁止重放")
+                    guarded_blocked.append(task["id"])
+        pool["guard_next_actions"] = list(guard_section.get("next_actions") or [])
+        pool["guard_forbidden"] = list(guard_section.get("forbidden") or [])
+    pool["execution_guard"] = guard_section
+    pool["guard_blocked_ids"] = guarded_blocked
     from collections import Counter
     counts = Counter(t['disposition'] for t in pool['tasks'])
     recovery_states = {}
@@ -1226,6 +1423,15 @@ def stepwise_main(argv=None):
     p_init.add_argument("--state", required=True, help="状态文件路径（新建）")
     p_init.add_argument("--max-steps", dest="max_steps", type=int, default=5)
     p_init.add_argument("--force", action="store_true", help="确认覆盖已有状态文件")
+    p_init.add_argument("--guard-state", help="execution-guard.json 路径（启用派发前/返回后守卫）")
+    p_init.add_argument("--round-id")
+    p_init.add_argument("--target")
+    p_init.add_argument("--browser-channel")
+    p_init.add_argument("--attempt-id", dest="attempt_id")
+    p_init.add_argument("--role-code")
+    p_init.add_argument("--login-status")
+    p_init.add_argument("--environment")
+    p_init.add_argument("--version")
     p_init.add_argument("--out")
     p_next = sub.add_parser("next", help="取得下一步（每步前重核许可；halted 后返回 halted）")
     p_next.add_argument("--state", required=True)
@@ -1260,7 +1466,17 @@ def stepwise_main(argv=None):
                 tasks = loaded
             else:
                 raise ValueError("--tasks 必须为任务数组或含 tasks 数组的对象")
-            ex = StepwiseExecutor(tasks, None, args.max_steps)
+            guard_cfg = None
+            if getattr(args, "guard_state", None):
+                guard_cfg = {
+                    "state_path": args.guard_state,
+                    "round_id": args.round_id, "target": args.target,
+                    "browser_channel": args.browser_channel or "default",
+                    "attempt_id": args.attempt_id, "role_code": args.role_code,
+                    "login_status": args.login_status,
+                    "environment": args.environment, "version": args.version,
+                }
+            ex = StepwiseExecutor(tasks, None, args.max_steps, guard=guard_cfg)
             state_path.parent.mkdir(parents=True, exist_ok=True)
             state_path.write_text(json.dumps(ex.to_state(), ensure_ascii=False, indent=2),
                                   encoding="utf-8")
@@ -1307,6 +1523,12 @@ def main(argv=None):
     ap.add_argument('--context')
     ap.add_argument('--collection')
     ap.add_argument('--rules')
+    ap.add_argument('--env-facts', dest='env_facts',
+                    help="环境事实库 JSON 路径（剩余任务预检：过期/冲突/缺证据/跨项目不自动采纳）")
+    ap.add_argument('--env-context', dest='env_context',
+                    help="环境事实查询默认上下文 JSON 字符串或文件（project/environment/version 等）")
+    ap.add_argument('--now-ms', dest='now_ms', type=int,
+                    help="固定模拟时钟毫秒（环境事实过期判断测试用）")
     ap.add_argument("--out")
     args = ap.parse_args(argv)
     try:
@@ -1325,6 +1547,7 @@ def main(argv=None):
             print(json.dumps(res, ensure_ascii=False, indent=2))
             return 0
         inputs = (_load(args.cases), exp, cand, _load(args.authorizations))
+        env_context = _load(args.env_context, None) if args.env_context else None
         if args.ledger or args.context or args.collection or args.rules:
             if not (args.cases and args.context and args.ledger):
                 ap.error('续测需同时提供 cases、context 和 ledger')
@@ -1332,9 +1555,12 @@ def main(argv=None):
             if args.collection:
                 with Path(args.collection).open(encoding='utf-8-sig') as stream:
                     observations = [json.loads(line) for line in stream if line.strip()]
-            res = resume_pool(*inputs, args.ledger, _load(args.context), observations, _load(args.rules, {}))
+            res = resume_pool(*inputs, args.ledger, _load(args.context), observations, _load(args.rules, {}),
+                              environment_facts=args.env_facts, environment_context=env_context,
+                              now_ms=args.now_ms)
         else:
-            res = build_task_pool(*inputs)
+            res = build_task_pool(*inputs, environment_facts=args.env_facts,
+                                  environment_context=env_context, now_ms=args.now_ms)
         flags = None
         if args.feature_flags:
             fp = Path(args.feature_flags)
