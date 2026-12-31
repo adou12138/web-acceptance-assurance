@@ -3,7 +3,7 @@
 判据全部来自公开规范，不自定义审美评分：
 - WCAG 2.2 1.4.3 对比度：普通文本 4.5:1、大号文本 3:1（≥24px 或 ≥18.66px 且字重≥700）；
 - WCAG 2.2 1.4.11 非文本对比度：组件/图标/焦点指示 3:1；
-- WCAG 2.2 2.5.8 目标尺寸：24×24 CSS px，含 Inline / Spacing / UA / Essential 四个例外；
+- WCAG 2.2 2.5.8 目标尺寸：24×24 CSS px，含 Inline / Spacing / 等价达标入口 / UA / Essential 五个例外；
 - WCAG 2.2 1.4.12 文本间距：考「用户覆盖间距后是否丢内容」，不是页面默认行高；
 - WCAG 2.2 1.4.10 重排：320 CSS px 视口下无横向滚动。
 
@@ -200,7 +200,7 @@ class TargetSizeAndSpacing(unittest.TestCase):
         self.assertEqual(self.u.check_record(payload)["status"], "not_evaluable")
 
     def test_undersized_without_exception_check_is_pending_evidence(self):
-        """18×18 只能说明"欠尺寸"，不能直接判失败——2.5.8 有四个例外。"""
+        """18×18 只能说明"欠尺寸"，不能直接判失败——2.5.8 有五个例外。"""
         result = self.u.check_record(self.base(target_width_px=18, target_height_px=18))
         self.assertEqual(result["status"], "pending_evidence")
         self.assertIn("例外", result["note"])
@@ -219,11 +219,61 @@ class TargetSizeAndSpacing(unittest.TestCase):
         self.assertIn("inline_in_text", result["measured"]["exceptions"])
 
     def test_spacing_blocked_still_fails(self):
-        """例外不成立时必须判失败——修误报不能把真缺陷一起压掉。"""
-        result = self.u.check_record(self.base(target_width_px=18, target_height_px=18,
-                                               spacing_clear=False))
+        """五例外全部明确不成立时才判失败；修误报不能把真缺陷一起压掉。"""
+        result = self.u.check_record(self.base(
+            target_width_px=18, target_height_px=18, spacing_clear=False,
+            equivalent_control=False, inline_in_text=False, ua_controlled=False,
+            essential=False))
         self.assertEqual(result["status"], "fail")
         self.assertIn("未命中任何例外", result["note"])
+
+    def test_unknown_exception_is_pending_not_fail_nor_pass(self):
+        """未知不能算否：只测了 spacing_clear=False，其余例外未排除 → 待补证据。"""
+        result = self.u.check_record(self.base(target_width_px=18, target_height_px=18,
+                                               spacing_clear=False))
+        self.assertEqual(result["status"], "pending_evidence")
+        self.assertIn("不能排除", result["note"])
+        self.assertEqual(result["measured"]["exception_states"]["essential"], "unknown")
+
+    def test_equivalent_requires_structured_verification_not_boolean(self):
+        """等价例外不能靠裸布尔/同名认定：缺验证记录仍是待补证。"""
+        boolean_only = self.u.check_record(self.base(
+            target_width_px=18, target_height_px=18, spacing_clear=False,
+            equivalent_control=True, inline_in_text=False, ua_controlled=False,
+            essential=False))
+        self.assertEqual(boolean_only["status"], "pending_evidence")
+        same_name_only = self.u.check_record(self.base(
+            target_width_px=18, target_height_px=18, spacing_clear=False,
+            equivalent_control={"target": "button.copy", "same_page": True,
+                                "same_function": True, "target_meets_min": True,
+                                "usable": True},
+            inline_in_text=False, ua_controlled=False, essential=False))
+        self.assertEqual(same_name_only["status"], "pending_evidence")
+
+    def test_equivalent_verified_downgrades_to_advisory(self):
+        result = self.u.check_record(self.base(
+            target_width_px=18, target_height_px=18, spacing_clear=False,
+            equivalent_control={"target": "button.copy-large", "same_page": True,
+                                "same_function": True, "target_meets_min": True,
+                                "usable": True,
+                                "verification": "实测点击保存生效，Tab 可聚焦，目标 96×32"},
+            inline_in_text=False, ua_controlled=False, essential=False))
+        self.assertEqual(result["status"], "advisory")
+        self.assertIn("equivalent_control", result["measured"]["exceptions"])
+        self.assertTrue(result["measured"]["wcag_22_aa_pass"])
+
+    def test_equivalent_explicit_false_allows_fail(self):
+        result = self.u.check_record(self.base(
+            target_width_px=18, target_height_px=18, spacing_clear=False,
+            equivalent_control={"target": "无", "same_page": False, "same_function": False,
+                                "target_meets_min": False, "usable": False},
+            inline_in_text=False, ua_controlled=False, essential=False))
+        self.assertEqual(result["status"], "fail")
+
+    def test_five_exceptions_are_declared(self):
+        self.assertEqual(set(self.u.TARGET_EXCEPTIONS),
+                         {"spacing_clear", "equivalent_control", "inline_in_text",
+                          "ua_controlled", "essential"})
 
     def test_ua_control_exception(self):
         result = self.u.check_record(self.base(target_width_px=16, target_height_px=16,
@@ -344,7 +394,8 @@ class EvidenceAndGate(unittest.TestCase):
     def test_exception_ruling_downgrades_fail(self):
         record = {"id": "T1", "page": "p", "element": "a", "kind": "target",
                   "target_width_px": 18, "target_height_px": 18, "spacing_clear": False,
-                  "evidence": ["shot.png"]}
+                  "equivalent_control": False, "inline_in_text": False,
+                  "ua_controlled": False, "essential": False, "evidence": ["shot.png"]}
         report = self.u.evaluate([record], {"T1": "exception"})
         self.assertEqual(report["results"][0]["status"], "advisory")
 

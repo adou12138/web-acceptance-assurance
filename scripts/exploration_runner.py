@@ -65,6 +65,7 @@ import design_fingerprint as _FP
 import efficiency_policy as _EFF
 import exploration_state as _EXP
 import iteration_delta as _DELTA
+import parallel_execution as _PAR
 
 SCHEMA = "batch-plan/1"
 BUDGET_SCHEMA = "budget-consumption/1"
@@ -808,6 +809,22 @@ def build_batch_plan(report, capabilities, manifest=None, batch_size=None):
                             "清单条目无通道字段，接口类条目的门控由 Agent 按 blocked_reason 承担",
             "discipline": "只编排不执行：不点击、不代判、不重放未知写入"},
     }
+
+
+def execute_batch(batch, bindings, perform, *, capacity=1, on_result=None,
+                  evidence_root=None, timeout=None, resume_log=None):
+    """可调用批次执行入口（LH-PARALLEL-01）：仅执行当前可执行批次内的已绑定条目。
+
+    只从 batch 提取条目（batch-plan 对象仅取第一批 batches[0]，不从 blocked_with_recovery
+    或 bindings 扩充任务范围）；并发、冲突检查、依赖与收回由 `parallel_execution.run_ready`
+    实现。capacity 默认 1，主控确认宿主具备多路隔离上下文且授权/预算允许时传入真实容量。
+    resume_log 为跨进程续跑日志：复用原绑定签名/终态/冻结键/停机联锁，不重跑已完成项、
+    不重放 unknown 写入；预算与 loop-state 仍由既有 budget-consumption/loop-state 负责，
+    本入口不重置任何预算计数。
+    """
+    return _PAR.run_ready(batch, bindings, perform, capacity=capacity, on_result=on_result,
+                          evidence_root=evidence_root, timeout=timeout,
+                          resume_log=resume_log)
 
 
 def new_budget_ledger(manifest):

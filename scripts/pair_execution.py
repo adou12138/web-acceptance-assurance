@@ -75,8 +75,39 @@ def _number(value):
     return None
 
 
+def _side_identity(side):
+    if not isinstance(side, dict):
+        return {}
+    obj_id = side.get("object_id") or side.get("record_id") or side.get("answer_id") or side.get("id")
+    obj_name = side.get("object_name") or side.get("object") or side.get("name")
+    return {"object_id": str(obj_id).strip() if obj_id is not None and str(obj_id).strip() else None,
+            "object_name": str(obj_name).strip() if obj_name is not None and str(obj_name).strip() else None,
+            "version": side.get("version"),
+            "layer": side.get("layer")}
+
+
+def _evidence_provided(pair, relation):
+    """证据字段存在性三态：缺省（旧输入）、显式提供但空、有效提供。"""
+    if "evidence" in pair:
+        ev = pair.get("evidence")
+        if isinstance(ev, str):
+            return "provided" if ev.strip() else "insufficient"
+        if isinstance(ev, list) and ev and all(isinstance(x, str) and x.strip() for x in ev):
+            return "provided"
+        return "insufficient"
+    if relation.get("require_evidence") or relation.get("evidence_required") \
+            or pair.get("require_evidence") or pair.get("evidence_required"):
+        return "insufficient"
+    return "legacy"
+
+
 def check_pair(relation, pair):
-    """返回单对记录（不判定缺陷）。"""
+    """返回单对记录（不判定缺陷）。
+
+    文本比较与验证充分性分开记录：`comparison` 只描述取值关系，`verification`
+    说明身份、对照侧与证据是否足以支撑该比较；同对象错 ID、缺对照侧或证据不足
+    一律标未核实（inconclusive），合法声明的跨对象对照仍可比较且不推断业务等价。
+    """
     family = relation.get("family")
     base = {
         "mr_id": pair.get("mr_id"),
@@ -86,36 +117,102 @@ def check_pair(relation, pair):
         "baseline": pair.get("baseline"),
         "mutant": pair.get("mutant"),
         "evidence": pair.get("evidence") or [],
+        "verified": False,
     }
     if family not in EQUALITY_FAMILIES | MONOTONIC_FAMILIES:
-        base.update({"status": "inconclusive",
+        base.update({"status": "inconclusive", "comparison": "not_computable",
+                     "verification": "unknown_family",
                      "reason": f"未知关系族 {family!r}，无法机械比对"})
         return base
-    left, right = _value_of(pair.get("baseline")), _value_of(pair.get("mutant"))
+    left_side, right_side = pair.get("baseline"), pair.get("mutant")
+    missing_sides = []
+    if not isinstance(left_side, dict):
+        missing_sides.append("baseline")
+    if not isinstance(right_side, dict):
+        missing_sides.append("mutant")
+    left, right = _value_of(left_side), _value_of(right_side)
+    if isinstance(left_side, dict) and left is None:
+        missing_sides.append("baseline")
+    if isinstance(right_side, dict) and right is None:
+        missing_sides.append("mutant")
+    missing_sides = sorted(set(missing_sides))
     if left is None or right is None:
-        base.update({"status": "inconclusive",
-                     "reason": "基线或变形观测缺值（缺值不等于关系成立）"})
+        base.update({"status": "inconclusive", "comparison": "not_computable",
+                     "verification": "missing_side", "missing_sides": missing_sides,
+                     "reason": "基线或变形观测缺值或缺少对照侧（缺值不等于关系成立）"})
         return base
+
+    left_id, right_id = _side_identity(left_side), _side_identity(right_side)
+    same_required = (relation.get("object_relation") == "same_object"
+                     or pair.get("object_relation") == "same_object"
+                     or relation.get("same_object") is True or pair.get("same_object") is True
+                     or relation.get("require_same_object") is True
+                     or pair.get("require_same_object") is True)
+    cross_declared = (relation.get("object_relation") == "cross_object"
+                      or pair.get("object_relation") == "cross_object"
+                      or relation.get("cross_object") is True or pair.get("cross_object") is True
+                      or bool(pair.get("correspondence") or pair.get("equivalence_basis")))
+    if same_required:
+        if not left_id["object_id"] or not right_id["object_id"]:
+            base.update({"status": "inconclusive", "comparison": "not_computable",
+                         "verification": "object_identity_missing",
+                         "reason": "明确要求同对象，但至少一侧缺少对象身份，不能核实为同一对象"})
+            return base
+        if left_id["object_id"] != right_id["object_id"]:
+            reason = ("对象身份不一致：明确同一对象但两侧对象 ID 不同，比较无效"
+                      + ("（同名重建对象不能复用已删除对象身份）"
+                         if left_id["object_name"] and left_id["object_name"] == right_id["object_name"]
+                         else ""))
+            base.update({"status": "inconclusive", "comparison": "not_computable",
+                         "verification": "identity_mismatch",
+                         "reason": reason})
+            return base
+    elif (left_id["object_id"] and right_id["object_id"]
+          and left_id["object_id"] != right_id["object_id"]):
+        same_name_recreated = bool(left_id["object_name"] and right_id["object_name"]
+                                   and left_id["object_name"] == right_id["object_name"])
+        if not cross_declared:
+            base.update({"status": "inconclusive", "comparison": "not_computable",
+                         "verification": "object_relation_undeclared",
+                         "reason": ("两侧对象 ID 不同且未声明跨对象对照/对应关系，"
+                                    "不自动推断为可比较或业务等价"
+                                    + ("；同名但对象 ID 不同（按重建/不同对象处理）"
+                                       if same_name_recreated else ""))})
+            return base
+        base["object_relation"] = "cross_object"
+        base["business_equivalence_inferred"] = False
+        base["cross_object_note"] = "跨对象对照仅核对声明关系，不据此推断未声明的业务等价"
+
+    evidence_state = _evidence_provided(pair, relation)
     if family in EQUALITY_FAMILIES:
         same = str(left) == str(right)
-        base.update({
-            "status": "consistent" if same else "inconsistent",
-            "reason": ("两值相等，关系成立" if same else
-                       f"关系不成立：基线 {left!r} ≠ 变形 {right!r}"),
-        })
+        comparison = "equal" if same else "different"
+        status = "consistent" if same else "inconsistent"
+        reason = ("两值相等，文本关系成立" if same else
+                  f"关系不成立：基线 {left!r} ≠ 变形 {right!r}")
+    else:
+        left_num, right_num = _number(left), _number(right)
+        if left_num is None or right_num is None:
+            base.update({"status": "inconclusive", "comparison": "not_computable",
+                         "verification": "non_numeric",
+                         "reason": "单调族需要数值观测，非数值不判定"})
+            return base
+        okay = right_num >= left_num
+        comparison = "monotonic_ok" if okay else "monotonic_violation"
+        status = "consistent" if okay else "inconsistent"
+        reason = ((f"单调不减成立（{left_num} → {right_num}）" if okay else
+                   f"关系不成立：单调下降（{left_num} → {right_num}）"))
+    base.update({"comparison": comparison, "status": status, "reason": reason})
+    if evidence_state == "insufficient":
+        base.update({"status": "inconclusive", "verification": "insufficient_evidence",
+                     "text_relation": status,
+                     "reason": f"取值比较={comparison}，但提供的证据为空或无效：标未核实（{reason}）"})
         return base
-    # 单调族：数值必需；变形后不得下降
-    left_num, right_num = _number(left), _number(right)
-    if left_num is None or right_num is None:
-        base.update({"status": "inconclusive",
-                     "reason": "单调族需要数值观测，非数值不判定"})
+    if evidence_state == "legacy":
+        base.update({"verification": "legacy_unverified", "verified": False,
+                     "reason": reason + "；未提供证据字段，仅保留文本比较，未核实"})
         return base
-    okay = right_num >= left_num
-    base.update({
-        "status": "consistent" if okay else "inconsistent",
-        "reason": (f"单调不减成立（{left_num} → {right_num}）" if okay else
-                   f"关系不成立：单调下降（{left_num} → {right_num}）"),
-    })
+    base.update({"verification": "sufficient", "verified": True})
     return base
 
 
@@ -154,6 +251,9 @@ def build(relations_doc, pairs_doc):
         "inconclusive": sum(1 for r in records if r["status"] == "inconclusive"),
         "unexecuted": len(unexecuted),
         "compiled_unexecuted": len(compiled_unexecuted),
+        "legacy_unverified": sum(1 for r in records if r.get("verification") == "legacy_unverified"),
+        "evidence_insufficient": sum(1 for r in records
+                                     if r.get("verification") == "insufficient_evidence"),
     }
     disclosure = []
     if compiled_unexecuted:
@@ -162,8 +262,12 @@ def build(relations_doc, pairs_doc):
             "未执行不等于通过，须补执行或登记 blind_spot")
     if counts["inconclusive"]:
         disclosure.append(
-            f"{counts['inconclusive']} 对不可判定（缺值/非数值/未知 mr_id）："
+            f"{counts['inconclusive']} 对不可判定（缺值/非数值/未知 mr_id/身份或证据未核实）："
             "不得据此判为关系成立")
+    if counts["legacy_unverified"]:
+        disclosure.append(
+            f"{counts['legacy_unverified']} 对仅做文本比较、未提供证据字段："
+            "关系文本结果不等于已验证，结论不得据此写通过")
     if not pairs:
         disclosure.append("未提供任何成对观测：变形复核结果为空，不得当作已复核")
     return {

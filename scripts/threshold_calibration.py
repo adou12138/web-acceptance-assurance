@@ -69,6 +69,10 @@ def build(results):
             excluded.append({"source": label,
                              "reason": f"存在未验证断言 {len(doc['missing'])} 条（污染样本）"})
             continue
+        if doc.get("unverified"):
+            excluded.append({"source": label,
+                             "reason": f"存在无证据/对象不符/冲突的变异声明 {len(doc['unverified'])} 条（污染样本）"})
+            continue
         if not isinstance(rate, (int, float)) or isinstance(rate, bool) or not 0 <= rate <= 1:
             excluded.append({"source": label, "reason": f"kill_rate 非法值 {rate!r}"})
             continue

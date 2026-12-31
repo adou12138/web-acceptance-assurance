@@ -34,9 +34,18 @@
 
 ### 1.1 统一交付入口
 
-三阶段的业务产物各有契约与渲染器，阶段闸门只保证放行顺序，不保证交付形态一致。裁决收尾前运行 `scripts/delivery_bundle.py --workspace <任务目录>`，把真实产物收拢到 `<workspace>/final/`，默认只产三个文件：`最终交付.html`（唯一人读入口，一页含结论、阻塞原因、缺陷卡片与截图、交付状态）、`交付清单.csv`（utf-8-sig，逐条标阶段/角色/来源/状态）、`delivery-manifest.json`（机器可读，供闸门登记）。缺陷截图写在 `findings.jsonl` 的 `screenshots` 字段（相对工作区路径，如 `evidence/shots/F-001-1.png`），总装时内嵌进 HTML 单文件，可直接转发；取不到图只提示不压档。完整探索报告是可选增项，加 `--explore-report` 才生成——交付物每多一份就多一处要读，默认不叠。缺必需产物 exit 3 并点名；缺渲染输入只披露不压档，不用伪造的门禁把报告渲染成"看起来完整"。
+**唯一推荐入口（LH-USABILITY-01）**：完整验收在裁决收尾直接运行既有 `phase_gate.py complete`（见下方可复制调用），脚本自动调用 `delivery_bundle.py` 构建并核验交付，无需人手补跑渲染或另传 `--delivery`：
 
-裁决收尾 `complete adjudicate --delivery <final/delivery-manifest.json>` 登记该清单：`phase_gate` 调用 `delivery_bundle.verify`（单一来源，不重抄角色表）核对自述与磁盘一致；未提供或有缺口压「待核实」，不拒绝收尾（交付完整性可补正）。旧批次状态文件无该字段时仅披露。
+```bash
+python scripts/phase_gate.py complete phase-state.json --phase adjudicate --session SESS-1
+```
+
+- 自动从本轮确定路径识别 `01-plan/`、`02-execute/`、`03-adjudicate/` 与 `runs/` 产物；单值角色多候选标引用冲突不静默择一，空文件/坏 JSON 标证据无效，缺项写入清单 `delivery_gaps`（未生产/定位失败/引用冲突/证据无效/不适用）并给下一动作。
+- 本轮有执行结果 CSV 生产者则优先复用；没有时由本轮 `cases-*.json` 与合法 `ledger-summary.json` 派生 `final/派生_执行结果表.csv` 并标明来源。手工 `--dataset` 仍兼容，但与自动发现冲突或数字不一致时拒绝正式签发（`state=rejected`）。
+- 关键输入齐全→正式 `final/验收报告.html`（`state=ok`）；仅缺可选/门禁输入→明确标注“阶段性报告（非完整验收报告）”的 `final/验收报告.html`（`state=degraded`，结论上限压待核实）；生成技术失败/归档失败→报错且阶段保持 `in_progress` 可重试，不替换或删除旧报告原件，门面明确警示未签发；成功替换前先把旧报告逐字节归档到 `final/history/验收报告-<时间戳>-<sha8>.html`（校验 sha256 一致）再临时文件原子替换，归档失败保留原件不动；拒签/失败不把旧报告路径作为本轮报告返回。
+- 每次生成 `final/最终交付.html`（自包含门面）、`交付清单.csv`、`delivery-manifest.json`；生成后回读核验非空、HTML 结构、记录数、用例/裁决 ID 与证据引用，记录输入/报告 sha256。`phase_gate` 将实际存在的 manifest/CSV/最终交付.html/验收报告.html 绝对路径追加到阶段 `artifacts`，并在 `delivery` 记自动构建与报告状态。
+- 仍可单独运行 `python scripts/delivery_bundle.py --workspace <任务目录> --explore-report` 自查/重生成，但正式收尾以上述自动路径为准；`verify` 会检出报告输入在其生成后被改动或 HTML 被改写（`source_changed_after_report`/`html_modified`）。
+- `submit` 传入的交付清单登记与 `verify` 仍是同一来源；未登记或有缺口时压「待核实」，不拒绝收尾（交付完整性可补正）。旧批次状态文件无该字段时仅披露。
 
 工作区若存在执行结果 CSV（`*执行结果*.csv` 或 `ledger-*.csv`），总装和 verify 会自动执行 S10：非 `NOT_RUN` 行必须有对应用例 FINISH，事件链必须可读且通过 digest/seq/previous 校验；缺失、坏行、篡改或多轮无法唯一绑定均形成交付缺口。无链旧事件只给 `case_id_presence_only`，产生 `s10_chain_unverified` 并压「待核实」；`evidence_reverified=false`，证据哈希/断言/统计仍以正式 `ledger-summary` 为准。没有执行结果 CSV 时 `s10_binding.state=not_applicable`，不要求为走门禁另造重复表格。
 
@@ -88,7 +97,9 @@ python scripts/phase_gate.py checkpoint phase-state.json --phase execute --sessi
 python scripts/phase_gate.py resume phase-state.json --phase adjudicate --session SESS-1 \
   --user-confirm "确认进入第三阶段"
 python scripts/phase_gate.py start  phase-state.json --phase adjudicate --session SESS-1
+# ── 收尾自动交付（无需另跑渲染；详见 1.1）──
 python scripts/phase_gate.py complete phase-state.json --phase adjudicate --session SESS-1
+# 回执中 delivery.auto_built/report_html 与 artifacts 给出可打开路径：final/验收报告.html、final/最终交付.html、final/交付清单.csv、final/交付清单.json
 python scripts/phase_gate.py checkpoint phase-state.json --phase adjudicate --session SESS-1
 
 # 随时查看与终检（风险假设与回归影响面缺一即压上限）

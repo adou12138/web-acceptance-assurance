@@ -138,6 +138,100 @@ def _read_table_rows(table: dict, base_dir: Path) -> tuple[list, list]:
                           for r in rows]
 
 
+def check_data_distinguishability(header: list, rows: list, spec: dict) -> tuple[list, list]:
+    """数据辨识度与错误可检测性（仅在目标显式依赖区分时提示数据不足）。
+
+    - `distinguish_columns`: 目标需要区分/检测错列的列；若两列在所有行上取值完全
+      一致，互换/错列不可检测，提示数据不足（不判产品缺陷）。
+    - `distinguish_rows` + `row_marker_columns`/`unique_key`: 检查行是否可由标记
+      唯一辨识；合法重复业务值本身不报警，只有标记重复/缺失才披露不足。
+    - `expected_row_order`: 用稳定行标记证明顺序是否真的变化；只有实际顺序与声明
+      顺序不同且行可唯一定位时输出 row_order_changed，不能靠猜测行身份判重排。
+    返回 (findings, disclosures)。
+    """
+    findings, disclosures = [], []
+    if not rows:
+        return findings, disclosures
+    index_of = {}
+    for i, h in enumerate(header):
+        index_of.setdefault(h, i)
+
+    def cell(row, col):
+        pos = index_of[col]
+        return str(row[pos]) if pos < len(row) else ""
+
+    distinguish_cols = [c for c in (spec.get("distinguish_columns") or []) if c in index_of]
+    for i, a in enumerate(distinguish_cols):
+        for b in distinguish_cols[i + 1:]:
+            pairs = [(cell(row, a), cell(row, b)) for row in rows
+                     if cell(row, a) or cell(row, b)]
+            if pairs and all(x == y for x, y in pairs):
+                disclosures.append({
+                    "kind": "data_insufficient_column_distinction",
+                    "columns": [a, b],
+                    "reason": (f"目标依赖区分列「{a}」与「{b}」，但所有行取值一致："
+                               "错列/列互换无法从数据中检测，需补充可区分数据或标记"),
+                })
+
+    marker_cols = spec.get("row_marker_columns") or spec.get("unique_key") or []
+    marker_cols = [c for c in marker_cols if c in index_of]
+    if spec.get("distinguish_rows"):
+        if not marker_cols:
+            disclosures.append({
+                "kind": "data_insufficient_row_distinction",
+                "reason": "目标依赖区分/追踪行，但未提供 row_marker_columns 或有效 unique_key："
+                          "重复值或行交换不可辨识",
+            })
+        else:
+            keys = [tuple(cell(row, c) for c in marker_cols) for row in rows]
+            if any(not any(part.strip() for part in key) for key in keys) \
+                    or len(set(keys)) != len(keys):
+                disclosures.append({
+                    "kind": "data_insufficient_row_distinction",
+                    "columns": marker_cols,
+                    "reason": "行标记存在空值或重复：无法唯一辨识行，行交换/错行不可可靠检测",
+                })
+
+    expected_order = spec.get("expected_row_order")
+    if isinstance(expected_order, list):
+        if not marker_cols or len(marker_cols) != 1:
+            disclosures.append({
+                "kind": "data_insufficient_row_order",
+                "reason": "声明了期望行顺序但缺少单一稳定行标记列（row_marker_columns/unique_key），"
+                          "无法证明顺序变化",
+            })
+        else:
+            col = marker_cols[0]
+            actual_order = [cell(row, col) for row in rows]
+            expected = [str(v) for v in expected_order]
+            blanks = [i for i, v in enumerate(actual_order) if not v.strip()]
+            duplicated = len(set(actual_order)) != len(actual_order)
+            if blanks or duplicated:
+                disclosures.append({
+                    "kind": "data_insufficient_row_order",
+                    "column": col,
+                    "reason": "行标记存在空值或重复：无法唯一证明行身份及顺序变化",
+                })
+            elif len(actual_order) != len(expected):
+                disclosures.append({
+                    "kind": "expected_order_length_mismatch",
+                    "expected": len(expected), "actual": len(actual_order),
+                    "reason": "期望顺序与返回行数不一致，暂不能按序列逐位证明顺序变化",
+                })
+            elif actual_order != expected:
+                changed = [i for i, (a, b) in enumerate(zip(expected, actual_order)) if a != b]
+                findings.append({
+                    "kind": "row_order_changed",
+                    "column": col,
+                    "expected_order": expected,
+                    "actual_order": actual_order,
+                    "changed_positions": changed,
+                    "reason": (f"行标记顺序与声明顺序不同（位置 {changed}）："
+                               "已以唯一行标记证明顺序变化，而非凭行数或猜测判定重排"),
+                })
+    return findings, disclosures
+
+
 def check_table(header: list, rows: list, spec: dict) -> tuple[list, list]:
     """对一张表做结构检查，返回 (findings, disclosures)。供 result_check 复用。"""
     findings: list[dict] = []
@@ -241,6 +335,11 @@ def check_table(header: list, rows: list, spec: dict) -> tuple[list, list]:
                 "kind": "pagination_gap", "returned": len(rows), "declared": total,
                 "reason": "返回行数与声明总数不一致且未声明允许分页差异",
             })
+    if any(k in spec for k in ("distinguish_columns", "distinguish_rows",
+                               "expected_row_order", "row_marker_columns")):
+        extra_findings, extra_disclosures = check_data_distinguishability(header, rows, spec)
+        findings.extend(extra_findings)
+        disclosures.extend(extra_disclosures)
     return findings, disclosures
 
 

@@ -256,11 +256,22 @@ def adapt(workspace, cases_path, records_path, context_path, outcomes_path=None,
 
     out = Path(out_dir) if out_dir else workspace / "runs" / round_id
     out = out.resolve()
-    if out.exists() and not force:
+    resuming = out.exists()
+    if resuming and not force:
         raise ValueError(f"台账工作区已存在：{out}（确认重建请加 --force）")
-    if out.exists() and force:
-        import shutil
-        shutil.rmtree(out)
+    if resuming and force:
+        # 恢复语义为只追加：已有合法台账绝不 rmtree 改写历史。只有空目录才当作新建；
+        # 非空目录缺基线/链损坏直接拒绝，由人工核对后另建新轮次。
+        if not any(out.iterdir()):
+            resuming = False
+            out.rmdir()
+        elif not (out / "baseline.json").is_file() or not (out / "events.jsonl").is_file():
+            raise ValueError(f"台账目录非空但缺少基线或事件文件，拒绝覆盖 {out}")
+        else:
+            _, _, _, same = el._compatible(str(out), design, context)
+            if not same:
+                raise ValueError("已有台账与当前 design/context 不兼容：只追加恢复，禁止覆盖旧轮次")
+            el.read_events(str(out))
     out.parent.mkdir(parents=True, exist_ok=True)
 
     # 先做全量规划与校验，再落盘（失败不留半成品）
@@ -342,9 +353,21 @@ def adapt(workspace, cases_path, records_path, context_path, outcomes_path=None,
             "intended_action": _case_intended_action(cases_by_id[case_id], record),
         })
 
-    el.initialize(str(out), design, context, round_id, [])
+    if resuming:
+        # 幂等恢复：已 BEGIN+FINISH 的记录跳过（不重放、不改事件）；半途仅 BEGIN 的补 FINISH。
+        existing = el.read_events(str(out))
+        finished = {(e["attempt_id"]) for e in existing if e["kind"] == "FINISH"}
+    else:
+        el.initialize(str(out), design, context, round_id, [])
+        finished = set()
+    skipped_already = []
     for item in prepared:
-        el.begin(str(out), design, context, item["id"], item["case_id"], item["intended_action"])
+        if item["id"] in finished:
+            skipped_already.append(item["id"])
+            continue
+        if not any(e["kind"] == "BEGIN" and e["attempt_id"] == item["id"]
+               for e in el.read_events(str(out))):
+            el.begin(str(out), design, context, item["id"], item["case_id"], item["intended_action"])
         payload = {
             "attempt_id": item["id"],
             "status": item["status"],
@@ -388,7 +411,10 @@ def adapt(workspace, cases_path, records_path, context_path, outcomes_path=None,
         "round_id": summary.get("round_id"),
         "events": len(events),
         "records_total": len(records),
-        "converted": len(prepared),
+        "converted": len(prepared) - len(skipped_already),
+        "already_converted_skipped": sorted(skipped_already),
+        "resumed": bool(resuming),
+        "replayed": 0,
         "not_run_skipped": skipped_not_run,
         "assertion_mapping": ("mixed" if len({i["mapping"] for i in prepared}) > 1 else
                               prepared[0]["mapping"] if prepared else "outcome_level"),

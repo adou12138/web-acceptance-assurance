@@ -52,6 +52,8 @@ AMENDMENT_KINDS = tuple(_AMD.AMENDMENT_KINDS)
 # 本模块只调用不重抄——两端各写一份角色名必然漂移（新增角色一侧漏判=交付缺口被盖住）。
 _DELIVERY = _sibling("delivery_bundle")
 DELIVERY_MANIFEST_SCHEMA = _DELIVERY.MANIFEST_SCHEMA
+_ASYNC_QUERY = _sibling("async_query")
+_OBSERVATION_REVIEW = _sibling("observation_review")
 
 SCHEMA = "phase-state/2"
 MODES = ("gated", "autonomous")
@@ -1356,9 +1358,54 @@ def _ui_handoff_check_text(raw_text):
     return {"state": "provided", "items": len(items), "checked_at": _now()}
 
 
+def _auto_build_delivery(workspace, task=None):
+    """裁决收尾自动总装：识别范围 → 确定性映射输入 → 调既有渲染器 → 核验 → 清单。
+
+    返回 (manifest_path, summary)；技术失败抛 ValueError，不更新 done，保留现场可重试。
+    """
+    root = Path(workspace).resolve()
+    if not root.is_dir():
+        raise ValueError(f"自动交付失败：任务工作区不存在 {root}")
+    try:
+        manifest = _DELIVERY.build(str(root), title=(f"{task} 验收报告" if task else None),
+                                   explore_report=True)
+        verdict = _DELIVERY.verify(manifest["manifest_path"])
+    except Exception as exc:  # noqa: BLE001 - 任何生成/落盘异常都不冒充成功
+        raise ValueError(f"裁决收尾自动交付生成失败（阶段保持 in_progress，可重试）：{exc}") from exc
+    html = manifest.get("html_report") or {}
+    standalone = manifest.get("standalone_html") or {}
+    if html.get("state") == "failed":
+        raise ValueError(f"裁决收尾自动交付生成失败（阶段保持 in_progress，可重试）："
+                         f"{html.get('reason') or '报告生成失败'}")
+    if html.get("state") == "rejected":
+        # 裁决输入/确认口径问题属于裁决门禁：拒签并保持 in_progress 可重试，不放行旁路。
+        # 其它报告输入冲突（如探索门禁多候选）沿用既有交付缺口 report_rejected 路径，
+        # 不把已完成的裁决阶段改成无限重试。
+        sel = ((html.get("report_inputs") or {}).get("adjudication_selection") or {})
+        reason_text = html.get("reason") or ""
+        adj_rejected = bool(sel.get("blocking_violations")) or sel.get("state") in {
+            "missing", "conflict", "invalid",
+        } or any(tag in reason_text for tag in ("裁决输入", "裁决条目", "裁决明细"))
+        if adj_rejected:
+            raise ValueError(f"裁决收尾自动交付被拒签（阶段保持 in_progress，可重试）："
+                             f"{reason_text or '裁决输入冲突或裁决条目未达确认条件'}")
+    report_path = html.get("path") if html.get("state") in {"ok", "degraded"} else None
+    return manifest["manifest_path"], {
+        "verify": verdict,
+        "manifest": manifest,
+        "report_html": {
+            "state": html.get("state"), "path": report_path,
+            "reason": html.get("reason"),
+            "formally_signed": bool((html.get("report_inputs") or {}).get("formally_signed")),
+        },
+        "open_path": report_path or standalone.get("path"),
+    }
+
+
 def complete(state, phase, note=None, session=None, attack_coverage=None,
              exploration=None, artifacts=None, assumptions=None, regression=None,
-             collection=None, ui_handoff=None, findings=None, delivery=None):
+             collection=None, ui_handoff=None, findings=None, delivery=None,
+             workspace=None):
     session = _require_session(state, session)
     entry = _entry(state, phase)
     if entry["status"] != "in_progress":
@@ -1427,8 +1474,25 @@ def complete(state, phase, note=None, session=None, attack_coverage=None,
         if collection is not None and findings is None:
             raise ValueError("--collection 在 adjudicate 阶段只随 --findings 使用"
                              "（作为证据归因输入），单独传入不产生任何效果")
-        if findings is not None:
-            records = _load_records(findings)
+        # 显式 --findings 与自动发现共用同一选择器；未提供显式输入且工作区未发现时
+        # 同样拒绝收尾（可补交后重试），不再出现过期/空输入也能签发的旁路。
+        selection = None
+        if findings is not None or workspace is not None:
+            if workspace is not None:
+                selection = _DELIVERY.select_findings(str(workspace), explicit=findings)
+            else:
+                explicit_path = Path(findings).resolve()
+                selection = ({"state": "ok", "path": str(explicit_path), "source": "explicit",
+                              "explicit": str(explicit_path), "auto_path": None}
+                             if explicit_path.is_file() else
+                             {"state": "invalid", "path": None, "source": "explicit",
+                              "reason": f"显式裁决文件不存在：{explicit_path}"})
+            if selection.get("state") != "ok":
+                raise ValueError(
+                    f"裁决输入不可用（{selection.get('state')}）：{selection.get('reason') or '未发现 findings.jsonl'}；"
+                    "补齐/消解冲突后重新 complete（阶段保持 in_progress，可重试）")
+            selected_path = selection["path"]
+            records = _load_records(selected_path)
             collection_records = _load_records(collection) if collection is not None else None
             violations = check_adjudications(records, collection_records=collection_records)
             notices = [v for v in violations if v.get("notice")]
@@ -1437,11 +1501,15 @@ def complete(state, phase, note=None, session=None, attack_coverage=None,
                 raise ValueError(
                     f"裁决条目存在 {len(blocking)} 处结构违规，未收尾："
                     f"{blocking[0].get('code')}（{blocking[0].get('message', '')[:80]}）；"
-                    "补齐缺陷四要素/证据等级/证据归因后重新 complete——交付失败与业务结论"
-                    "分开判定，此处不自动改写业务结论")
+                    "补齐缺陷四要素/证据等级/证据归因后重新 complete（可重试）——"
+                    "交付失败与业务结论分开判定，此处不自动改写业务结论")
             entry["findings"] = {"state": "provided" if records else "empty",
                                  "records": len(records), "violations": [],
                                  "notices": notices, "checked_at": _now(),
+                                 "path": selected_path,
+                                 "selection_source": selection.get("source"),
+                                 "selection": {k: selection.get(k) for k in
+                                               ("state", "path", "auto_path", "explicit", "source")},
                                  "evidence_attribution": ("checked" if collection_records is not None
                                                           else "not_run")}
         else:
@@ -1449,13 +1517,38 @@ def complete(state, phase, note=None, session=None, attack_coverage=None,
         # 统一交付登记：三阶段产物由 delivery_bundle 收拢到 final/，此处只校验 manifest
         # 自述与磁盘实况一致（verify 单一来源）。缺失/有缺口压待核实但不拒绝收尾——
         # 交付完整性属可补正缺口，与 findings 的"条目不合规拒绝收尾"分账处理。
+        auto_report = None
+        if delivery is None and workspace is not None and phase == "adjudicate":
+            # 唯一推荐入口：完整验收裁决收尾自动总装并生成报告，不依赖人手补跑渲染命令。
+            delivery, auto_report = _auto_build_delivery(workspace, state.get("task"))
         if delivery is not None:
             verdict = _DELIVERY.verify(delivery)
-            entry["delivery"] = {"state": "provided" if verdict.get("ok") else "incomplete",
-                                 "path": str(Path(delivery).resolve()),
-                                 "gaps": verdict.get("gaps") or [],
-                                 "verdict_ceiling_suggestion": verdict.get("verdict_ceiling_suggestion"),
-                                 "checked_at": _now()}
+            recorded = {"state": "provided" if verdict.get("ok") else "incomplete",
+                        "path": str(Path(delivery).resolve()),
+                        "gaps": verdict.get("gaps") or [],
+                        "notices": verdict.get("notices") or [],
+                        "verdict_ceiling_suggestion": verdict.get("verdict_ceiling_suggestion"),
+                        "checked_at": _now()}
+            if auto_report is not None:
+                recorded.update({
+                    "auto_built": True,
+                    "report_html": auto_report["report_html"],
+                    "open_path": auto_report["open_path"],
+                })
+                # 实际产物按原阶段协议登记（真实绝对路径），交接包/状态可直接定位。
+                merged_files = list(entry.get("artifacts") or [])
+                candidate_files = [auto_report["manifest"].get("csv_index"),
+                                   auto_report["manifest"].get("manifest_path"),
+                                   auto_report["manifest"].get("standalone_html", {}).get("path")
+                                   if isinstance(auto_report["manifest"].get("standalone_html"), dict) else None,
+                                   auto_report["report_html"].get("path")]
+                for path_text in candidate_files:
+                    if path_text and Path(path_text).is_file():
+                        resolved = str(Path(path_text).resolve())
+                        if resolved not in merged_files:
+                            merged_files.append(resolved)
+                entry["artifacts"] = merged_files
+            entry["delivery"] = recorded
         else:
             entry["delivery"] = {"state": "not_provided", "checked_at": _now()}
     elif attack_coverage is not None or exploration is not None or collection is not None \
@@ -2656,6 +2749,26 @@ def _nested_judgement_violations(node, path, ident, index, violations):
                 stack.append((item, f"{current_path}[{i}]"))
 
 
+def _collect_async_traces(value, path="", seen=None):
+    """收集采集记录里显式声明的 async_trace/async_query 轨迹（对象身份去重防循环）。"""
+    out = []
+    seen = seen if seen is not None else set()
+    if isinstance(value, dict):
+        if id(value) in seen:
+            return out
+        seen.add(id(value))
+        for key, item in value.items():
+            child = f"{path}.{key}" if path else str(key)
+            if str(key) in {"async_trace", "async_query"} and isinstance(item, dict):
+                out.append((child, item))
+            else:
+                out.extend(_collect_async_traces(item, child, seen))
+    elif isinstance(value, list):
+        for i, item in enumerate(value):
+            out.extend(_collect_async_traces(item, f"{path}[{i}]", seen))
+    return out
+
+
 def scan_collection_records(records):
     """采集阶段记录合规检查：只许观察，不许判定（含任意嵌套层——R1-1 封堵）。
 
@@ -2724,6 +2837,31 @@ def scan_collection_records(records):
         if record.get("collection_state") == "collected" and not record.get("evidence_paths"):
             violations.append({"index": index, "id": ident, "code": "no_evidence",
                                "message": "采集完成的记录必须附 evidence_paths，否则无法在裁决阶段复核"})
+        # 异步查询采集记录：条件等待 + 等待同操作终态；固定睡眠/重复写是阻断级违规，
+        # 超时只作待核实提示（不得判失败也不得冒充通过）。
+        for trace_path, trace in _collect_async_traces(record):
+            try:
+                async_result = _ASYNC_QUERY.evaluate(trace)
+            except Exception as exc:  # 非法结构不静默跳过
+                violations.append({"index": index, "id": ident, "code": "async_trace_invalid",
+                                   "path": trace_path,
+                                   "message": f"异步轨迹无法判读：{exc}"})
+                continue
+            for item in async_result.get("violations") or []:
+                violations.append({"index": index, "id": ident,
+                                   "code": "async_" + str(item.get("code")),
+                                   "path": trace_path, "detail": item,
+                                   "message": item.get("message")})
+            if async_result.get("verdict") == "pending_verification":
+                violations.append({"index": index, "id": ident, "code": "async_timeout_pending",
+                                   "notice": True, "path": trace_path,
+                                   "verdict": async_result.get("verdict"),
+                                   "message": "异步等待超时仍无同操作终态：记待核实，不判失败也不判通过"})
+            elif async_result.get("verdict") == "pending_wait":
+                violations.append({"index": index, "id": ident, "code": "async_wait_until_terminal",
+                                   "notice": True, "path": trace_path,
+                                   "verdict": async_result.get("verdict"),
+                                   "message": "异步操作尚未到同操作终态：旧结果不可判失败，需继续等待终态"})
     return violations
 
 
@@ -2879,6 +3017,50 @@ def check_adjudications(findings, collection_records=None):
         if finding.get("page_behavior_completed_by_script"):
             violations.append({"index": index, "id": ident, "code": "script_completed_behavior",
                                "message": "禁止用脚本补全页面行为后判定；页面未呈现的状态不得计为通过"})
+        # 异步查询轨迹：固定睡眠/重复写阻断；未到同操作终态（旧结果/超时待核实）不得按缺陷交付。
+        async_trace = finding.get("async_trace")
+        if async_trace is None and isinstance(finding.get("async_query"), dict):
+            async_trace = finding.get("async_query")
+        if isinstance(async_trace, dict):
+            try:
+                async_result = _ASYNC_QUERY.evaluate(async_trace)
+            except Exception as exc:
+                violations.append({"index": index, "id": ident, "code": "async_trace_invalid",
+                                   "message": f"异步轨迹无法判读：{exc}"})
+                async_result = None
+            if async_result is not None:
+                for item in async_result.get("violations") or []:
+                    violations.append({"index": index, "id": ident,
+                                       "code": "async_" + str(item.get("code")),
+                                       "detail": item, "message": item.get("message")})
+                if classification == "product_defect" and async_result.get("verdict") != "failed":
+                    violations.append({"index": index, "id": ident,
+                                       "code": "async_defect_not_terminal",
+                                       "verdict": async_result.get("verdict"),
+                                       "reason": async_result.get("reason"),
+                                       "message": "异步查询未等到同操作终态/未证实终态失败（旧结果不可判失败，"
+                                                  "超时待核实），不得按产品缺陷交付"})
+        # 明确适用规则 vs 同范围独立读回：矛盾应裁决；歧义/证据不足/冲突需反证、不盲升。
+        rule_packet = finding.get("rule_readback")
+        if not isinstance(rule_packet, dict) and isinstance(finding.get("rule"), dict) \
+                and isinstance(finding.get("readback"), dict):
+            rule_packet = {"rule": finding.get("rule"), "readback": finding.get("readback")}
+        if isinstance(rule_packet, dict):
+            try:
+                rule_result = _OBSERVATION_REVIEW.adjudicate_rule_readback(rule_packet)
+            except Exception as exc:
+                violations.append({"index": index, "id": ident, "code": "rule_readback_invalid",
+                                   "message": f"规则-读回材料无法裁决：{exc}"})
+                rule_result = None
+            if rule_result is not None and classification == "product_defect" \
+                    and rule_result.get("decision") != "confirmed_conflict":
+                violations.append({"index": index, "id": ident,
+                                   "code": "rule_readback_not_confirmed",
+                                   "decision": rule_result.get("decision"),
+                                   "gaps": rule_result.get("gaps"),
+                                   "counter_evidence": rule_result.get("counter_evidence"),
+                                   "message": "规则与独立读回尚未满足明确适用/同范围/独立有证据的矛盾裁决"
+                                              "（歧义、证据不足或冲突需反证），不得直接按产品缺陷交付"})
         grade = finding.get("evidence_grade")
         if classification == "product_defect":
             if not grade:
@@ -3212,7 +3394,8 @@ def main(argv=None):
                      collection=args.collection,
                      ui_handoff=getattr(args, "ui_handoff", None),
                      findings=getattr(args, "findings", None),
-                     delivery=getattr(args, "delivery", None))
+                     delivery=getattr(args, "delivery", None),
+                     workspace=str(Path(args.state).resolve().parent))
         elif args.command == "revise":
             revise(state, args.phase,
                    attack_coverage=_read_json_arg(args.attack_coverage),

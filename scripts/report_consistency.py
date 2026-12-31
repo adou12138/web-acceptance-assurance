@@ -74,10 +74,31 @@ def _load_jsonl(path):
     return rows
 
 
-def compute_facts(workspace):
+def _resolve_findings_path(root, findings_path=None):
+    """与 delivery_bundle.select_findings 同一选择口径；缺省回退根 findings.jsonl。"""
+    if findings_path:
+        p = Path(findings_path)
+        return p if p.is_file() else None
+    try:
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import delivery_bundle as db
+        selection = db.select_findings(root)
+        if selection.get("state") == "ok":
+            return Path(selection["path"])
+        if selection.get("state") in {"conflict", "invalid"}:
+            return None
+    except Exception:  # noqa: BLE001 - 独立调用时不让选择器故障掩盖旧默认路径
+        pass
+    p = root / "findings.jsonl"
+    return p if p.is_file() else None
+
+
+def compute_facts(workspace, findings_path=None):
     """从上游产物计算机械事实；缺失的产物在 missing_sources 里如实列出。"""
     root = Path(workspace)
-    findings = _load_jsonl(root / "findings.jsonl")
+    findings_file = _resolve_findings_path(root, findings_path)
+    findings = _load_jsonl(findings_file) if findings_file else None
     coverage = _load_json(root / "attack_coverage.json")
     assumptions = _load_json(root / "assumptions-adjudicate.json")
     if assumptions is None:
@@ -90,12 +111,25 @@ def compute_facts(workspace):
 
     class_counts = Counter()
     if findings is not None:
+        try:
+            import sys
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            import adjudication_semantics as sem
+            summary = sem.summarize_findings(findings)
+            counts = summary["counts"]
+        except Exception:  # noqa: BLE001
+            counts = {}
         for item in findings:
             if isinstance(item, dict):
                 class_counts[str(item.get("classification") or "")] += 1
         facts["findings"] = {
             "total": sum(class_counts.values()),
             "product_defect": class_counts.get("product_defect", 0),
+            "confirmed_defects": counts.get("confirmed_defects", class_counts.get("product_defect", 0)),
+            "experience_suggestions": counts.get("experience_suggestions", 0),
+            "risks": counts.get("risks", 0),
+            "excluded_preferences": counts.get("excluded_preferences", 0),
+            "other_non_defects": counts.get("other_non_defects", 0),
             "requirement_issue": class_counts.get("requirement_issue", 0),
             "other": sum(v for k, v in class_counts.items()
                          if k not in {"product_defect", "requirement_issue"}),
@@ -174,10 +208,25 @@ def _patterns():
         {"key": "adjudication_header_html", "source": "findings.jsonl",
          "regex": r"裁决条目共\s*(\d+)\s*条，其中确认缺陷\s*(\d+)\s*条", "apply": "html",
          "multi": True, "expect": lambda f: [f["findings"]["total"],
-                                              f["findings"]["product_defect"]]},
+                                              f["findings"]["confirmed_defects"]]},
+        {"key": "suggestion_count_html", "source": "findings.jsonl",
+         "regex": r"体验建议\s*(\d+)\s*条（单列，不计缺陷）", "apply": "html",
+         "expect": lambda f: f["findings"]["experience_suggestions"]},
+        {"key": "risk_count_html", "source": "findings.jsonl",
+         "regex": r"风险待补证\s*(\d+)\s*条（不计缺陷）", "apply": "html",
+         "expect": lambda f: f["findings"]["risks"]},
         {"key": "defect_count_html", "source": "findings.jsonl",
          "regex": r"(\d+)\s*条产品缺陷", "apply": "html",
          "expect": lambda f: f["findings"]["product_defect"]},
+        {"key": "standalone_confirmed", "source": "findings.jsonl",
+         "regex": r"确认产品缺陷\s*(\d+)\s*条", "apply": "standalone",
+         "expect": lambda f: f["findings"]["confirmed_defects"]},
+        {"key": "standalone_suggestions", "source": "findings.jsonl",
+         "regex": r"体验建议\s*(\d+)\s*条（不计缺陷）", "apply": "standalone",
+         "expect": lambda f: f["findings"]["experience_suggestions"]},
+        {"key": "standalone_risks", "source": "findings.jsonl",
+         "regex": r"风险待补证\s*(\d+)\s*条（不计缺陷）", "apply": "standalone",
+         "expect": lambda f: f["findings"]["risks"]},
         {"key": "assumption_split_md", "source": "assumptions-adjudicate.json",
          "regex": r"(\d+)\s*open\s*/\s*(\d+)\s*结算", "apply": "md", "multi": True,
          "expect": lambda f: [f["assumptions"]["open"], f["assumptions"]["settled"]]},
@@ -271,18 +320,24 @@ def check_document(path, kind, facts, patterns):
     return checked, mismatches, not_found
 
 
-def check(workspace, report_md=None, report_html=None):
+def check(workspace, report_md=None, report_html=None, findings_path=None,
+          standalone_html=None, only=None):
     root = Path(workspace)
-    facts, missing_sources = compute_facts(root)
+    facts, missing_sources = compute_facts(root, findings_path=findings_path)
     patterns = _patterns()
     checked, mismatches, not_found = [], [], []
     targets = []
     md = Path(report_md) if report_md else root / "验收报告.md"
     html = Path(report_html) if report_html else root / "验收报告.html"
-    if md.is_file():
-        targets.append((md, "md"))
-    if html.is_file():
-        targets.append((html, "html"))
+    if only != "standalone":
+        if md.is_file():
+            targets.append((md, "md"))
+        if html.is_file():
+            targets.append((html, "html"))
+    if standalone_html:
+        standalone = Path(standalone_html)
+        if standalone.is_file():
+            targets.append((standalone, "standalone"))
     if not targets:
         missing_sources.extend(["验收报告.md", "验收报告.html"])
     for path, kind in targets:

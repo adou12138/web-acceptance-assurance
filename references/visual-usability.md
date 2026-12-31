@@ -72,7 +72,7 @@ S2 把位置、状态、可见差异、任务影响线索及证据引用记在�
 | 普通文本对比度 | ≥ 4.5:1 | WCAG 2.2 SC 1.4.3（AA） | 正文、说明、表格内容、占位符以外的提示文本 |
 | 大号文本对比度 | ≥ 3:1 | WCAG 2.2 SC 1.4.3（AA） | 大号文本 = 字号 ≥ 24px，或 ≥ 18.66px 且字重 ≥ 700 |
 | 界面组件/图形对比度 | ≥ 3:1 | WCAG 2.2 SC 1.4.11（AA） | 控件边界、图标、状态指示、**焦点指示** |
-| 可点击区域 | ≥ 24×24 CSS px | WCAG 2.2 SC 2.5.8（AA） | 该条有四个例外，必须逐条排除后才判失败：**Inline**（位于句子中）、**Spacing**（24px 圆不与相邻目标相交）、**User-agent control**（尺寸由浏览器决定）、**Essential**（尺寸对功能必要）。命中任一 → 建议档而非 AA 失败；24~44 之间按 2.5.5/移动惯例提示 |
+| 可点击区域 | ≥ 24×24 CSS px | WCAG 2.2 SC 2.5.8（AA） | 该条有五个例外，必须逐项判定（命中/明确不成立/未知）：**Spacing**（24px 圆不与相邻目标相交）、**Equivalent**（同页存在达 24×24、同功能且可用的等价目标，须有 target 与实际点击/键盘验证记录，不能靠同名或裸布尔 true 认定）、**Inline**（位于句子文本中，仅 `display:inline`）、**User-Agent Control**（原生控件尺寸由浏览器决定且作者未设尺寸）、**Essential**（尺寸对功能必要）。命中任一 → 建议档而非 AA 失败；有未知项/等价证据不足 → `pending_evidence` 待补证，不判失败也不放行通过；五项均明确不成立才判 fail。24~44 之间按 2.5.5(AAA)/移动惯例提示，AA 与 AAA 分开标注。 |
 | 文本间距可覆盖性 | 覆盖后不新增裁剪 | WCAG 2.2 SC 1.4.12（AA） | **判的是"用户覆盖后是否丢内容"，不是页面默认行高**。做法：注入行高 1.5 倍、段距 2em、字距 0.12em、词距 0.16em，比对覆盖前后的裁剪元素数，只认**新增**裁剪；覆盖前既有的裁剪属别的 SC（1.4.4 方向），单独归类 |
 | 320px 重排 | 无横向滚动 | WCAG 2.2 SC 1.4.10（AA） | `scrollWidth ≤ 视口宽`，**必须在 ≤320px 视口下测**；数据表/地图等需二维布局的内容可声明豁免（记为建议，须人工确认必要性）；更宽视口下的溢出不算 1.4.10 失败但仍记布局观察 |
 | 正文字号 | ≥ 12px（建议） | 可读性经验值，**无 WCAG 下限** | 只能作为建议档输出，不得当作 AA 失败 |
@@ -84,7 +84,7 @@ S2 把位置、状态、可见差异、任务影响线索及证据引用记在�
 3. **逐状态量**：默认、悬停、聚焦、禁用、错误态各一次；禁用态的对比度豁免 SC 1.4.3，但焦点指示不豁免。
 4. **不冒充合规**：本脚本只覆盖上述可量化项，不构成 WCAG 合规认证；结论只能写"已核项通过/未核项缺口"。
 5. **可用性不得只靠算**：对比度达标不等于可读，字号达标不等于易懂——定量与定性分账。
-6. **欠尺寸目标先排例外再判失败**：不排例外就直接判失败会把合规全判成问题。实测真实登录页 6 个欠尺寸目标**全部**命中 Spacing/Inline 例外，原判定 6/6 误报。只缺尺寸、没做例外判定时输出"待取证"，不给失败结论。
+6. **欠尺寸目标先排五例外再判失败，未知不算否**：不排例外就直接判失败会把合规全判成问题。实测真实登录页 6 个欠尺寸目标**全部**命中 Spacing/Inline 例外，原判定 6/6 误报。只缺尺寸、未测例外字段时输出"待补证据"；某项未测或等价验证不完整时同样是待补证据（`pending_evidence`），既不误判失败也不误报通过；只有五个例外均明确为否才给失败候选。Equivalent 必须记录 `{target, same_page, same_function, target_meets_min, usable, verification}`，实际验证同功能与可用性；裸 `true` 或仅同名一律视为未知。
 7. **工具判 fail 只是候选**：每条失败要人工裁定 `confirmed / exception / false_positive / pending`，误报率（false_positive ÷ 已裁定）进报告首屏。**误报率超 15% 时先修测量装置**，不拿它的输出当缺陷依据——否则只会训练出"忽略工具"的习惯。
 8. **大号资格按实测字号复核**：把 12px 文本标成 `text_large` 就能拿 3:1 的宽松阈值蒙过去，所以 `kind` 只是自报，工具会用实测 `font_size_px`/`font_weight` 复算资格，不符则回落 4.5:1 并在备注写明；未给字号时按声明计但备注"未核实"。字重同样要归一（`700`/`"700"`/`"bold"` 等价），否则 19px 粗体会被当 400 判失败，属假失败。
 
@@ -92,7 +92,21 @@ S2 把位置、状态、可见差异、任务影响线索及证据引用记在�
 python scripts/ui_metrics.py --input ui-measurements.json --emit-csv ui-metrics.csv --enforce
 ```
 
-测量文件每条：`{id, page, element, kind, background_source, foreground, background, font_size_px, font_weight, target_width_px, target_height_px, inline_in_text, spacing_clear, ua_controlled, essential, before_clipped, after_clipped, viewport_width_px, scroll_width_px, two_d_layout_exempt, evidence[]}`；`kind ∈ text_normal/text_large/ui_component/focus_indicator/target/text_spacing_override/reflow`。失败项无证据会被降级为待取证，不进缺陷账。
+测量文件每条：`{id, page, element, kind, background_source, foreground, background, font_size_px, font_weight, target_width_px, target_height_px, spacing_clear, equivalent_control, inline_in_text, ua_controlled, essential, before_clipped, after_clipped, viewport_width_px, scroll_width_px, two_d_layout_exempt, evidence[]}`；`kind ∈ text_normal/text_large/ui_component/focus_indicator/target/text_spacing_override/reflow`。失败项无证据会被降级为待取证，不进缺陷账。目标记录中 `equivalent_control` 为 `false` 或结构化对象；`null`/缺失表示未知；`essential`、`equivalent_control` 页面取数自动给 `null`（需人工确认），`ui_measure.js` 不再把不可判定项默认成 `false`。`ui_measure.js` 对原生未改尺寸控件判定 `ua_controlled=true`，仅 `display:inline` 才算行内例外；`ui_metrics.py` 输出 `measured.exception_states`（met/not_met/unknown）、`wcag_22_aa_pass` 与 `wcag_25_aaa_pass` 分开标注 AA/AAA。真实浏览器测试见 `tests/test_ui_measure_browser.py`。
+
+**现场对照触发条件（不是固定脚本清单，按现场触发后执行下一步）**：
+
+| 触发 | 下一步主动对照 | 记录要点 |
+|---|---|---|
+| 异步保存/生成/上传/查询后 | 用 `async_query_wait.js` 单次触发+条件等待同操作终态再读回；比较动作前后状态、刷新或重开对象、核对相邻入口是否同步；旧结果/超时只待核实 | 关注异步期间旧状态/旧数字残留、乱序旧响应；旧结果不可判失败，提示成功不等于完成，禁固定睡眠/重复写 |
+| 出现校验/服务/网络错误 | 看错误是否定位到字段且可见，检查已填输入是否保留，执行恢复/重试 | 区分产品错误提示缺陷与测试环境故障 |
+| 疑似点击区域太小或焦点异常 | 量实际命中矩形（含 padding/伪元素），用真实 Tab 走焦点，不用程序化 `focus()` | 走 `ui_measure.js` + `ui_metrics.py`，五例外未知记待补证 |
+| 页面提示与结果矛盾 | 以业务读回/重开详情为准，必要时做一条能区分显示层与持久化的动作 | 保留提示原文与读回证据，不直接信成功文案 |
+| 桌面与窄屏/移动模拟表现不同 | 成套设置 UA/DPR/视口/屏幕/方向/触摸/网络后再对比相邻入口 | 明确标注"模拟"参数；不冒充真机，不凭单一截图定缺陷 |
+| 发现异常存在多种解释 | 先列竞争解释（旧缓存/角色/数据/网络/模拟），做最小且授权内能区分的动作 | 不把推断写成事实；模拟成功与真实成功分账 |
+| 期望来自测试者而非明确需求 | 回查需求原文/正式契约；无明确承诺只能记需求疑点或体验建议 | 不把个人偏好升格为缺陷 |
+
+**体验建议/风险分账字段**：非缺陷条目中有 observed 观察、`observation`、`evidence_refs` 且写明 `impact`（用户影响）的**有证据体验问题**，即使不算缺陷也单列为**体验建议**（`suggestion`/`verification_method` 缺失时由展示层如实标“未提供”，不编造、不降为排除项）；有建议诉求但缺影响或观察/证据不足的留作**风险（待补证）**，不丢弃；显式 `preference_only:true` 或 `disposition:preference` 的纯偏好才排除出建议与风险。展示字段：`location`(位置)、`observation`(观察)、`basis`(依据)、`impact`(影响)、`suggestion`(建议)、`priority`(优先级)、`verification_method`(验证方法)、`evidence_refs`(证据引用)。建议与风险均不计缺陷、不影响验收结论，不重复列入非缺陷表；正式 `complete` 生成 HTML/门面/manifest 的实际计数与明细须一致（`delivery_bundle.verify`/`report_consistency` 核验）。
 
 取数交 `scripts/ui_measure.js`（在页面里跑，产出上面这套记录），判定交 `scripts/ui_metrics.py --rulings rulings.json`。旧的 `kind=text_spacing`（按默认行高判）已废：它不是 1.4.12 的判据，只会返回 not_evaluable 并提示改用覆盖口径。
 

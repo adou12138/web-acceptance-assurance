@@ -5,9 +5,10 @@
  * 一旦取数层把未知背景兜底成 #fff，白字压照片会被算成 1.0:1 —— 实测真实登录页
  * 16 条失败里有 11 条是这么来的。所以背景来源必须由页面侧判定并显式声明。
  *
- * 产出三类记录：
+ * 产出四类记录：
  * - 对比度：text_normal / text_large / ui_component / focus_indicator（带 background_source）
- * - 目标尺寸：target（带 inline_in_text / spacing_clear / ua_controlled / essential）
+ * - 目标尺寸：target（五例外字段齐全：spacing_clear / equivalent_control / inline_in_text /
+ *   ua_controlled / essential；无法自动排除的例外显式为 null=未知，绝不默认 false）
  * - 间距覆盖：text_spacing_override（带 before_clipped / after_clipped，差分口径）
  * - 重排：reflow（带 viewport_width_px / scroll_width_px）
  *
@@ -111,16 +112,51 @@ function collectInDocument({ pageName, limit, INTERACTIVE, spacingCss }) {
     };
     const inlineInText = (el) => {
       const cs = style(el);
-      if (!/^inline/.test(cs.display)) return false;
+      // 只有真正的 inline 才属于 2.5.8 Inline 例外；inline-block/flex 按钮不算。
+      if (cs.display !== 'inline') return false;
       const parent = el.parentElement;
       if (!parent) return false;
       const mine = allText(el).length;
       return allText(parent).length > mine + 6;
     };
 
+    // —— 2.5.8 User Agent Control：原生控件且尺寸未被作者样式覆盖 ——
+    const authorSizedRules = [];
+    try {
+      [...document.styleSheets].forEach((sheet) => {
+        let rules;
+        try { rules = sheet.cssRules; } catch (e) { return; } // 跨域表不可读，跳过
+        if (!rules) return;
+        [...rules].forEach((rule) => {
+          const st = rule && rule.style;
+          if (!st || !rule.selectorText) return;
+          if (st.width || st.height || st.minWidth || st.minHeight ||
+              st.inlineSize || st.blockSize) {
+            authorSizedRules.push(rule.selectorText);
+          }
+        });
+      });
+    } catch (e) { /* 读不到样式表时按未命中处理 */ }
+    const authorSized = (el) => {
+      const st = el.style || {};
+      if (st.width || st.height || st.minWidth || st.minHeight ||
+          st.inlineSize || st.blockSize) return true;
+      return authorSizedRules.some((selector) => {
+        try { return el.matches(selector); } catch (e) { return false; }
+      });
+    };
+    const uaControlled = (el) => {
+      const tag = el.tagName.toLowerCase();
+      if (!['button', 'input', 'select', 'textarea'].includes(tag)) return false;
+      const cs = style(el);
+      if ((cs.appearance || 'auto') === 'none') return false; // 作者去掉了原生外观
+      if (authorSized(el)) return false; // 作者设置了尺寸 → 不属于浏览器控件例外
+      // checkbox/radio 等由 UA 决定呈现尺寸的原生控件，且作者未改尺寸
+      return true;
+    };
+
     targets.slice(0, limit).forEach((el, index) => {
       const r = el.getBoundingClientRect();
-      const cs = style(el);
       const undersized = r.width < 24 || r.height < 24;
       out.push({
         id: 'T' + String(index + 1).padStart(3, '0'),
@@ -129,10 +165,12 @@ function collectInDocument({ pageName, limit, INTERACTIVE, spacingCss }) {
         kind: 'target',
         target_width_px: Math.round(r.width * 100) / 100,
         target_height_px: Math.round(r.height * 100) / 100,
+        // 五例外逐项给值：测不出/需人工确认的为 null（未知），不能默认 false。
         inline_in_text: inlineInText(el),
         spacing_clear: undersized ? !circleHits({ el, r }) : true,
-        ua_controlled: false,
-        essential: false,
+        equivalent_control: null, // 同页等价需人工/宿主验证同功能与可用性，不自动认定
+        ua_controlled: uaControlled(el),
+        essential: null, // 是否“对功能必要”须产品/规范语义判断，测量层不越权判否
       });
     });
 

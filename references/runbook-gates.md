@@ -42,7 +42,8 @@
 - **裁决阶段诚实性规则**：只依据页面实际呈现的状态判定；页面缺失/加载失败/被拦截/超时一律按"未观察到"记账；**禁止用脚本、桩或重放补全缺失的页面行为后计为通过**；产品缺陷须 E1 证据且 `page_observed=true`（`check-adjudication` 机械校验）。
 - **模型路由只是效率建议**：不强制填写模型或思考强度，实际未知可留空，不伪造实际模型；声明与建议路由不同或未声明只在 `warnings` 可见，不阻断、不压上限。可用 `ack-routing` 记录说明，不得宣称已实现自动路由；换模型仍需用户/平台选择，非脚本动作。
 - **诚实边界（gated）**：确认码存在状态文件里，能读文件的智能体理论上可自行填入，它防的是误操作与蒙混、不防有意伪造；控制点是用户明确授权经可信输入通道传入、受限整句匹配与交接只消费一次，以及放行记录进报告供人核对。不宣称防伪造已完备；autonomous 的放行按脚本如实标 `by: executor` / `verified: false`。
-- 建台账时传 `--phase-state` 把阶段状态并入 `gate_precondition`；不传则**留痕并压结论上限"待核实"**（不是拒绝建账），且该缺口须在报告中写明未做阶段校验。走三阶段流程时阶段完整性由 `phase_gate` 承担，台账不重复索要。
+- 建台账时传 `--phase-state <phase-state.json>` 把阶段状态并入 `gate_precondition`；不传则**留痕并压结论上限"待核实"**（不是拒绝建账），且该缺口须在报告中写明未做阶段校验。**未提供状态文件**与**流程未走**分开：报告写“未提供阶段状态文件（--phase-state）：无法区分流程未走或漏传”，不能把漏传直接说成三阶段未走；提供了 `phase_gate.py` 状态文件但阶段未完成时，按 `phase_reasons` 明列实际阶段状态。错传探索门禁/覆盖 JSON 当 `--phase-state` 会被明确拒绝（格式不符），不要改扩展名硬塞。走三阶段流程时阶段完整性由 `phase_gate` 承担，台账不重复索要。
+- **裁决收尾自动交付（LH-USABILITY-01 唯一推荐入口）**：完整验收运行 `python scripts/phase_gate.py complete <workspace>/phase-state.json --phase adjudicate --session <当前会话>`，脚本自动调用 `delivery_bundle.py`（`explore_report=True`）识别本轮产物、必要时派生执行结果 CSV、渲染 `final/验收报告.html` 与 `final/最终交付.html`、核验并登记实际存在的 `final/交付清单.csv`/`final/交付清单.json` 到阶段 `artifacts`，回执 `delivery.report_html` 给状态（`ok` 正式 / `degraded` 明确标注的阶段性报告 / `rejected` 手工输入冲突拒签 / `failed` 渲染或归档失败）与路径；不依赖人手补跑渲染命令。成功替换旧报告前归档到 `final/history/` 并原子替换；拒签/失败不删除旧原件、不返回旧报告路径，门面明确警示正式验收报告未签发。缺关键输入仍可出阶段性报告但结论上限待核实；写文件等技术失败报错且阶段保持 `in_progress` 可重试。需要自查/补跑时运行 `python scripts/delivery_bundle.py --workspace <workspace> --explore-report`；交付首选完整报告，并附索引与成本清单，不能只甩工作目录或确认码。断点恢复用 `python scripts/execution_ledger.py resume <workspace/runs/轮次> <design.json> <context.json> [--summary <ledger-summary.json>] [--phase-state <phase-state.json>] [--delivery-manifest <final/delivery-manifest.json>]` 取下一步；摘要缺失/过期用 `execution_ledger.py finalize ...` 幂等收尾，已收尾不重签。
 - **任何新任务在开始规划前必须先 `phase_gate.py init`**；未建阶段状态文件即视为未走闸门，报告须明写"未走三阶段闸门"并把结论上限压"待核实"——不得靠"没建就不检查"绕过。
 
 - **采集收尾前必须原生产出探索清单**：`scripts/exploration_state.py` 的输出（清单 JSON + gate 报告）是阶段二必须落盘的真实产物，通过 `phase_gate.py complete --phase execute --exploration <exploration.json>` 登记。手工编写或改写 `exploration-gate-summary.json` 只能作为补充披露，**不能替代 `exploration_state.py` 的 gate 输出**（`produced_by` 写明"非脚本产物"的摘要视为未产出，`check-verdict` 照旧因 `exploration_missing` 压待核实）。清单至少含：`schema_version`（1.0/1.1）、`context`、`items`（每项含 id/page_url/attributes/status/observation/evidence_paths 等）、`attribute_rulings`（六类必选属性逐类裁定）、至少一条 `EXP-TRAV-` 控件遍历条目；没有界面/易用/无障碍条目的纯接口批次用 `attribute_rulings` 的 `not_applicable`+理由显式豁免，不靠"没写就不检查"。
@@ -284,7 +285,7 @@
 
 按 `references/methodology.md` 简明记录测试批次、环境数据依赖、真实参与安排及进入/停止/恢复/完成条件；未知人力和日期列待协调。按产品支持范围和变更风险选择兼容组合，将浏览器/系统版本、视口及实际设备或模拟方式绑定独立运行上下文，未测组合明确保留。小任务沿用现有清单，不额外增加审批。
 
-浏览器通道按 `references/browser-connection.md` 选择与连接：默认 Chrome DevTools MCP，用户明确要求才切 Playwright；连不上先解决连接（配置 → 重启 → 重连），仍未连通时把受影响用例记 BLOCKED 并写明缺口，不用 HTTP 探测冒充页面渲染与交互验证。登录由用户在有头窗口手动完成，不自动填密码、不读 Cookie。
+浏览器通道按 `references/browser-connection.md` 选择与连接：允许的宿主环境**默认独立 Playwright MCP 操作**，Chrome DevTools MCP 仅用于同实例诊断（不凭相同 URL 判断同实例，以非敏感页面标识核对）；`--autoConnect` 仅在用户明确同意时使用。动作前先建立观察窗口；缺通道时记录业务影响并把受影响用例记 BLOCKED，不静默降级、不用 HTTP 探测冒充页面渲染与交互验证、不自动接管日常浏览器或改全局设置。登录由用户在有头窗口手动完成，不自动填密码、不读 Cookie；保存后重开同一对象核对值（提示成功不等于持久化）。
 
 探测本会话真实可用的测试能力。优先现有框架和平台浏览器能力；工具不可用时可切换等效实现，否则说明阻塞，保留规格和未执行项。不要假设 `agent-browser`、团队私有扫描器或裁决脚本存在，不强制安装单一工具。采用平台受管理的后台任务，记录启动任务与就绪探测，不使用脱管进程、不终止用户已有服务。详细规则见执行证据规范。
 

@@ -444,7 +444,9 @@ def _attack_precondition(attack_coverage):
         raise ValueError("attack_coverage must be a JSON object（attack_coverage.py 的结论输出）")
     ceiling = attack_coverage.get("verdict_ceiling")
     if ceiling not in {"通过", "待核实", "不通过"}:
-        raise ValueError("attack_coverage 缺 verdict_ceiling（需为 通过/待核实/不通过）")
+        raise ValueError("attack_coverage 缺 verdict_ceiling（需为 通过/待核实/不通过；"
+                         "请确认传的是 scripts/attack_coverage.py 的结论 JSON，"
+                         "而不是探索门禁/其它覆盖文件）")
     gaps = attack_coverage.get("gaps")
     if not isinstance(gaps, list):
         raise ValueError("attack_coverage 缺 gaps 数组（须原样呈现，不得隐矞缺口）")
@@ -483,8 +485,21 @@ def _phase_precondition(phase_state):
     """
     if phase_state is None:
         return {}
-    phases = phase_state.get("phases") or {}
+    if not isinstance(phase_state, dict):
+        raise ValueError("phase_state 必须是 JSON 对象（phase_gate.py 状态文件）")
+    phases = phase_state.get("phases")
+    if phases is not None and not isinstance(phases, dict):
+        raise ValueError("phase_state.phases 必须是对象（phase_gate.py 状态文件）")
+    # 明确区分「未提供状态文件」与「提供了文件但格式不对/流程未走」：
+    # 若一个已识别字段都没有（如误把探索门禁 gate JSON 当阶段状态），直接拒绝，
+    # 不能静默解释成“阶段状态为 None、流程未走”。
+    if not (set(phase_state) & {"phases", "mode", "amendments", "awaiting_session_for"}):
+        raise ValueError("phase_state 格式不符：缺 phases/mode/amendments 等阶段状态字段，"
+                         "疑似传入了探索门禁/覆盖结论等其它 JSON；请传 phase_gate.py 状态文件")
     reasons = []
+    if not isinstance(phases, dict):
+        reasons.append("已提供阶段状态但缺少 phases 映射：无法核对流程是否走过（并非未提供状态文件）")
+        phases = {}
     for phase in ("plan", "execute", "adjudicate"):
         status = (phases.get(phase) or {}).get("status")
         if status != "done":
@@ -999,9 +1014,12 @@ def record_batch(workspace, design, context, payload):
 
 
 
-def begin(workspace, design, context, attempt_id, case_id, intended_action):
+def begin(workspace, design, context, attempt_id, case_id, intended_action,
+          resumed_from=None):
     _text(attempt_id, "attempt_id")
     _text(intended_action, "intended_action")
+    if resumed_from is not None:
+        _text(resumed_from, "resumed_from")
     with _lock(workspace):
         baseline, cases, _, same = _compatible(workspace, design, context)
         if not same:
@@ -1012,7 +1030,11 @@ def begin(workspace, design, context, attempt_id, case_id, intended_action):
         finished = {e["attempt_id"] for e in events if e["kind"] == "FINISH"}
         if any(e["case_id"] == case_id and e["kind"] == "BEGIN" and e["attempt_id"] not in finished and e["attempt_id"] != attempt_id for e in events):
             raise ValueError("unfinished attempt exists; reconcile side effects before retry")
-        return _append(workspace, events, "BEGIN", {"attempt_id": attempt_id, "case_id": case_id, "round_id": baseline["round_id"], "intended_action": intended_action})
+        payload = {"attempt_id": attempt_id, "case_id": case_id, "round_id": baseline["round_id"], "intended_action": intended_action}
+        if resumed_from is not None:
+            # 关联尝试：只追加新 BEGIN，不改写旧事件；用于阻塞解除/未知写回执已核对后的新尝试。
+            payload["resumed_from"] = resumed_from.strip()
+        return _append(workspace, events, "BEGIN", payload)
 
 
 ATTACK_FIELDS = ("path_type", "surf_id", "method", "oracle_source", "oracle_channel",
@@ -1311,7 +1333,7 @@ def _headline_checks(baseline, final_precondition, counts, evidence_issues,
     if phase_state is None:
         checks.append({"id": "phase_state", "label": "三阶段闸门",
                        "status": "missing",
-                       "detail": "未提供阶段状态：三阶段闸门未走，阶段完整性未机械核对"})
+                       "detail": "未提供阶段状态文件（--phase-state）：无法区分“流程未走”与“漏传状态文件”，阶段完整性未机械核对"})
     elif phase_state == "complete":
         checks.append({"id": "phase_state", "label": "三阶段闸门", "status": "ok",
                        "detail": "三阶段均按流程走完（跨会话交接与放行记录齐备）"})
@@ -1687,9 +1709,16 @@ def summarize(workspace, design, context, bugs=None, phase_state=None,
                                             baseline.get("missing_inputs") or [])
     delegated_inputs = final_precondition.get("delegated_inputs",
                                                baseline.get("delegated_inputs") or [])
-    missing_reasons = [
-        "未做%s：可选门禁输入缺失，结论上限压待核实"
-        % _MISSING_INPUT_LABELS.get(name, name) for name in missing_inputs]
+    missing_reasons = []
+    for name in missing_inputs:
+        if name == "phase_state":
+            missing_reasons.append(
+                "未提供阶段状态文件（--phase-state）：无法区分流程未走与漏传状态文件；"
+                "可选门禁输入缺失，结论上限压待核实")
+        else:
+            missing_reasons.append(
+                "未做%s：可选门禁输入缺失，结论上限压待核实"
+                % _MISSING_INPUT_LABELS.get(name, name))
     delegated_reasons = [
         "%s 未单独提供，其职责由三阶段闸门承担（未重复索要，不压上限）"
         % _MISSING_INPUT_LABELS.get(name, name) for name in delegated_inputs]
@@ -1750,6 +1779,188 @@ def _quarantine_view(outcomes):
                      "台账 BEGIN/FINISH，零新增事件字段；不进 gap_view 三分类")}
 
 
+def _pid_alive(pid):
+    """只探测进程是否仍存活；不杀进程、不清理任何锁文件。无法确认时返回 None。"""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return None
+    if pid <= 0:
+        return None
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            err = ctypes.get_last_error()
+            return False if err == 87 else None  # ERROR_INVALID_PARAMETER = 进程不存在
+        try:
+            code = wintypes.DWORD()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return None
+            return code.value == STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return None
+    return True
+
+
+def _writer_lock_state(workspace):
+    path = Path(workspace) / ".writer.lock"
+    if not path.exists():
+        return {"exists": False, "pid": None, "alive": None, "state": "absent"}
+    try:
+        pid = path.read_text(encoding="ascii", errors="replace").strip()
+    except OSError:
+        pid = ""
+    alive = _pid_alive(pid)
+    if alive is True:
+        state = "held_by_live_process"
+    elif alive is False:
+        state = "left_by_stopped_process"
+    else:
+        state = "unconfirmed"
+    return {"exists": True, "pid": pid or None, "alive": alive, "state": state}
+
+
+def resume_view(workspace, design, context, *, phase_state_path=None,
+                delivery_manifest_path=None, summary_path=None):
+    """从唯一可信台账派生只读恢复视图；不追加/改写/清锁，重复调用结果稳定。
+
+    区分：active（写锁进程仍存活且有未收尾尝试）、unknown（有未收尾尝试但
+    进程/回执未知，禁止直接重放）、executable（summary.ready 中可独立推进）、
+    blocked（已完成 BLOCKED/当前不可执行）、done（PASS/FAIL/SKIPPED）、
+    pending_finalize（台账已收尾但摘要/正式报告/阶段登记尚未完成）。
+    不凭日志时间判定进程退出；锁只读探测，绝不自动清理。
+    """
+    workspace = Path(workspace)
+    try:
+        events = read_events(workspace)
+        summary = summarize(workspace, design, context)
+    except Exception as exc:  # noqa: BLE001 - 视图不掩盖链损坏或基线不匹配
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}", "event_count": None}
+    lock = _writer_lock_state(workspace)
+    active, unknown, executable, blocked, done = [], [], [], [], []
+    for case_id, outcome in (summary.get("outcomes") or {}).items():
+        unfinished = list(outcome.get("unfinished_attempts") or [])
+        status = outcome.get("status")
+        if unfinished:
+            row = {"case_id": case_id, "attempt_ids": unfinished}
+            if lock["state"] == "held_by_live_process":
+                row["reason"] = "写锁进程仍存活，尝试进行中"
+                active.append(row)
+            else:
+                row["reason"] = ("存在未收尾尝试；写锁进程不可确认或已停止，结果未知"
+                                 if lock["state"] != "absent" else
+                                 "存在未收尾尝试且无写锁：不能凭日志时间判定，结果未知")
+                row["lock"] = lock
+                row["next_action"] = "先用独立通道读回/核对副作用；确认已达成可据回执收尾，确认未发生且有恢复证据才新建关联尝试，禁止直接重放"
+                unknown.append(row)
+        elif status in {"PASS", "FAIL", "SKIPPED"}:
+            done.append({"case_id": case_id, "status": status})
+        elif case_id in (summary.get("ready") or []):
+            executable.append({"case_id": case_id})
+        else:
+            blocked.append({"case_id": case_id, "status": status,
+                            "reason": "当前不可执行（阻塞或基线不兼容），需先核对受阻依据与恢复证据"})
+    pending_finalize = []
+    summary_path = Path(summary_path) if summary_path else workspace / "ledger-summary.json"
+    if summary_path.exists():
+        try:
+            stored = json.loads(summary_path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            stored = None
+        keys = ("round_id", "planned", "executed", "counts", "outcomes", "ready",
+                "needs_reconcile", "verdict_ceiling")
+        if not isinstance(stored, dict) or any(stored.get(k) != summary.get(k) for k in keys):
+            pending_finalize.append({"kind": "summary_stale", "path": str(summary_path),
+                                     "next_action": "写完最后一次 FINISH 后进程退出；从台账重算并原子写入摘要，不追加事件"})
+    else:
+        pending_finalize.append({"kind": "summary_missing", "path": str(summary_path),
+                                 "next_action": "从台账重算并原子写入摘要，不追加事件"})
+    if delivery_manifest_path:
+        manifest = Path(delivery_manifest_path)
+        if not manifest.is_file():
+            pending_finalize.append({"kind": "report_missing", "path": str(manifest),
+                                     "next_action": "按收尾路径重新生成正式交付清单与报告（不重做已完成用例）"})
+        elif phase_state_path:
+            state_file = Path(phase_state_path)
+            try:
+                state = json.loads(state_file.read_text(encoding="utf-8-sig"))
+            except (OSError, ValueError):
+                state = None
+            adjudicate = (((state or {}).get("phases") or {}).get("adjudicate") or {})
+            recorded = (adjudicate.get("delivery")
+                        or ((adjudicate.get("entry") or {}).get("delivery")) or {})
+            if adjudicate.get("status") != "done" or Path(str(recorded.get("path") or "")).resolve() != manifest.resolve():
+                pending_finalize.append({"kind": "delivery_unregistered", "path": str(manifest),
+                                         "phase_state": str(state_file),
+                                         "next_action": "报告已生成但阶段登记未完成；补登记实际产物并收尾，不重复签发/渲染"})
+    next_actions = []
+    for row in executable:
+        next_actions.append({"kind": "run_executable", "case_id": row["case_id"],
+                             "why": "独立可做项先推进"})
+    for row in unknown:
+        next_actions.append({"kind": "readback_unknown", "case_id": row["case_id"],
+                             "why": row["next_action"]})
+    for row in blocked:
+        next_actions.append({"kind": "verify_recovery", "case_id": row["case_id"],
+                             "why": "受阻依据与最新证据满足恢复条件后才新建关联尝试"})
+    for row in pending_finalize:
+        next_actions.append({"kind": "finalize", "detail": row["kind"],
+                             "why": row["next_action"]})
+    return {"ok": True, "round_id": summary.get("round_id"),
+            "event_count": len(events), "writer_lock": lock,
+            "active": active, "unknown": unknown, "executable": executable,
+            "blocked": blocked, "done": done, "pending_finalize": pending_finalize,
+            "next_actions": next_actions,
+            "counts": summary.get("counts"), "verdict_ceiling": summary.get("verdict_ceiling"),
+            "note": "只读恢复视图；不判定通过、不新增事件、不改历史、不清锁"}
+
+
+def finalize_summary(workspace, design, context, *, bugs=None, phase_state=None,
+                     attack_coverage=None, adversarial_gate=None, write_ops_ledger=None,
+                     summary_path=None):
+    """崩溃恢复收尾：只从可信事件重算并原子写摘要，不追加/改写事件。
+
+    摘要已与重算结果一致时不重写（changed=false / already_finalized=true）；
+    不触碰报告、交付清单或阶段状态，已收尾不会重复签发。
+    """
+    workspace = Path(workspace)
+    before = len(read_events(workspace))
+    summary = summarize(workspace, design, context, bugs=bugs, phase_state=phase_state,
+                        attack_coverage=attack_coverage, adversarial_gate=adversarial_gate,
+                        write_ops_ledger=write_ops_ledger)
+    target = Path(summary_path) if summary_path else workspace / "ledger-summary.json"
+    changed = True
+    if target.is_file():
+        try:
+            existing = json.loads(target.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            existing = None
+        if existing == summary:
+            changed = False
+    if changed:
+        tmp = target.with_suffix(target.suffix + ".tmp")
+        tmp.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(target)
+    after = len(read_events(workspace))
+    if after != before:
+        raise ValueError("finalize_summary 不应改变事件数")
+    return {"summary_path": str(target), "event_count": after, "summary": summary,
+            "changed": changed, "already_finalized": not changed}
+
+
 def _load(path):
     return json.loads(Path(path).read_text(encoding="utf-8-sig"))
 
@@ -1757,7 +1968,7 @@ def _load(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    for command in ("init", "begin", "finish", "summary"):
+    for command in ("init", "begin", "finish", "summary", "resume", "finalize"):
         part = sub.add_parser(command)
         part.add_argument("workspace")
         part.add_argument("design")
@@ -1786,6 +1997,16 @@ def main():
             part.add_argument("intended_action")
         elif command == "finish":
             part.add_argument("result_json")
+        elif command == "resume":
+            part.add_argument("--summary", help="ledger-summary.json 路径（缺省 <workspace>/ledger-summary.json；真实任务根摘要可显式指定）")
+            part.add_argument("--phase-state", help="phase_gate.py 状态文件（可选，用于识别待登记交付）")
+            part.add_argument("--delivery-manifest",
+                              help="已生成的交付清单路径（可选，用于识别 delivery_unregistered）")
+        elif command == "finalize":
+            part.add_argument("--summary-out", help="摘要输出路径；缺省 <workspace>/ledger-summary.json")
+            part.add_argument("--phase-state", help="phase_gate.py 状态文件（仅用于识别待登记交付，不改变摘要重算口径）")
+            part.add_argument("--delivery-manifest",
+                              help="已生成的交付清单路径（可选，返回尚未消除的 pending_finalize）")
         else:
             part.add_argument("--bugs")
             part.add_argument("--out", help="同时把完整 summary JSON 写入指定路径；缺省只打印 stdout")
@@ -1827,6 +2048,27 @@ def main():
             result = begin_batch(args.workspace, design, context, _load(args.file))
         elif args.command == "record-batch":
             result = record_batch(args.workspace, design, context, _load(args.file))
+        elif args.command == "resume":
+            result = resume_view(
+                args.workspace, design, context,
+                phase_state_path=getattr(args, "phase_state", None),
+                delivery_manifest_path=getattr(args, "delivery_manifest", None),
+                summary_path=getattr(args, "summary", None))
+            print(json.dumps(result, ensure_ascii=True, indent=2))
+            return 0 if result.get("ok") else 2
+        elif args.command == "finalize":
+            result = finalize_summary(
+                args.workspace, design, context,
+                summary_path=args.summary_out)
+            remaining = resume_view(
+                args.workspace, design, context,
+                phase_state_path=getattr(args, "phase_state", None),
+                delivery_manifest_path=getattr(args, "delivery_manifest", None),
+                summary_path=args.summary_out)
+            result["pending_finalize"] = remaining.get("pending_finalize") if remaining.get("ok") else []
+            result["resume_ok"] = bool(remaining.get("ok"))
+            print(json.dumps(result, ensure_ascii=True, indent=2))
+            return 0 if remaining.get("ok") else 2
         else:
             result = summarize(args.workspace, design, context, _load(args.bugs) if args.bugs else None,
                                phase_state=_load(args.phase_state) if args.phase_state else None,

@@ -25,6 +25,9 @@ import rejection_guidance as rg    # noqa: E402
 import media_promise as mp         # noqa: E402
 import reply_claims as rc4         # noqa: E402
 import semantic_clarify as sc      # noqa: E402
+import blockage_recovery as br     # noqa: E402
+import observation_review as obr   # noqa: E402
+import pair_execution as pe        # noqa: E402
 
 NEW_SCRIPTS = ["intent_probe.py", "field_contract.py", "config_state_chain.py",
                "reply_claims.py", "link_closure.py", "rejection_guidance.py",
@@ -365,6 +368,82 @@ class GenericClarifyCrossBusinessTests(CrossBusinessBase):
         rc4.main(["register", "--reply", self._write("r.json", reply), "--out", str(out)])
         report = json.loads(out.read_text(encoding="utf-8"))
         self.assertEqual(report["duplicate_segments"], ["S1+S2"])
+
+
+class WarehouseFulfillmentCrossBusinessTests(CrossBusinessBase):
+    """非问卷业务（仓储订单履约）：同一套实现覆盖历史状态、不可替代动作与错位数据。"""
+
+    def test_history_state_hidden_vs_deleted_and_legal_duplicate_values(self):
+        # 订单隐藏备注但持久化仍有旧值：只列待复核，不判“已删除”
+        res = obr.review([{"id": "WH-1", "object": "配送备注", "object_id": "SHIP-1",
+                           "version": 3, "saved": "冷链配送", "shown": "",
+                           "record_id": "SHIP-1", "evidence": ["detail.png"]}])
+        self.assertEqual(res["findings"][0]["kind"], "saved_shown")
+        self.assertEqual(res["findings"][0]["verdict"], "pending_review")
+        # 合法重复业务值（多张订单同状态）不触发数据不足
+        findings, disclosures = fc.check_table(
+            ["运单号", "状态", "重量"],
+            [["S-1", "待揽收", "2"], ["S-2", "待揽收", "5"]],
+            {"unique_key": ["运单号"]})
+        self.assertEqual(findings, [])
+        self.assertEqual(disclosures, [])
+
+    def test_irreversible_refund_cannot_be_replaced_by_cancel_order(self):
+        block = {"task_id": "T-REFUND", "object_id": "ORDER-9",
+                 "action": "确认退款", "blocked_at": "2026-12-30T10:00:00+08:00",
+                 "side_effect_pending": False,
+                 "conditions": [{"id": "C1", "condition": "已退款到账", "expected": "已退款"}]}
+        ev = self.dir / "refund.txt"
+        ev.write_text("已退款", encoding="utf-8")
+        # 非等价替代“取消订单”只算新观察，不能满足原恢复条件
+        substitute = {"observed_at": "2026-12-30T10:05:00+08:00", "object_id": "ORDER-9",
+                      "items": [{"condition_id": "C1", "observed": "已取消订单",
+                                 "object_id": "ORDER-9", "evidence": "取消截图",
+                                 "evidence_paths": [str(ev)]}]}
+        bad = br.verify_recovery(block, substitute)
+        self.assertFalse(bad["recovered"])
+        self.assertIn("condition_not_met", [p["kind"] for p in bad["problems"]])
+        fresh = {"observed_at": "2026-12-30T10:06:00+08:00", "object_id": "ORDER-9",
+                 "items": [{"condition_id": "C1", "observed": "已退款",
+                            "object_id": "ORDER-9", "evidence": "退款回执",
+                            "evidence_paths": [str(ev)]}]}
+        ok = br.verify_recovery(block, fresh)
+        self.assertTrue(ok["recovered"])
+        self.assertFalse(ok["auto_pass"])
+        self.assertTrue(ok["requeue"])
+
+    def test_misaligned_columns_only_prompt_when_target_needs_distinction(self):
+        f, d = fc.check_table(
+            ["运单号", "重量", "体积"],
+            [["S-1", "3", "3"], ["S-2", "3", "3"]],
+            {"distinguish_columns": ["重量", "体积"]})
+        self.assertEqual(f, [])
+        self.assertIn("data_insufficient_column_distinction", [x["kind"] for x in d])
+        # 有差异标记但行交换：证明顺序变化；重名同名不同 ID 不视为同对象
+        f2, d2 = fc.check_table(
+            ["行号", "运单号"], [["L2", "S-2"], ["L1", "S-1"]],
+            {"distinguish_rows": True, "row_marker_columns": ["行号"],
+             "expected_row_order": ["L1", "L2"]})
+        self.assertEqual(d2, [])
+        self.assertEqual(f2[0]["kind"], "row_order_changed")
+        rel = {"mr_id": "MR-WH-1", "family": "equivalence", "status": "compiled",
+               "acceptance_id": "AC-WH-1", "expected_relation": "等价查询一致"}
+        wrong = pe.check_pair(rel, {
+            "mr_id": "MR-WH-1", "object_relation": "same_object",
+            "baseline": {"value": "待揽收", "object_id": "SHIP-1", "object_name": "运单A"},
+            "mutant": {"value": "待揽收", "object_id": "SHIP-2", "object_name": "运单A"},
+            "evidence": ["a.png", "b.png"]})
+        self.assertEqual(wrong["status"], "inconclusive")
+        self.assertEqual(wrong["verification"], "identity_mismatch")
+        self.assertIn("同名重建", wrong["reason"])
+        cross = pe.check_pair(rel, {
+            "mr_id": "MR-WH-1", "object_relation": "cross_object",
+            "baseline": {"value": "待揽收", "object_id": "SHIP-1"},
+            "mutant": {"value": "待揽收", "object_id": "SHIP-2"},
+            "evidence": ["a.png", "b.png"]})
+        self.assertEqual(cross["status"], "consistent")
+        self.assertTrue(cross["verified"])
+        self.assertFalse(cross["business_equivalence_inferred"])
 
 
 if __name__ == "__main__":

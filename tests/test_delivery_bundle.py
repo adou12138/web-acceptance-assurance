@@ -69,9 +69,11 @@ def minimal_workspace(folder, *, with_findings=True, attack_in_run=False, ledger
         (coverage.parent / "collection.jsonl").write_text(
             '{"id":"OBS-1","tc_ref":"TC-1","collection_state":"collected"}\n', encoding="utf-8")
     if with_findings:
-        (root / "findings.jsonl").write_text('{"id":"F-1","classification":"environment"}\n',
-                                             encoding="utf-8")
-        (root / "裁决结果.csv").write_text("id,classification\nF-1,environment\n", encoding="utf-8")
+        (root / "findings.jsonl").write_text(
+            '{"id":"F-1","classification":"not_a_defect","status":"closed",'
+            '"title":"合成观察","note":"预期设计，不计缺陷","basis":["observed_ui"],'
+            '"page_observed":true,"evidence_refs":["EV-1"]}\n', encoding="utf-8")
+        (root / "裁决结果.csv").write_text("id,classification\nF-1,not_a_defect\n", encoding="utf-8")
         (root / "验收报告.md").write_text("# 验收报告\n", encoding="utf-8")
     build = db.build(str(root), renderer=str(ROOT / "scripts" / "render_report_html.py"))
     return root, build["manifest_path"]
@@ -461,8 +463,14 @@ class LedgerSummaryRoundBinding(unittest.TestCase):
             path = self.root / name
             if path.suffix == ".json":
                 write_json(path, {})
+            elif path.name == "findings.jsonl":
+                path.write_text('{"id":"F-1","classification":"product_defect"}\n', encoding="utf-8")
+            elif path.name == "裁决结果.csv":
+                path.write_text("id,classification\nF-1,product_defect\n", encoding="utf-8")
+            elif path.name == "验收报告.md":
+                path.write_text("# 验收报告\n", encoding="utf-8")
             else:
-                path.write_text("", encoding="utf-8")
+                path.write_text("surf_id,status\nSURF-1,covered\n", encoding="utf-8")
         (self.root / "cases-ai-theme.json").write_text("{}", encoding="utf-8")
 
     def make_round(self, round_id, status):

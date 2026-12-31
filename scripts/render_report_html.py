@@ -30,6 +30,10 @@ import re
 from datetime import datetime
 from pathlib import Path
 import sys
+from urllib.parse import quote
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import adjudication_semantics as sem  # noqa: E402
 
 VIEWS = ("界面样式", "交互易用性", "基础无障碍", "功能", "性能")
 RISK_LABELS = {"high": ("t-red", "高"), "medium": ("t-amber", "中"), "low": ("t-gray", "低")}
@@ -178,6 +182,30 @@ def parse_triple(spec, label):
             hint += "（第 1 段=图片路径，第 2 段=标题，第 3 段=说明）"
         raise ValueError(f"{label}需要 3 段且用 '::' 分隔，收到 {len(parts)} 段：{spec}；{hint}")
     return [part.strip() for part in parts]
+
+
+def evidence_ref_html(ref, workspace_root, link_base):
+    """工作区内真实文件型证据引用 → 脱敏相对路径链接；ID/越界/不存在保持文本。"""
+    text = str(ref).strip()
+    if not text or not workspace_root or not link_base:
+        return None
+    try:
+        root = Path(workspace_root).resolve()
+        path = Path(text)
+        if not path.is_absolute():
+            path = root / path
+        path = path.resolve()
+        path.relative_to(root)
+    except (OSError, ValueError):
+        return None
+    if not path.is_file():
+        return None
+    try:
+        rel = os.path.relpath(path, Path(link_base).resolve())
+    except (OSError, ValueError):
+        return None
+    href = quote(Path(rel).as_posix(), safe="/._-")
+    return f'<a href="{esc(href)}">{esc(text)}</a>'
 
 
 def merge_records(rows):
@@ -347,9 +375,7 @@ def _business_verdict(findings):
     if findings is None:
         return {"state": "not_computed",
                 "text": "未提供裁决明细（--adjudication）：实测范围业务裁决未计算"}
-    e1_defects = [f for f in findings if isinstance(f, dict)
-                  and f.get("classification") == "product_defect"
-                  and str(f.get("evidence_grade") or "").upper() == "E1"]
+    e1_defects = [f for f in findings if isinstance(f, dict) and sem.is_confirmed_defect(f)]
     ac_failed = sorted({str(f.get("ac_ref")).strip() for f in e1_defects
                         if str(f.get("ac_ref") or "").strip()})
     if e1_defects:
@@ -387,61 +413,141 @@ def _dedup_note_text(finding):
     return f"（关系：{relation}）{note}" if relation else note
 
 
-def render_adjudication_section(findings, shots_by_id=None):
+def _plain_value(value):
+    if isinstance(value, list):
+        return "<ol>" + "".join(f"<li>{esc(str(item))}</li>" for item in value) + "</ol>" \
+            if value else ""
+    if value in (None, ""):
+        return ""
+    return esc(str(value))
+
+
+def _refs_cell(refs, evidence_root, link_base, *, missing_tag="未提供证据引用"):
+    refs = [str(r).strip() for r in refs or [] if str(r).strip()]
+    if not refs:
+        return f"<span class='tag t-amber'>{esc(missing_tag)}</span>"
+    return " ".join(evidence_ref_html(r, evidence_root, link_base) or f"<code>{esc(r)}</code>"
+                    for r in refs)
+
+
+def _detail_table(finding, evidence_root, link_base, *, missing_required=False):
+    """缺陷详情：四要素 + 位置/观察/依据/影响/建议/优先级/验证方法/证据引用。
+
+    缺项如实标注「未提供」，不推断、不编造；文本全部转义，引用仅工作区内真实文件
+    渲染为相对链接，无效/越界引用保持原文。
+    """
+    parts = ["<table><tr><th style='width:110px'>要素</th><th>内容</th></tr>"]
+    for key, label in (("symptom", "现象"), ("reproduction_steps", "复现步骤"),
+                       ("expected", "预期"), ("actual", "实际")):
+        body = _plain_value(finding.get(key))
+        if not body.strip():
+            body = ("<span class='tag t-amber'>裁决条目未提供该字段</span>"
+                    if missing_required else "<span class='tag t-gray'>未提供</span>")
+        parts.append(f"<tr><td style='color:#656d76'>{esc(label)}</td><td>{body}</td></tr>")
+    grade = finding.get("evidence_grade")
+    observed = "是" if finding.get("page_observed") is True else "否/未标注"
+    parts.append(f"<tr><td style='color:#656d76'>证据</td><td>"
+                 f"等级 {esc(grade or '未标注')}　·　页面实测 {esc(observed)}</td></tr>")
+    fields = sem.display_fields(finding)
+    for key, label in sem.FIELD_LABELS:
+        if key == "evidence_refs":
+            value = _refs_cell(fields[key], evidence_root, link_base)
+        else:
+            value = _plain_value(fields.get(key)) or "<span class='tag t-gray'>未提供</span>"
+        parts.append(f"<tr><td style='color:#656d76'>{esc(label)}</td><td>{value}</td></tr>")
+    dedup_text = _dedup_note_text(finding)
+    if dedup_text:
+        parts.append(f"<tr><td style='color:#656d76'>去重关系</td><td>{esc(dedup_text)}</td></tr>")
+    parts.append("</table>")
+    return "".join(parts)
+
+
+def _suggestion_table(findings, evidence_root, link_base, *, with_reason=False):
+    headers = ["条目", "位置", "观察", "依据", "影响", "建议", "优先级", "验证方法", "证据引用"]
+    if with_reason:
+        headers.append("风险说明")
+    parts = ["<table><tr>" + "".join(f"<th>{esc(h)}</th>" for h in headers) + "</tr>"]
+    for finding in findings:
+        ident = finding.get("id") or "—"
+        title = finding.get("title") or ""
+        fields = sem.display_fields(finding)
+        cells = [f"<code>{esc(str(ident))}</code>" + (f"<br>{esc(str(title))}" if title else "")]
+        for key in ("location", "observation", "basis", "impact", "suggestion",
+                    "priority", "verification_method"):
+            value = _plain_value(fields.get(key)) or "<span class='tag t-gray'>未提供</span>"
+            cells.append(value)
+        cells.append(_refs_cell(fields["evidence_refs"], evidence_root, link_base,
+                                missing_tag="未提供证据引用"))
+        if with_reason:
+            reasons = sem.risk_reasons(finding)
+            cells.append(esc("；".join(reasons)) if reasons else "未提供")
+        parts.append("<tr>" + "".join(f"<td>{cell}</td>" for cell in cells) + "</tr>")
+    parts.append("</table>")
+    return "".join(parts)
+
+
+def render_adjudication_section(findings, shots_by_id=None, *, evidence_root=None, link_base=None):
     """裁决条目详情节：确认缺陷逐条呈现四要素与证据；缺字段显式标注，不静默省略。
 
+    非缺陷条目按展示语义分账：有影响与事实支撑的体验建议单列；依据不足留风险待补证；
+    显式纯偏好排除；建议与风险都不计入确认缺陷、不影响业务裁决，也不重复列入非缺陷表。
     shots_by_id 仅由 per_finding 放置模式传入：{条目 ID: [截图 HTML 片段, …]}，
     对应截图内嵌在条目详情表格正下方；未提供时保持原样（截图集中在视觉证据节）。
     """
     parts = []
     add = parts.append
     shots_by_id = shots_by_id or {}
-    defects = [f for f in findings if isinstance(f, dict)
-               and f.get("classification") == "product_defect"]
-    others = [f for f in findings
-              if not (isinstance(f, dict) and f.get("classification") == "product_defect")]
+    summary = sem.summarize_findings(findings)
+    groups = summary["groups"]
+    defects = groups["confirmed_defect"]
+    unconfirmed = groups["unconfirmed_defect"]
+    suggestions = groups["experience_suggestion"]
+    risks = groups["risk"]
+    preferences = groups["excluded_preference"]
+    others = groups["non_defect"]
     add("<h2>五、裁决条目与缺陷详情</h2><div class='card'>")
-    add(f"<p class='sub'>裁决条目共 {len(findings)} 条，其中确认缺陷 {len(defects)} 条。"
+    add(f"<p class='sub'>{esc(sem.count_line(summary))}。"
         "详情取自裁决文件原文，渲染器只呈现、不判定；条目缺字段时显式标注「未提供」，"
-        "不做推断补全。</p>")
+        "不做推断补全。体验建议与风险均不计入确认缺陷数，不影响业务裁决。</p>")
     for index, finding in enumerate(defects, 1):
         ident = finding.get("id") or f"#{index}"
-        add(f"<h3>{esc(ident)}　{tag(ADJ_CLASS_LABELS, finding.get('classification'))}</h3>")
-        add("<table><tr><th style='width:110px'>要素</th><th>内容</th></tr>")
-        for key, label in (("symptom", "现象"), ("reproduction_steps", "复现步骤"),
-                           ("expected", "预期"), ("actual", "实际")):
-            value = finding.get(key)
-            if isinstance(value, list):
-                body = ("<ol>" + "".join(f"<li>{esc(str(item))}</li>" for item in value)
-                        + "</ol>") if value else ""
-            else:
-                body = esc(str(value)) if value not in (None, "") else ""
-            if not body.strip():
-                body = "<span class='tag t-amber'>裁决条目未提供该字段</span>"
-            add(f"<tr><td style='color:#656d76'>{esc(label)}</td><td>{body}</td></tr>")
-        grade = finding.get("evidence_grade")
-        observed = "是" if finding.get("page_observed") is True else "否/未标注"
-        add(f"<tr><td style='color:#656d76'>证据</td><td>"
-            f"等级 {esc(grade or '未标注')}　·　页面实测 {esc(observed)}</td></tr>")
-        refs = [str(r) for r in (finding.get("evidence_refs") or []) if str(r).strip()]
-        refs_text = " ".join(f"<code>{esc(r)}</code>" for r in refs) \
-            or "<span class='tag t-amber'>未提供证据引用</span>"
-        add(f"<tr><td style='color:#656d76'>证据引用</td><td>{refs_text}</td></tr>")
-        dedup_text = _dedup_note_text(finding)
-        if dedup_text:
-            add(f"<tr><td style='color:#656d76'>去重关系</td><td>{esc(dedup_text)}</td></tr>")
-        add("</table>")
+        add(f"<h3>{esc(str(ident))}　{tag(ADJ_CLASS_LABELS, finding.get('classification'))}</h3>")
+        add(_detail_table(finding, evidence_root, link_base, missing_required=True))
         for shot in shots_by_id.get(str(ident), []):
             add(shot)
+    if unconfirmed:
+        add("<h3>未达确认条件的产品缺陷（待核实，不计入确认缺陷）</h3>")
+        for index, finding in enumerate(unconfirmed, 1):
+            ident = finding.get("id") or f"#{index}"
+            add(f"<h4>{esc(str(ident))}　{tag(ADJ_CLASS_LABELS, finding.get('classification'))}"
+                f"　<span class='tag t-amber'>未达 E1 确认条件</span></h4>")
+            add(_detail_table(finding, evidence_root, link_base, missing_required=False))
+            for shot in shots_by_id.get(str(ident), []):
+                add(shot)
+    if suggestions:
+        add("<h3>体验建议（单列，不计缺陷，不影响验收结论）</h3>")
+        add(_suggestion_table(suggestions, evidence_root, link_base))
+        for finding in suggestions:
+            for shot in shots_by_id.get(str(finding.get("id") or "—"), []):
+                add(shot)
+    if risks:
+        add("<h3>风险（依据不足，待补证，不计缺陷，不影响验收结论）</h3>")
+        add(_suggestion_table(risks, evidence_root, link_base, with_reason=True))
+        for finding in risks:
+            for shot in shots_by_id.get(str(finding.get("id") or "—"), []):
+                add(shot)
+    if preferences:
+        ids = "、".join(str(f.get("id") or "—") for f in preferences)
+        add(f"<p class='sub'>纯偏好条目 {len(preferences)} 条已排除出建议与缺陷计数：{esc(ids)}</p>")
     if others:
         add("<h3>非缺陷裁决条目</h3>"
             "<table><tr><th style='width:190px'>条目 ID</th><th style='width:110px'>分类</th>"
             "<th style='width:90px'>证据等级</th><th>说明</th></tr>")
         for finding in others:
             ident = finding.get("id") or "—"
-            note = (finding.get("symptom") or finding.get("note")
+            note = (finding.get("note") or finding.get("symptom")
                     or finding.get("description") or "")
-            add(f"<tr><td><code>{esc(ident)}</code></td>"
+            add(f"<tr><td><code>{esc(str(ident))}</code></td>"
                 f"<td>{tag(ADJ_CLASS_LABELS, finding.get('classification'))}</td>"
                 f"<td>{esc(finding.get('evidence_grade') or '—')}</td>"
                 f"<td>{esc(str(note))}</td></tr>")
@@ -456,11 +562,18 @@ def render_adjudication_section(findings, shots_by_id=None):
 
 
 def build(args):
-    datasets = [parse_triple(spec, "--dataset") for spec in args.dataset]
-    if not datasets:
-        raise ValueError("至少需要一个 --dataset")
+    degraded = [str(x).strip() for x in (getattr(args, "degraded_reason", None) or []) if str(x).strip()]
     loaded = []
-    for label, ledger_path, gate_path in datasets:
+    for spec in args.dataset:
+        raw_parts = spec.split("::")
+        if len(raw_parts) == 2 and degraded and all(p.strip() for p in raw_parts):
+            # 明确降级的阶段性报告：缺探索门禁输入时不伪造 gate，只呈现台账事实并显著标注。
+            label, ledger_path = raw_parts[0].strip(), raw_parts[1].strip()
+            rows = read_ledger(ledger_path, f"台账({label})")
+            loaded.append({"label": label, "rows": rows, "gate": None, "missing_gate": True})
+            continue
+        datasets_spec = parse_triple(spec, "--dataset")
+        label, ledger_path, gate_path = datasets_spec
         rows = read_ledger(ledger_path, f"台账({label})")
         gate = read_json(gate_path, f"门禁({label})")
         if not isinstance(gate.get("gate"), dict):
@@ -470,6 +583,11 @@ def build(args):
                 "期望探索清单门禁（exploration_state.py 输出或含顶层 gate 对象的 JSON，"
                 "样例见 --help），攻击覆盖/对抗门禁产物不适用")
         loaded.append({"label": label, "rows": rows, "gate": gate})
+    if not loaded:
+        raise ValueError("至少需要一个 --dataset")
+    loaded_items = [item for item in loaded if isinstance(item.get("gate"), dict)]
+    # 若至少有一个数据集提供了真实门禁，缺失门禁的数据集按空门禁语义处理（不参与交集）；
+    # 全部缺失时 loaded_items 为空，下面所有门禁派生均明确留空，不伪造覆盖结论。
 
     records = merge_records([row for item in loaded for row in item["rows"]])
     if not records:
@@ -483,13 +601,15 @@ def build(args):
         for view in row["views"]:
             view_counts[view] = view_counts.get(view, 0) + 1
     missing_views = []
-    per_dataset_missing = [set(item["gate"]["gate"].get("missing_views") or []) for item in loaded]
+    per_dataset_missing = [set(item["gate"]["gate"].get("missing_views") or [])
+                           for item in loaded_items]
     if per_dataset_missing:
         common = set.intersection(*per_dataset_missing) if len(per_dataset_missing) > 1 else per_dataset_missing[0]
         missing_views = [view for view in VIEWS if view in common]
     # 覆盖偏薄的视角：有台账记录但页面×状态单元不足，报告必须区分「有记录」与
     # 「已按下限覆盖」——两者混为一谈会把「清点过控件」表述成「已验收该视角」。
-    per_dataset_thin = [set(item["gate"]["gate"].get("thin_views") or []) for item in loaded]
+    per_dataset_thin = [set(item["gate"]["gate"].get("thin_views") or [])
+                        for item in loaded_items]
     thin_views = []
     if per_dataset_thin:
         common_thin = (set.intersection(*per_dataset_thin)
@@ -499,14 +619,14 @@ def build(args):
     # 旧版门禁产物没有 view_cells：此时整列都必须缺席，不能按 0 渲染——「0 个单元」
     # 与「该字段没采」在读者眼里都是 0，会把「有 8 条台账记录」读成「零覆盖」。
     cells_available = False
-    for item in loaded:
+    for item in loaded_items:
         gate = item["gate"]["gate"]
         if "view_cells" in gate:
             cells_available = True
         for view, cells in (gate.get("view_cells") or {}).items():
             view_cells.setdefault(view, set()).update(cells)
     ceilings = []
-    for item in loaded:
+    for item in loaded_items:
         ceiling = item["gate"]["gate"].get("verdict_ceiling")
         if ceiling and ceiling not in ceilings:
             ceilings.append(ceiling)
@@ -548,8 +668,14 @@ def build(args):
     add(f"<h1>{esc(args.title)}</h1>")
     add(f"<p class='sub'>{esc(args.subject)}　·　生成时间 {datetime.now().strftime('%Y-%m-%d %H:%M')}"
         f"　·　被测地址 {esc(records[0].get('page_url', ''))}</p>")
+    if degraded:
+        add("<div class='card' style='border-color:#f0b4b4;background:#fff8f6'>"
+            "<b>阶段性报告（非完整验收报告）</b>"
+            "<p class='sub'>以下关键输入未提供或无法唯一确定，本页结论不完整，不得冒充完整验收报告：</p><ul>"
+            + "".join(f"<li>{esc(reason)}</li>" for reason in degraded)
+            + "</ul></div>")
 
-    ceiling_text = " / ".join(ceilings) if ceilings else "未给出"
+    ceiling_text = " / ".join(ceilings) if ceilings else ("待核实（阶段性报告：缺门禁输入）" if degraded else "未给出")
     headline, headline_note = load_headline(getattr(args, "summary", None))
     adjudication_findings = None
     if getattr(args, "adjudication", None):
@@ -665,11 +791,12 @@ def build(args):
     add("<h3>各数据集的门禁结果</h3><table><tr><th>数据集</th><th>候选数</th><th>待执行</th>"
         "<th>高风险待执行</th><th>缺失视角</th><th>门禁自身结论上限</th></tr>")
     for item in loaded:
-        gate = item["gate"]["gate"]
-        add(f"<tr><td>{esc(item['label'])}</td><td>{esc(item['gate'].get('planned', ''))}</td>"
-            f"<td>{esc(gate.get('ready_pending', ''))}</td><td>{esc(gate.get('ready_high_risk', ''))}</td>"
-            f"<td>{esc('、'.join(gate.get('missing_views') or []) or '无')}</td>"
-            f"<td>{esc(gate.get('verdict_ceiling', ''))}</td></tr>")
+        gate = (item.get("gate") or {}).get("gate") or {}
+        add(f"<tr><td>{esc(item['label'])}</td><td>{esc((item.get('gate') or {}).get('planned', '') if item.get('gate') else '—')}</td>"
+            f"<td>{esc(gate.get('ready_pending', '—' if not item.get('gate') else ''))}</td>"
+            f"<td>{esc(gate.get('ready_high_risk', '—' if not item.get('gate') else ''))}</td>"
+            f"<td>{esc('、'.join(gate.get('missing_views') or []) or ('—' if not item.get('gate') else '无'))}</td>"
+            f"<td>{esc(gate.get('verdict_ceiling', '—' if not item.get('gate') else ''))}</td></tr>")
     add("</table>")
     add("<div class='note'>本表是<b>各数据集门禁自身</b>的判定，不是本页的技术结论上限。"
         "技术结论上限取自台账摘要的 headline（综合各门禁与执行事实），显示在首屏；"
@@ -706,7 +833,10 @@ def build(args):
     if adjudication_findings is not None:
         add(render_adjudication_section(
             adjudication_findings,
-            shots_by_id=shots_by_id if placement == "per_finding" else None))
+            shots_by_id=shots_by_id if placement == "per_finding" else None,
+            evidence_root=getattr(args, "workspace_root", None),
+            link_base=Path(args.output).resolve().parent if getattr(args, "output", None) else None,
+        ))
 
     if audits:
         add("<h2>六、基础无障碍（外部审计）</h2><div class='card'>")
@@ -819,6 +949,10 @@ def main(argv=None):
                         help="截图放置方式：section（默认，集中放在「三、视觉证据」）或 "
                              "per_finding（按截图标题中的条目 ID 内嵌到第五节对应裁决条目详情"
                              "表格正下方，需提供 --adjudication；未匹配条目 ID 的截图仍集中展示）")
+    parser.add_argument("--degraded-reason", action="append", default=[],
+                        help="阶段性报告降级原因（可重复）；提供时允许 --dataset 只给 "
+                             "标注::台账CSV 两段，明确把缺门禁输入标注为非完整报告，不伪造门禁")
+    parser.add_argument("--workspace-root", help="任务工作区根：仅把工作区内真实存在的文件型证据引用渲染为脱敏相对链接")
     parser.add_argument("--note", action="append", default=[], help="本次特有的未测项说明，可多次")
     args = parser.parse_args(argv)
     try:
@@ -832,6 +966,8 @@ def main(argv=None):
                           "bytes": output.stat().st_size,
                           "inline_images": "data:image/png;base64," in document,
                           "adjudication_records": len(adjudication_findings)
+                          if adjudication_findings is not None else None,
+                          "adjudication_summary": sem.summarize_findings(adjudication_findings)["counts"]
                           if adjudication_findings is not None else None},
                          ensure_ascii=False))
         return 0

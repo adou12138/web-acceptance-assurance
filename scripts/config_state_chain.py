@@ -156,7 +156,14 @@ def audit_chain(chain: dict, seen_keys: set) -> dict:
         if f["kind"] == "old_value_conflict":
             f["masked_by_final_success"] = bool(final_save_matched)
 
+    reread_step = steps.get("independent_reread")
     reread = _step_value(chain, "independent_reread")
+    if "independent_reread" in steps and (
+            reread is None or (isinstance(reread_step, dict) and not reread_step.get("evidence"))):
+        findings.append({
+            "kind": "independent_reread_missing",
+            "reason": "独立回读节点存在但缺少取值或证据：不能核对持久化结果，不计一致",
+        })
     if saved is not None and reread is not None and str(saved) != str(reread):
         findings.append({
             "kind": "reread_divergence",
@@ -168,9 +175,27 @@ def audit_chain(chain: dict, seen_keys: set) -> dict:
     state_kinds = chain.get("state_kinds") or {}
     if not isinstance(state_kinds, dict):
         raise UsageError(f"chain {chain_id} 的 state_kinds 必须是对象")
+    not_applicable_kinds = {str(x) for x in (chain.get("not_applicable_state_kinds") or [])}
+    required_kinds = chain.get("required_state_kinds") or chain.get("required_semantics") or []
+    if isinstance(required_kinds, str):
+        required_kinds = [required_kinds]
+    for aspect in required_kinds:
+        aspect = str(aspect)
+        if aspect in not_applicable_kinds:
+            continue
+        if aspect not in state_kinds:
+            findings.append({
+                "kind": "state_kind_missing", "aspect": aspect,
+                "reason": "已声明必需的状态语义区分，但未提供 stated_kind/independent_kind："
+                          "无法核对（不计一致，不臆断）",
+            })
     for aspect, pair in state_kinds.items():
         if not isinstance(pair, dict):
             raise UsageError(f"state_kinds.{aspect} 必须是对象")
+        if aspect in not_applicable_kinds or pair.get("not_applicable") is True \
+                or pair.get("applicable") is False:
+            not_applicable_kinds.add(str(aspect))
+            continue
         stated = pair.get("stated_kind")
         independent = pair.get("independent_kind")
         if stated is None or independent is None:
@@ -195,6 +220,7 @@ def audit_chain(chain: dict, seen_keys: set) -> dict:
         "config_item": item,
         "old_value_consistent": old_value_consistent,
         "final_save_matched": final_save_matched,
+        "not_applicable_state_kinds": sorted(not_applicable_kinds),
         "findings": findings,
     }
 

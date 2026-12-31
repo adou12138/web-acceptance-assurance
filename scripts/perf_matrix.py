@@ -9,9 +9,11 @@
 约束：
 - 阈值表必须给出 source（来源），不允许无出处的阈值。
 - 指标值只能是数字或 null；null 表示未采到，不当 0，也不参与达标判定。
-- 每格判定分两层：overall 只看指标（exceed/partial/pass），conclusion 结合证据。
+- 每格判定分两层：overall 只看指标与证据是否足以支撑通过（exceed/partial/pass/
+  not-judged/unverified），conclusion 结合证据。空指标、全未判、缺证据都不能算通过；
   证据未通过校验（无文件、缺哈希、哈希不符）时 conclusion 一律为"待核实"，
-  指标超标也不得作为已证实结论。
+  指标超标也不得作为已证实结论。摘要另给 matrix_overall 汇总，明确只是单次实验
+  条件格汇总，不是真实人群统计或分位数结论。
 - 同一条件组合只允许出现一次，重复即报错，防止同条件多样本混算。
 - 输出为 UTF-8-sig CSV，父目录需存在，拒绝覆盖；退出码 0 成功、2 数据或工具错误。
 """
@@ -197,9 +199,21 @@ def _cell(raw, label, limits):
     notes = raw.get("notes") or ""
     _text(notes, f"{label}.notes", False)
     measured = evidence["status"] == "verified"
-    if "exceed" in verdicts.values():
+    verdict_values = list(verdicts.values())
+    judged = [v for v in verdict_values if v in {"pass", "exceed"}]
+    if "exceed" in verdict_values:
         overall = "exceed"
-    elif "not-collected" in verdicts.values():
+    elif not verdict_values or not judged:
+        # 空指标、全部未设阈值/全部未达判定条件：不得默认通过。
+        overall = "not-judged"
+    elif not measured:
+        # 指标过了但缺证据：不能算通过；有未采项按部分处理，否则标未证实。
+        if "not-collected" in verdict_values or "not-judged" in verdict_values:
+            overall = "partial"
+        else:
+            overall = "unverified"
+    elif len(judged) != len(verdict_values):
+        # 部分指标未采/未设阈值，不能把已采部分的 pass 读成整格通过。
         overall = "partial"
     else:
         overall = "pass"
@@ -262,21 +276,44 @@ def summarize(data):
         cells.append(item)
     not_collected = sorted({key for item in cells for key, verdict in item["verdicts"].items()
                             if verdict == "not-collected"})
+    exceed_cells = sum(1 for item in cells if item["measured"] and item["overall"] == "exceed")
+    partial_cells = sum(1 for item in cells if item["measured"] and item["overall"] == "partial")
+    pass_cells = sum(1 for item in cells if item["measured"] and item["overall"] == "pass")
+    not_judged_cells = sum(1 for item in cells if item["overall"] == "not-judged")
+    unverified_cells = sum(1 for item in cells if not item["measured"])
+    measured_cells = sum(1 for item in cells if item["measured"])
+    if exceed_cells > 0:
+        matrix_overall = "exceed"
+    elif measured_cells == 0 and not_judged_cells == len(cells):
+        matrix_overall = "not-judged"
+    elif unverified_cells > 0:
+        matrix_overall = "unverified"
+    elif not_judged_cells == measured_cells:
+        matrix_overall = "not-judged"
+    elif pass_cells == measured_cells:
+        matrix_overall = "pass"
+    else:
+        matrix_overall = "partial"
     return {
         "schema_version": SCHEMA_VERSION,
         "context": copy.deepcopy(context),
         "thresholds": thresholds,
         "cells_total": len(cells),
-        "measured_cells": sum(1 for item in cells if item["measured"]),
-        "unverified_cells": sum(1 for item in cells if not item["measured"]),
-        "exceed_cells": sum(1 for item in cells if item["measured"] and item["overall"] == "exceed"),
-        "partial_cells": sum(1 for item in cells if item["measured"] and item["overall"] == "partial"),
-        "pass_cells": sum(1 for item in cells if item["measured"] and item["overall"] == "pass"),
+        "measured_cells": measured_cells,
+        "unverified_cells": unverified_cells,
+        "exceed_cells": exceed_cells,
+        "partial_cells": partial_cells,
+        "pass_cells": pass_cells,
+        "not_judged_cells": not_judged_cells,
+        "matrix_overall": matrix_overall,
+        "matrix_conclusion": ("待核实" if matrix_overall in {"unverified", "not-judged"}
+                              or unverified_cells > 0 else matrix_overall),
         "evidence_states": dict(sorted({state: sum(1 for item in cells if item["evidence_status"] == state)
                                        for state in EVIDENCE_STATES}.items())),
         "not_collected_metrics": not_collected,
         "cells": cells,
         "scope": SCOPE,
+        "statistics_boundary": "单次实验条件格汇总；不构成真实人群/总体统计或分位数结论",
     }
 
 

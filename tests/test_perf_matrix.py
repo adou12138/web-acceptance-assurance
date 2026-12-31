@@ -245,5 +245,62 @@ class PerfMatrixTest(unittest.TestCase):
         self.assertTrue(output.exists())
 
 
+    def test_empty_metrics_and_all_not_judged_never_pass(self):
+        empty = perf_matrix.summarize(payload([cell("M-1", metrics={})]))
+        self.assertEqual(empty["cells"][0]["overall"], "not-judged")
+        self.assertEqual(empty["pass_cells"], 0)
+        self.assertNotEqual(empty["matrix_overall"], "pass")
+        self.assertEqual(empty["matrix_conclusion"], "待核实")
+        # 只设 ttfb_ms 阈值，lcp_ms 有实测但不在阈值表 → not-judged，不得默认通过
+        partial_thresholds = {"ttfb_ms": 800, "source": "lab 单次对比"}
+        unjudged = perf_matrix.summarize(payload([cell("M-2", metrics={"lcp_ms": 799})],
+                                                 thresholds=partial_thresholds))
+        self.assertEqual(unjudged["cells"][0]["verdicts"]["lcp_ms"], "not-judged")
+        self.assertEqual(unjudged["cells"][0]["overall"], "not-judged")
+        self.assertEqual(unjudged["pass_cells"], 0)
+        self.assertEqual(unjudged["not_judged_cells"], 1)
+        self.assertEqual(unjudged["matrix_overall"], "not-judged")
+
+    def test_missing_evidence_pass_metrics_is_unverified_not_pass(self):
+        report = perf_matrix.summarize(payload([cell("M-1")]))
+        row = report["cells"][0]
+        self.assertEqual(row["overall"], "unverified")
+        self.assertEqual(row["conclusion"], "待核实")
+        self.assertEqual(report["pass_cells"], 0)
+        self.assertEqual(report["unverified_cells"], 1)
+        self.assertEqual(report["matrix_overall"], "unverified")
+        self.assertEqual(report["matrix_conclusion"], "待核实")
+        self.assertIn("真实人群", report["statistics_boundary"])
+
+    def test_verified_pass_partial_and_aggregate_counts(self):
+        trace, digest = self.trace()
+        evidence = {"trace_file": str(trace), "sha256": digest}
+        ok = perf_matrix.summarize(payload([
+            cell("M-1", evidence=evidence, metrics={"lcp_ms": 1000, "ttfb_ms": 400})]))
+        self.assertEqual(ok["cells"][0]["overall"], "pass")
+        self.assertEqual(ok["cells"][0]["conclusion"], "pass")
+        self.assertEqual(ok["pass_cells"], 1)
+        self.assertEqual(ok["matrix_overall"], "pass")
+        partial = perf_matrix.summarize(payload([
+            cell("M-2", evidence=evidence, metrics={"lcp_ms": 1000, "cls": None})]))
+        self.assertEqual(partial["cells"][0]["overall"], "partial")
+        self.assertEqual(partial["partial_cells"], 1)
+        self.assertEqual(partial["pass_cells"], 0)
+        self.assertEqual(partial["matrix_overall"], "partial")
+        exceed = perf_matrix.summarize(payload([
+            cell("M-3", evidence=evidence, metrics={"lcp_ms": 4000, "ttfb_ms": 400})]))
+        self.assertEqual(exceed["cells"][0]["overall"], "exceed")
+        self.assertEqual(exceed["exceed_cells"], 1)
+        self.assertEqual(exceed["matrix_overall"], "exceed")
+        self.assertEqual(exceed["matrix_conclusion"], "exceed")
+        # 一格已证实通过 + 一格缺证据 → 汇总不得写成整体通过
+        mixed = perf_matrix.summarize(payload([
+            cell("M-4", evidence=evidence, metrics={"lcp_ms": 1000}),
+            cell("M-5", network="Fast 3G", metrics={"lcp_ms": 1000})]))
+        self.assertEqual(mixed["matrix_overall"], "unverified")
+        self.assertEqual(mixed["pass_cells"], 1)
+        self.assertEqual(mixed["unverified_cells"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

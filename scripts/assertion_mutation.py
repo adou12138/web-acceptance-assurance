@@ -27,6 +27,7 @@
 import argparse
 import hashlib
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -409,6 +410,137 @@ def select_sample(assertions, rate=DEFAULT_SAMPLE_RATE, seed="", weights=None, c
     return ordered[:count]
 
 
+def _sha256_file(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _normalize_evidence_refs(value):
+    """按执行台账既有约定核对本地证据引用：绝对路径、文件存在、可选 sha256 一致。
+
+    返回 (有效引用列表, 问题原因列表)。空引用/相对路径/不存在文件/哈希不符均不构成证据。
+    """
+    if value is None:
+        return [], ["evidence_missing"]
+    items = value if isinstance(value, list) else [value]
+    if not items:
+        return [], ["evidence_missing"]
+    refs, problems = [], []
+    for item in items:
+        expected_sha = None
+        if isinstance(item, str):
+            raw_path = item
+        elif isinstance(item, dict):
+            raw_path = item.get("path") or item.get("file")
+            expected_sha = item.get("sha256")
+        else:
+            raw_path, expected_sha = None, None
+        text = str(raw_path or "").strip()
+        if not text:
+            problems.append("evidence_empty")
+            continue
+        path = Path(text)
+        if not path.is_absolute():
+            problems.append("evidence_not_absolute")
+            continue
+        if not path.is_file():
+            problems.append("evidence_missing_file")
+            continue
+        if path.stat().st_size == 0:
+            problems.append("evidence_empty_file")
+            continue
+        actual_sha = _sha256_file(path)
+        if expected_sha is not None:
+            expected = str(expected_sha).strip()
+            if expected.lower().startswith("sha256:"):
+                expected = expected[7:]
+            if expected.lower() != actual_sha:
+                problems.append("evidence_hash_mismatch")
+                continue
+        refs.append({"path": str(path.resolve()), "sha256": actual_sha})
+    return refs, problems
+
+
+def _observed_value(record):
+    observed = record.get("observed")
+    if isinstance(observed, dict):
+        observed = (observed.get("value") or observed.get("actual")
+                    or observed.get("text") or observed.get("observation"))
+    if isinstance(observed, list):
+        observed = "；".join(str(v) for v in observed if v is not None)
+    return str(observed).strip() if observed is not None else ""
+
+
+def _observed_is_specific(text):
+    """拒绝空壳与仅“保存成功/页面正常”等成功提示；具体差异/实际值才可核对。"""
+    if not text:
+        return False
+    compact = re.sub(r"[\s。.!！]+", "", text.lower())
+    if compact in {"成功", "操作成功", "提交成功", "保存成功", "请求成功", "页面正常",
+                   "正常", "通过", "ok", "success", "passed", "pass"}:
+        return False
+    if re.fullmatch(r"(?:仍?显示|页面|提示|操作|提交|保存|请求|接口|执行)*"
+                    r"[^，,。;；:：]{0,10}(?:成功|正常|通过)", text.strip()):
+        return False
+    return True
+
+
+def _record_evidence_verdict(item, record):
+    """核对一条变异记录能否支持其声明；返回 (ok, reason, evidence_refs, observed)。"""
+    ident = item["id"]
+    for key in ("assertion_id", "target_assertion_id"):
+        if record.get(key) is not None and str(record.get(key)).strip() != ident:
+            return False, f"wrong_object:{key}", [], None
+    if item.get("case_id") and record.get("case_id") is not None \
+            and str(record.get("case_id")).strip() != str(item["case_id"]).strip():
+        return False, "wrong_object:case_id", [], None
+    for key in ("object_id", "object"):
+        if item.get(key) is not None and record.get(key) is not None \
+                and str(item.get(key)).strip() != str(record.get(key)).strip():
+            return False, f"wrong_object:{key}", [], None
+    caught = record.get("caught")
+    matched = record.get("assertion_matched", record.get("observed_matched",
+                                                         record.get("matched")))
+    if isinstance(matched, bool) and matched is caught:
+        # caught=true 表示断言失败；matched 同步为 true 或 caught=false 却 matched=false 均冲突
+        return False, "explicit_conflict:matched", [], None
+    for key in ("observed_matches", "matches_expected"):
+        if record.get(key) is False:
+            return False, f"explicit_conflict:{key}", [], None
+    if record.get("evidence_conflict") is True or record.get("contradicts_claim") is True \
+            or record.get("observed_conflict") is True:
+        return False, "explicit_conflict:declared", [], None
+    outcome = str(record.get("observed_outcome") or record.get("outcome") or "").strip().lower()
+    if caught and outcome in {"survived", "missed", "not_caught", "未检出"}:
+        return False, "explicit_conflict:observed_outcome", [], None
+    if not caught and outcome in {"caught", "killed", "detected", "已检出"}:
+        return False, "explicit_conflict:observed_outcome", [], None
+    observed = _observed_value(record)
+    if not _observed_is_specific(observed):
+        return False, "observed_missing_or_only_success_prompt", [], observed
+    raw_evidence = record.get("evidence")
+    raw_items = raw_evidence if isinstance(raw_evidence, list) else [raw_evidence]
+    expected_obj = (item.get("object_id") or item.get("object")
+                    or record.get("object_id") or record.get("object"))
+    for ref in raw_items:
+        if not isinstance(ref, dict):
+            continue
+        for key in ("assertion_id", "target_assertion_id"):
+            if ref.get(key) is not None and str(ref.get(key)).strip() != ident:
+                return False, f"wrong_object:evidence_{key}", [], observed
+        ref_obj = ref.get("object_id") or ref.get("object")
+        if expected_obj is not None and ref_obj is not None \
+                and str(expected_obj).strip() != str(ref_obj).strip():
+            return False, "wrong_object:evidence_object", [], observed
+    refs, ref_problems = _normalize_evidence_refs(raw_evidence)
+    if ref_problems or not refs:
+        return False, (ref_problems[0] if ref_problems else "evidence_missing"), [], observed
+    return True, None, refs, observed
+
+
 def analyse(assertions, records, rate=DEFAULT_SAMPLE_RATE, min_kill_rate=DEFAULT_MIN_KILL_RATE,
             seed="", context=None):
     if not isinstance(assertions, list) or not assertions:
@@ -444,30 +576,47 @@ def analyse(assertions, records, rate=DEFAULT_SAMPLE_RATE, min_kill_rate=DEFAULT
     weights, weight_sources, conflicts, unresolved = _derive_weight_details(weight_rows, context)
     sample = select_sample(cleaned, rate, seed, weights, context)
     results, killed, survived, missing = [], 0, [], []
+    unverified, unverified_reasons = [], {}
+    claimed_killed = 0
+    evaluated = 0
     for item in sample:
         record = records.get(item["id"])
         if not isinstance(record, dict):
             missing.append(item["id"])
-            results.append({**item, "status": "unverified"})
+            results.append({**item, "status": "unverified",
+                            "reason": "missing_record"})
             continue
         caught = record.get("caught")
         if not isinstance(caught, bool):
             raise ValueError(f"records.{item['id']}.caught 必须为布尔值")
         if not str(record.get("mutation") or "").strip():
             raise ValueError(f"records.{item['id']}.mutation 不能为空（注入要可复现）")
+        evaluated += 1
+        if caught:
+            claimed_killed += 1
+        ok, reason, evidence_refs, observed = _record_evidence_verdict(item, record)
+        claimed_status = "killed" if caught else "survived"
+        if not ok:
+            unverified.append(item["id"])
+            unverified_reasons[item["id"]] = reason
+            results.append({**item, "status": "unverified", "claimed_status": claimed_status,
+                            "reason": reason, "mutation": record["mutation"],
+                            **({"observed": observed} if observed else {})})
+            continue
         if caught:
             killed += 1
-            results.append({**item, "status": "killed",
-                            "mutation": record["mutation"]})
+            results.append({**item, "status": "killed", "mutation": record["mutation"],
+                            "observed": observed, "evidence": evidence_refs})
         else:
             survived.append(item["id"])
-            results.append({**item, "status": "survived",
-                            "mutation": record.get("mutation", "")})
+            results.append({**item, "status": "survived", "mutation": record.get("mutation", ""),
+                            "observed": observed, "evidence": evidence_refs})
 
     unsampled = [item["id"] for item in cleaned
                  if item.get("required", True) and item["id"] not in {s["id"] for s in sample}]
     verified = killed + len(survived)
-    kill_rate = round(killed / verified, 4) if verified else None
+    # 缺证项既不得进入已证实检出分子，也不得被移出分母制造 100%；未提供记录仍单列 missing。
+    kill_rate = round(killed / evaluated, 4) if evaluated else None
 
     gaps = []
     if not sample:
@@ -476,6 +625,11 @@ def analyse(assertions, records, rate=DEFAULT_SAMPLE_RATE, min_kill_rate=DEFAULT
     if missing:
         gaps.append({"code": "assertion_unverified",
                      "message": f"{len(missing)} 条抽中但没做变异验证：{missing[:6]}"})
+    if unverified:
+        detail = "；".join(f"{ident}:{unverified_reasons.get(ident)}" for ident in unverified[:6])
+        gaps.append({"code": "assertion_evidence_unverified",
+                     "message": f"{len(unverified)} 条变异声明缺少可核对证据/对象不符/显式冲突，"
+                                f"不计入已证实检出但保留在分母：{detail}"})
     if survived:
         gaps.append({"code": "assertion_survived_mutation",
                      "message": f"{len(survived)} 条断言在注入已知故障后仍然通过（假绿）："
@@ -485,16 +639,24 @@ def analyse(assertions, records, rate=DEFAULT_SAMPLE_RATE, min_kill_rate=DEFAULT
                      "message": f"杀伤率 {kill_rate} 低于下限 {min_kill_rate}："
                                 "断言不足以支撑「通过」"})
 
+    limitations = []
+    if unverified:
+        limitations.append("存在只给 caught 声明或成功提示/空壳证据的旧格式记录：仅如实披露为未核实，"
+                           "不得据其写「通过」")
     return {
         "total_assertions": len(cleaned),
         "required_assertions": sum(1 for item in cleaned if item.get("required", True)),
         "sample_rate": rate,
         "sampled": len(sample),
         "sampled_ids": [item["id"] for item in sample],
+        "evaluated": evaluated,
         "verified": verified,
+        "claimed_killed": claimed_killed,
         "killed": killed,
         "survived": survived,
         "missing": missing,
+        "unverified": unverified,
+        "unverified_reasons": unverified_reasons,
         "kill_rate": kill_rate,
         "min_kill_rate": min_kill_rate,
         "unsampled_required": unsampled,
@@ -506,9 +668,11 @@ def analyse(assertions, records, rate=DEFAULT_SAMPLE_RATE, min_kill_rate=DEFAULT
         "weight_source_notes": _weight_source_notes(context or {}),
         "results": results,
         "gaps": gaps,
+        "limitations": limitations,
         "verdict_ceiling": "待核实" if gaps else "通过",
         "scope": ("只证明抽样断言会报警，不证明断言覆盖了该覆盖的东西；"
-                  "未抽中的断言标未验证，其支撑的结论不得写「通过」"),
+                  "未抽中的断言标未验证，其支撑的结论不得写「通过」；"
+                  "caught 声明需具体 observed 与可核对本地证据支持，缺证/错对象/冲突声明不进入已证实检出"),
     }
 
 
@@ -535,7 +699,9 @@ def _read_ledger(path):
 def main(argv=None):
     parser = argparse.ArgumentParser(description="断言杀伤率（变异/故障注入验证）")
     parser.add_argument("--assertions", required=True)
-    parser.add_argument("--records", help="验证记录 {断言ID: {mutation, caught}}")
+    parser.add_argument("--records", help="验证记录 {断言ID: {mutation, observed, caught, "
+                                          "evidence(绝对路径/list/{path,sha256})}}；"
+                                          "缺证据/错对象/冲突声明记未核实")
     parser.add_argument("--design", help="可选：case-data，经 TC.scenario_id/path_id 派生 path_type")
     parser.add_argument("--attack-surface",
                         help="可选：attack-surface.json；仅采用 controls/entries 的显式 surf_id+risk")

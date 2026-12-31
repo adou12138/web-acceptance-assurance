@@ -132,6 +132,8 @@ def verify_recovery(block, new_evidence, policy=None):
     if observed_at <= blocked_at:
         problems.append({"kind": "stale_evidence", "detail": "恢复证据不晚于阻塞时间，不是新状态证据"})
     items = {(_text(i.get("condition_id"))): i for i in (evidence.get("items") or []) if isinstance(i, dict)}
+    block_object = _text(block.get("object_id") or block.get("object"))
+    evidence_object = _text(evidence.get("object_id") or evidence.get("object"))
     missing = []
     for i, cond in enumerate(conditions):
         cid = _text(cond.get("id") if isinstance(cond, dict) else cond) or f"COND-{i + 1:02d}"
@@ -143,6 +145,22 @@ def verify_recovery(block, new_evidence, policy=None):
         if not _text(expected) or item.get("observed") != expected or item.get("met") is False:
             problems.append({"kind": "condition_not_met", "condition_id": cid,
                              "detail": "恢复条件须预先声明 expected，且与新 observed 一致"})
+        expected_object = _text(cond.get("object_id") or cond.get("object")) if isinstance(cond, dict) else ""
+        expected_object = expected_object or block_object
+        item_object = _text(item.get("object_id") or item.get("object"))
+        if evidence_object and item_object and evidence_object != item_object:
+            problems.append({"kind": "object_mismatch", "condition_id": cid,
+                             "detail": f"证据顶层对象 {evidence_object!r} 与条件项对象 "
+                                       f"{item_object!r} 不一致，不能确认同一对象"})
+        observed_object = item_object or evidence_object
+        if expected_object:
+            if not observed_object:
+                problems.append({"kind": "object_unverified", "condition_id": cid,
+                                 "detail": "阻塞对象已声明，但恢复证据未声明观察对象，不能确认是否同一对象"})
+            elif observed_object != expected_object:
+                problems.append({"kind": "object_mismatch", "condition_id": cid,
+                                 "detail": f"恢复证据对象 {observed_object!r} 与阻塞对象 "
+                                           f"{expected_object!r} 不一致，不能恢复原任务"})
         if not _text(item.get("observed")) or not _text(item.get("evidence")):
             problems.append({"kind": "evidence_incomplete", "condition_id": cid,
                              "detail": "恢复证据需要观察到的状态与证据两项"})
@@ -167,6 +185,27 @@ def verify_recovery(block, new_evidence, policy=None):
             "note": "恢复后任务回到队列重新执行并采集证据；不得据恢复条件满足直接写通过。"}
 
 
+def new_linked_attempt(workspace, design, context, block, new_evidence, attempt_id,
+                       case_id, intended_action, policy=None):
+    """恢复条件经新证据验证通过后，才追加一条关联新尝试（不覆盖旧尝试/旧事件）。
+
+    verify_recovery 不通过时直接拒绝；BEGIN 写入 resumed_from=<被阻塞任务/尝试>，
+    仍只是待执行，不写 PASS。若旧尝试未收尾，execution_ledger.begin 自身会拒绝，
+    必须先经独立读回收尾。
+    """
+    res = verify_recovery(block, new_evidence, policy)
+    if not res.get("recovered"):
+        raise ValueError("阻塞恢复条件未满足，拒绝新建尝试：" + "；".join(
+            str(p.get("detail") or p.get("kind")) for p in res.get("problems") or []))
+    import execution_ledger as el
+    ref = str(block.get("attempt_id") or block.get("task_id") or "").strip()
+    if not ref:
+        raise ValueError("block 缺少可关联的 task_id/attempt_id")
+    event = el.begin(workspace, design, context, attempt_id, case_id, intended_action,
+                     resumed_from=ref)
+    return {"verification": res, "event": event, "resumed_from": ref, "auto_pass": False}
+
+
 def recovery_condition(block, new_evidence, policy=None):
     """产出 task_pool 可消费的恢复条件载荷：仅把原任务重新排队，不写通过。"""
     res = verify_recovery(block, new_evidence, policy)
@@ -176,7 +215,11 @@ def recovery_condition(block, new_evidence, policy=None):
     evidence_text = "；".join(f"{_text(i.get('condition_id'))}:{_text(i.get('observed'))}" for i in rows) or None
     return {"recovered": res["recovered"], "auto_pass": False, "problems": res["problems"],
             "recovery_condition": {"condition": "；".join(conditions), "verified": res["recovered"],
-                                   "evidence": evidence_text},
+                                   "evidence": evidence_text,
+                                   "observed_at": (new_evidence or {}).get("observed_at")
+                                   if isinstance(new_evidence, dict) else None,
+                                   "object": (_text(block.get("object_id") or block.get("object"))
+                                              or None)},
             "note": "verified=true 只表示可重新排队；任务仍需实际执行并回写证据。"}
 
 

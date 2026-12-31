@@ -368,6 +368,14 @@ class AssertionMutation(unittest.TestCase):
         self.m = load("assertion_mutation")
         self.assertions = [{"id": f"AS-{i:02d}", "case_id": "TC-1", "check": f"断言{i}",
                             "required": True} for i in range(1, 11)]
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.ev = Path(self.tmp.name) / "mutation-observed.txt"
+        self.ev.write_text("注入故障后实际读到异常值，断言未通过", encoding="utf-8")
+
+    def _rec(self, caught=True):
+        return {"mutation": "注入故障", "observed": "注入后实际页面显示异常值，断言失败",
+                "caught": caught, "evidence": str(self.ev)}
 
     def test_sampling_is_hash_based_not_chosen(self):
         """抽样由哈希决定：否则会专挑容易验证的断言，等于自证。"""
@@ -470,7 +478,7 @@ class AssertionMutation(unittest.TestCase):
                      "required": True, "oracle_source": "self_attested"}
         ledger = [{"kind": "FINISH", "attempt_id": "ATT-12", "case_id": "TC-12",
                    "oracle_source": "independent"}]
-        records = {"AS-12": {"mutation": "注入", "caught": True}}
+        records = {"AS-12": self._rec()}
         result = self.m.analyse([assertion], records, 1.0, context={"ledger": ledger})
         self.assertEqual(result["weights"]["AS-12"], 1)
         conflict = next(c for c in result["weight_conflicts"]
@@ -499,13 +507,14 @@ class AssertionMutation(unittest.TestCase):
         assertion = {"id": "AS-14", "case_id": "TC-14", "check": "检查",
                      "required": True, "adv_id": "ADV-14", "surf_id": "SURF-14",
                      "oracle_ref": "ORC-14", "attempt_id": "ATT-14"}
-        records = {"AS-14": {"mutation": "注入", "caught": True}}
+        records = {"AS-14": self._rec()}
         plain = self.m.analyse([assertion], records, 1.0)
         enriched = self.m.analyse([assertion], records, 1.0,
                                   context={"plan": {"surfaces": [], "obligations": []}})
         self.assertEqual(plain["results"], enriched["results"])
         self.assertEqual(set(enriched["results"][0]),
-                         {"id", "case_id", "check", "required", "status", "mutation"})
+                         {"id", "case_id", "check", "required", "status", "mutation",
+                          "observed", "evidence"})
 
     def test_attack_surface_uses_only_explicit_surf_id_and_risk(self):
         rows = [
@@ -655,7 +664,7 @@ class AssertionMutation(unittest.TestCase):
         assertions[0].update(path_type="permission", surface_risk="high")
         sample = self.m.select_sample(assertions, 1.0,
                                       weights=self.m.derive_weights(assertions)[0])
-        records = {a["id"]: {"mutation": "注入", "caught": True} for a in sample}
+        records = {a["id"]: self._rec() for a in sample}
         result = self.m.analyse(assertions, records, 1.0)
         self.assertTrue(result["weighted"])
         self.assertEqual(result["weights"]["AS-01"], 5)  # 1+2+2
@@ -664,15 +673,15 @@ class AssertionMutation(unittest.TestCase):
 
     def test_survived_mutation_means_false_green(self):
         sample = self.m.select_sample(self.assertions, 1.0)
-        records = {a["id"]: {"mutation": "注入故障", "caught": True} for a in sample}
-        records[sample[0]["id"]] = {"mutation": "注入故障", "caught": False}
+        records = {a["id"]: self._rec() for a in sample}
+        records[sample[0]["id"]] = self._rec(caught=False)
         result = self.m.analyse(self.assertions, records, 1.0)
         self.assertIn("assertion_survived_mutation", [g["code"] for g in result["gaps"]])
         self.assertEqual(result["survived"], [sample[0]["id"]])
 
     def test_full_kill_rate_passes(self):
         sample = self.m.select_sample(self.assertions, 1.0)
-        records = {a["id"]: {"mutation": "注入故障", "caught": True} for a in sample}
+        records = {a["id"]: self._rec() for a in sample}
         result = self.m.analyse(self.assertions, records, 1.0)
         self.assertEqual(result["kill_rate"], 1.0)
         self.assertEqual(result["gaps"], [])
@@ -690,7 +699,7 @@ class AssertionMutation(unittest.TestCase):
 
     def test_unsampled_required_are_disclosed(self):
         sample = self.m.select_sample(self.assertions, 0.5)
-        records = {a["id"]: {"mutation": "注入", "caught": True} for a in sample}
+        records = {a["id"]: self._rec() for a in sample}
         result = self.m.analyse(self.assertions, records, 0.5)
         self.assertEqual(len(result["unsampled_required"]), 5)
         self.assertIn("不得写「通过」", result["scope"])

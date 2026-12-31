@@ -112,7 +112,10 @@ def _reuse_meta(source):
 
 
 def _coverage_entries(matrix):
-    """coverage_matrix 缺口 → uncovered。L4 探索层不计（missing_layers 只含 L1-L3）。"""
+    """coverage_matrix 缺口 → uncovered。L4 探索层不计（missing_layers 只含 L1-L3）。
+
+    结构化 attribute 显式透传给路由建议；不因 reason 文案中性而丢失属性事实。
+    """
     if not matrix:
         return []
     out = []
@@ -120,19 +123,20 @@ def _coverage_entries(matrix):
         out.append(_entry("uncovered", "coverage", "missing_layer", lid,
                           f"覆盖层 {lid} 未达见证要求"))
     for gap in matrix.get("gaps") or []:
+        attr_extra = {"attribute": gap.get("attribute")} if gap.get("attribute") is not None else {}
         if gap.get("state") in {"deferred", "insufficient_evidence"}:
             # 已登记为"未确认"的登记缺口不进真缺口，归未确认（避免两类混账）
             out.append(_entry("unconfirmed", "coverage", gap.get("kind") or "registered_gap",
                               gap.get("target"), gap.get("reason"),
                               layer=gap.get("layer"), registered_gap_id=gap.get("gap_id"),
-                              **_reuse_meta(gap)))
+                              **attr_extra, **_reuse_meta(gap)))
         else:
             out.append(_entry("uncovered", "coverage", gap.get("kind") or "gap",
                               gap.get("target"), gap.get("reason"),
                               layer=gap.get("layer"),
                               next_action=gap.get("next_action"),
                               deadline=gap.get("deadline"),
-                              **_reuse_meta(gap)))
+                              **attr_extra, **_reuse_meta(gap)))
     return out
 
 
@@ -1078,7 +1082,7 @@ UI_EVIDENCE_ATTRIBUTES = {"visual", "usability", "accessibility", "compatibility
                           "performance", "content"}
 UI_EVIDENCE_KINDS = {"ui_quality_gap"}
 UI_EXPLORATION_VIEWS = {"界面样式", "交互易用性", "基础无障碍", "性能"}
-SERVER_EVIDENCE_KINDS = {"server_gap"}
+SERVER_EVIDENCE_KINDS = {"server_gap", "api_gap", "api_contract_gap"}
 UI_EVIDENCE_KEYWORDS = ("界面", "样式", "视觉", "响应式", "断点", "视口", "键盘", "焦点",
                         "对比度", "触控", "无障碍", "可访问", "溢出", "排版", "动效", "首响",
                         "布局", "截断", "文案", "易用", "交互", "兼容", "首屏", "CLS",
@@ -1203,8 +1207,11 @@ def _routing_decision(entry):
     if (str(entry.get("source_gate") or "") == "exploration"
             and kind == "missing_view" and target in UI_EXPLORATION_VIEWS):
         return "ui_quality", "structured"
-    if attr == "security" or kind in SERVER_EVIDENCE_KINDS:
+    if attr in {"security", "api", "server"} or kind in SERVER_EVIDENCE_KINDS:
         return "server_side", "structured"
+    if attr:
+        # 已有结构化属性但不属于视觉/服务端：不得仅因文案含“界面/UI”等词一律转专项。
+        return "general", "fallback_main_judgment"
     ui_hits = sum(1 for k in UI_EVIDENCE_KEYWORDS if k in text)
     server_hits = sum(1 for k in SERVER_EVIDENCE_KEYWORDS if k in text)
     if ui_hits > server_hits:

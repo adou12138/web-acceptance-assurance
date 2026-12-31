@@ -65,7 +65,7 @@ COVERAGE_SCHEMA = "attack-coverage/1"
 # v4：M1 证据等级门禁——ATK「未命中」新增 verified_by/attempt_id/evidence 字段；
 # 推演/走读判「未命中」且影响面属功能/数据/权限时须解释或复打；practical 未命中
 # 须挂 E1 执行记录或落盘证据。同一份台账在 v3 与 v4 下可能得到不同 verdict_ceiling。
-TOOL_VERSION = "8"  # v1.57.1：绕径 PASS 须引用同面用户路径复测，方不压档
+TOOL_VERSION = "9"  # v1.62：首个失效后保留未覆盖方向的独立验证线索（披露，不压档）
 
 # 路径类型：positive 表示"确认功能可用"，其余全部是攻击维度（非正向）。
 ATTACK_PATH_TYPES = (
@@ -1164,7 +1164,17 @@ def analyse(records, density_threshold=DEFAULT_DENSITY_THRESHOLD,
         if direction in ("both", "n/a"):
             continue
         bucket = per_surf.get(surf)
-        if not bucket or not bucket["records"] or bucket["broken"]:
+        if not bucket or not bucket["records"]:
+            continue
+        if bucket["broken"]:
+            # 首个失败不是停止追查的理由：未覆盖/相反方向仍作为独立高价值线索保留披露。
+            notices.append({
+                "code": "direction_complement_unverified",
+                "surface": surf, "declared_direction": direction,
+                "message": (f"风险面 {surf} 已出现首个失效（broken），但声明的单方向"
+                            f"（{direction}）之外的其他独立验证方向仍未覆盖："
+                            "保留补测线索，不因已有一次失败停止检查；不设每条配比义务"),
+            })
             continue
         direction_single_held.append({"surface": surf, "direction": direction,
                                       "records": bucket["records"],

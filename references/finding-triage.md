@@ -38,7 +38,9 @@ raw → triaged → accepted / rejected / unresolved
 - 检查是否保留首败、是否重复计数（同事件被多候选引用）、是否存在未解决的竞争假设；
 - 复核结果写入现有 `finding-reviews` 记录（`finding_id`/`verdict`/`reviewer`/`rationale`），**不另建评审真相库**。
 
-**阶段与分账边界**：S2 只留观察事实（位置、状态、可见差异、任务影响线索、证据引用），不预判类别；S3 才按 `classification` 与五类归属裁定。体验建议单列并写位置、观察、影响、修改建议与验证方法，不计入已证实缺陷数；遮挡导致无法操作等有依据的失败按缺陷或客观异常处理，不得降为建议。同根因多处表现按显式 `root_key`/`defect_ref` 归组只计一次并保留影响范围，不按文案相似合并。
+**阶段与分账边界**：S2 只留观察事实（位置、状态、可见差异、任务影响线索、证据引用），不预判类别；S3 才按 `classification`（固定五类，不自造新分类）与展示语义裁定。非缺陷不等于丢弃：`not_a_defect` 中有 `observed_*` 依据、观察、`evidence_refs` 且有用户影响（`impact`）的**有证据体验问题**，即使不构成缺陷也单列为**体验建议**（建议/验证方法缺失标“未提供”，不降为排除项）；有建议但缺影响或事实依据不足的留作**风险（待补证）**并写明缺什么；显式 `preference_only:true` 或 `disposition:preference` 的纯偏好才排除；其余需求/环境/步骤问题沿用原分类。展示字段 `location/observation/basis/impact/suggestion/priority/verification_method/evidence_refs` 从正式 complete 校验到 HTML/门面/manifest 保持一致，缺项如实标"未提供"不编造；建议与风险都不计入确认缺陷、不影响验收结论，也不重复列入非缺陷表。遮挡导致无法操作等有依据的失败按缺陷或客观异常处理，不得降为建议。同根因多处表现按显式 `root_key`/`defect_ref` 归组只计一次并保留影响范围，不按文案相似合并。
+
+**规则-读回与异步终态裁决（LH-OBJECTIVE-01 二轮）**：明确适用规则（`applicable=true`、原文/来源、无歧义/冲突、可比较预期）与同对象/字段/版本范围独立读回（`independent=true`、有证据）矛盾时，用 `observation_review.adjudicate_rule_readback` 裁决为 `confirmed_conflict` 并带 `rule_readback` 证据；规则歧义、证据不足、范围/独立性不足、规则冲突或读回冲突只返回 `pending_counter_evidence` 与反证动作，不盲升，`phase_gate.check_adjudications` 拒绝未证实的缺陷升级。异步查询/操作未等到同一 `operation_id` 终态前，旧结果不可判失败；超时无终态记待核实；仅终态失败（或终态成功后旧结果覆盖终态/结果不符）可判失败；固定睡眠与重复写为无效证据（`async_query.py` + `scan-collection`/`phase_gate` 校验）。
 
 ## 聚类与最小化
 

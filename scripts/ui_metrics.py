@@ -11,10 +11,13 @@
   背景必须声明来源；图片 / 渐变 / 未知背景一律 not_evaluable（见下方纪律）。
 - 1.4.11 非文本对比度 AA：界面组件与图形对象（控件边界、图标、焦点指示）≥ 3:1。
 - 2.5.8 目标尺寸（最低）AA：可点击区域 ≥ 24×24 CSS px。
-  该条有四个例外，全部实现：Inline（位于句子中）、Spacing（24px 圆不相交）、
+  该条五个例外全部实现：Inline（位于句子中）、Spacing（24px 圆不相交）、
+  Equivalent（同页存在达 24×24、同功能且可用的等价目标，须有验证记录）、
   User-agent control（尺寸由浏览器决定）、Essential（尺寸对功能必要）。
-  命中任一例外 → advisory（记录风险），不判 AA 失败。
-  2.5.5（增强）AAA 与主流移动平台建议为 44×44；本脚本按**建议档**输出，不冒充 AA 失败。
+  例外状态三值：命中(met)/明确不成立(not_met)/未知(unknown)。命中任一 → advisory；
+  全不成立才判 fail；只要有一项未知或等价证据不足 → pending_evidence 待补证，
+  不误判失败也不误报通过。等价不能用同名或裸 true 布尔直接认定。
+  2.5.5（增强）AAA 与主流移动平台建议为 44×44；本脚本按**建议档**输出，不冒充 AA 失败；pass/advisory 结果同时标注 AA 与 AAA 两层。
 - 1.4.12 文本间距 AA：**判定对象是"用户覆盖样式后是否丢失内容"**，不是页面默认行高。
   做法：分别记录覆盖前后被裁剪的元素数，仅当覆盖后新增裁剪才判失败。
   覆盖项 = 行高 1.5 倍、段距 2 倍、字距 0.12 倍、词距 0.16 倍。
@@ -64,8 +67,16 @@ FONT_SIZE_ADVISORY_PX = 12.0    # 无 WCAG 下限，属可读性建议档
 REFLOW_VIEWPORT_PX = 320.0      # WCAG 1.4.10
 TARGET_SPACING_DIAMETER = 24.0  # 2.5.8 Spacing 例外所用的圆直径
 
-# 2.5.8 四个例外；任一命中即不判 AA 失败
-TARGET_EXCEPTIONS = ("inline_in_text", "spacing_clear", "ua_controlled", "essential")
+# 2.5.8 五个例外；任一命中即不判 AA 失败。未知 ≠ 不成立，不能直接判失败。
+TARGET_EXCEPTIONS = ("spacing_clear", "equivalent_control", "inline_in_text",
+                     "ua_controlled", "essential")
+TARGET_EXCEPTION_LABELS = {
+    "spacing_clear": "Spacing（24px 间距圆不相交）",
+    "equivalent_control": "Equivalent（同页等价目标）",
+    "inline_in_text": "Inline（位于句子文本中）",
+    "ua_controlled": "User Agent Control（浏览器控件）",
+    "essential": "Essential（尺寸对功能必要）",
+}
 
 CONTRAST_KINDS = ("text_normal", "text_large", "ui_component", "focus_indicator")
 KINDS = CONTRAST_KINDS + ("target", "text_spacing_override", "text_spacing", "reflow")
@@ -262,37 +273,93 @@ def _check_contrast(record, kind):
     return _result(record, "pass" if ok else "fail", standard, measured, threshold, note)
 
 
+def _exception_state(record, name):
+    """返回 (state, detail)：met / not_met / unknown。
+
+    unknown 表示没有测或证据不足以排除该例外——按「不能排除即待补证据」处理，
+    既不当作失败也不当作通过。Equivalent 只接受结构化验证记录，裸布尔 true 不算。
+    """
+    raw = record.get(name)
+    if name == "equivalent_control":
+        if raw is None:
+            return "unknown", None
+        if raw is False:
+            return "not_met", None
+        if raw is True:
+            return "unknown", ("仅布尔 equivalent_control=true 不能认定等价：需提供 {target, "
+                               "same_page, same_function, target_meets_min, usable, verification}")
+        if isinstance(raw, dict):
+            flags = [raw.get("same_page"), raw.get("same_function"),
+                     raw.get("target_meets_min"), raw.get("usable")]
+            if any(v is False for v in flags):
+                return "not_met", "等价目标验证有一项为否（同页/同功能/达 24×24/可用）"
+            target = str(raw.get("target") or raw.get("ref") or "").strip()
+            verification = str(raw.get("verification") or raw.get("verified_by") or "").strip()
+            if all(v is True for v in flags) and target and verification:
+                return "met", {"target": target, "verification": verification,
+                               "same_page": True, "same_function": True,
+                               "target_meets_min": True, "usable": True}
+            return "unknown", ("等价目标证据不完整：须同时证实同页、同功能、等效目标达 24×24 且可用，"
+                               "并写明 target 与 verification（实际点击/键盘可达等验证方法与结果）")
+        return "unknown", "equivalent_control 格式无效：需 false 或结构化验证对象"
+    if raw is True:
+        return "met", None
+    if raw is False:
+        return "not_met", None
+    return "unknown", None
+
+
 def _check_target(record):
     width, height = record.get("target_width_px"), record.get("target_height_px")
     if not isinstance(width, (int, float)) or not isinstance(height, (int, float)):
         return _result(record, "not_evaluable", "WCAG 2.2 2.5.8 AA", None, TARGET_MIN_AA,
                        "缺 target_width_px/target_height_px")
     smallest = min(width, height)
-    measured = {"width_px": width, "height_px": height}
+    measured = {"width_px": width, "height_px": height,
+                "wcag_22_aa_pass": smallest >= TARGET_MIN_AA,
+                "wcag_25_aaa_pass": smallest >= TARGET_COMFORT}
     if smallest >= TARGET_COMFORT:
         return _result(record, "pass", "WCAG 2.2 2.5.8 AA（目标尺寸最低）", measured,
-                       TARGET_MIN_AA)
+                       TARGET_MIN_AA, "AA(24×24) 与 AAA/建议档 2.5.5(44×44) 均满足")
     if smallest >= TARGET_MIN_AA:
         return _result(record, "advisory", "WCAG 2.5.5 AAA / 移动平台建议 44×44",
                        measured, TARGET_COMFORT,
-                       "达 AA 但低于建议档：密集列表与触摸场景易误触")
+                       "AA(2.5.8 24×24) 通过；AAA/建议档 2.5.5(44×44) 未达：密集列表与触摸场景易误触")
 
-    # 欠尺寸：必须先走 2.5.8 的四个例外，否则会把"合规"全判成失败（实测 6/6 误报）
-    hit = [name for name in TARGET_EXCEPTIONS if record.get(name) is True]
+    # 欠尺寸：必须逐项走 2.5.8 的五个例外，未知不能当作不成立直接判失败。
+    states = {}
+    details = {}
+    reasons = []
+    for name in TARGET_EXCEPTIONS:
+        state, detail = _exception_state(record, name)
+        states[name] = state
+        if detail:
+            details[name] = detail
+            if state == "unknown":
+                reasons.append(f"{name}: {detail}")
+    hit = [name for name in TARGET_EXCEPTIONS if states[name] == "met"]
+    unknown = [name for name in TARGET_EXCEPTIONS if states[name] == "unknown"]
     measured["exceptions"] = hit
+    measured["exception_states"] = states
+    if details:
+        measured["exception_details"] = details
     if hit:
+        labels = "/".join(hit)
+        measured["wcag_22_aa_pass"] = True
         return _result(record, "advisory", "WCAG 2.2 2.5.8 AA（命中例外）", measured,
                        TARGET_MIN_AA,
-                       f"欠 {TARGET_MIN_AA:g}×{TARGET_MIN_AA:g} 但命中例外 {'/'.join(hit)}，"
+                       f"欠 {TARGET_MIN_AA:g}×{TARGET_MIN_AA:g} 但命中例外 {labels}，"
                        "不判 AA 失败；密集/触摸场景仍属可用性风险，保留为建议")
-    # 例外字段全缺 = 没做例外判定，不能凭尺寸直接定论
-    if record.get("spacing_clear") is None and not any(
-            record.get(name) is not None for name in TARGET_EXCEPTIONS):
-        return _result(record, "pending_evidence", "WCAG 2.2 2.5.8 AA", measured,
-                       TARGET_MIN_AA,
-                       "欠尺寸但未做例外判定（需 spacing_clear：24px 圆是否与相邻目标相交）")
+    if unknown:
+        detail = "；".join(reasons) if reasons else "；".join(
+            f"{name}=未知" for name in unknown)
+        measured["wcag_22_aa_pass"] = None
+        return _result(record, "pending_evidence", "WCAG 2.2 2.5.8 AA（例外未判定完整）",
+                       measured, TARGET_MIN_AA,
+                       "欠尺寸；不能排除以下例外（未知不等于不成立），先补证据再定论："
+                       + detail)
     return _result(record, "fail", "WCAG 2.2 2.5.8 AA（目标尺寸最低）", measured, TARGET_MIN_AA,
-                   "欠尺寸且未命中任何例外")
+                   "欠尺寸且五个例外均明确不成立（未命中任何例外）")
 
 
 def _check_spacing_override(record):
@@ -431,6 +498,7 @@ def evaluate(records, rulings=None):
             "target_min_aa": TARGET_MIN_AA,
             "target_comfort": TARGET_COMFORT,
             "target_spacing_diameter": TARGET_SPACING_DIAMETER,
+            "target_exceptions": list(TARGET_EXCEPTIONS),
             "line_height_min": LINE_HEIGHT_MIN,
             "letter_spacing_em": LETTER_SPACING_EM,
             "word_spacing_em": WORD_SPACING_EM,

@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "web-acceptance-assurance",
-  "version": "2.13.3",
+  "version": "2.13.4",
   "description": "砺衡测试：Web 验收保障专家（自主测试、证据裁决、三阶段流程）",
   "extensions": {
     "com.liheng.workbuddy": {

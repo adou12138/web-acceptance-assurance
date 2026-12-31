@@ -114,12 +114,18 @@ def build_skeleton(review, flow_kind):
         errors.append("requirements 非空数组缺失")
     if not isinstance(feats, list) or not feats:
         errors.append("features 非空数组缺失")
+    elif not any(isinstance(f, dict) and f.get("feature_id") for f in feats):
+        errors.append("features 缺少 schema 要求的 feature_id 字段（发现 id 等旧/错字段名；"
+                      "请按 requirement-review/references/review-result.schema.json 使用 feature_id/module_code）")
     if not isinstance(acs, list) or not acs:
         errors.append("acceptance 非空数组缺失")
     if not isinstance(mods, list) or not mods:
         errors.append("modules 非空数组缺失")
+    elif not any(isinstance(m, dict) and m.get("module_code") for m in mods):
+        errors.append("modules 缺少 schema 要求的 module_code 字段（发现 code 等旧/错字段名；"
+                      "请按 review-result.schema.json 修正，且 module_code 需与 features[].module_code 一致）")
     if errors:
-        _fail("；".join(errors) + "。请先运行 requirement-review 的 review_check.py")
+        _fail("；".join(errors) + "。请先运行 requirement-review 的 review_check.py / 按 schema 修正")
 
     blocked_fps = {str(r.get("feature_id")) for r in blocking
                    if isinstance(r, dict) and _question_open(r)}

@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 import argparse
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -352,10 +353,19 @@ def summarize_pool(pool, ready_limit=20):
         key = str(task.get("disposition") or "unknown")
         dispositions[key] = dispositions.get(key, 0) + 1
     ready_ids = [str(t.get("id")) for t in tasks if t.get("disposition") == "ready"]
-    attention = [{"id": t.get("id"), "disposition": t.get("disposition"), "reason": t.get("reason")}
-                 for t in tasks
-                 if t.get("disposition") in ("blocked", "prepare", "approval_required", "review")
-                 or t.get("needs_reconcile") is True]
+    attention = []
+    for t in tasks:
+        if not (t.get("disposition") in ("blocked", "prepare", "approval_required", "review")
+                or t.get("needs_reconcile") is True):
+            continue
+        row = {"id": t.get("id"), "disposition": t.get("disposition"), "reason": t.get("reason")}
+        if isinstance(t.get("followup"), dict):
+            f = t["followup"]
+            row["followup"] = {k: f.get(k) for k in (
+                "clue_id", "object", "record_id", "version", "kinds", "missing_sides",
+                "readonly_check", "status", "executable_readonly", "blocked_reason",
+                "auto_pass", "requires_human_adjudication", "evidence_fingerprint") if k in f}
+        attention.append(row)
     shown = ready_ids[:limit]
     audit = pool.get("audit") if isinstance(pool.get("audit"), dict) else None
     return {
@@ -848,14 +858,30 @@ def build_task_pool(formal_cases=None, exploration_report=None, candidates=None,
                 recovered = False
                 if precondition and isinstance(precondition.get("verified"), bool):
                     recovered = precondition["verified"]
-                recovered = recovered and row.get('side_effect_pending') is False and bool(precondition.get('condition') and precondition.get('evidence'))
+                object_mismatch = bool(
+                    isinstance(precondition, dict)
+                    and precondition.get("object") is not None
+                    and row.get("object") is not None
+                    and str(precondition.get("object")).strip() != str(row.get("object")).strip())
+                recovered = (recovered and not object_mismatch
+                             and row.get('side_effect_pending') is False
+                             and bool(precondition.get('condition') and precondition.get('evidence')))
                 tasks.append({"id": ident, "source": "recovery",
                               "title": row.get("action", ident),
                               "disposition": "ready" if recovered else "blocked",
                               "status": "pending",
+                              "object": row.get("object"),
+                              "requires_write": row.get("requires_write"),
+                              "side_effect_pending": row.get("side_effect_pending"),
                               "recovery": rec,
                               "precondition": precondition.get("condition") if isinstance(precondition, dict) else row.get("recovery_condition"),
-                              "reason": "阻塞恢复条件已验证满足，重新进入队列" if recovered else "恢复条件未验证或未满足，保持阻塞"})
+                              "recovery_evidence": (precondition.get("evidence")
+                                                    if isinstance(precondition, dict) else None),
+                              "reason": ("阻塞恢复条件已验证满足，重新进入队列（仍需实测，不等于通过）"
+                                         if recovered else
+                                         ("恢复条件对象与阻塞对象不一致，保持阻塞"
+                                          if object_mismatch else
+                                          "恢复条件未验证或未满足，保持阻塞"))})
     formal_by_id = {str(r.get('id')): r for r in _rows((formal_cases or {}).get('testcases'))}
     for task in tasks:
         if task['source'] not in ('formal', 'exploration'):
@@ -909,8 +935,43 @@ def check_candidates(candidates, ready_ids=()):
     return {"checked": len(candidates), "problems": problems, "ok": not problems, "ids": sorted(x for x in ids if x)}
 
 
-def resume_pool(cases, report, candidates, auth, workspace, context, observations, rules):
-    """只派生业务待办。每次从当前设计、事件链和观察重算，不签发授权。"""
+def _readonly_followup_action(kind):
+    base_kind = str(kind or "")
+    for suffix in ("_binding_unverified", "_version_mismatch", "_cross_layer"):
+        if base_kind.endswith(suffix):
+            base_kind = base_kind[:-len(suffix)]
+            break
+    mapping = {
+        "saved_shown": "只读重新打开同一对象同版本的保存详情/页面显示，比对同一字段；不写入",
+        "reread": "只读独立重新读取同一对象同版本的持久化值，与保存结果比对；不写入",
+        "page_consistency": "只读打开同对象另一页面/入口核对同一字段，保持同版本同记录；不写入",
+        "before_after": "只读核对同对象操作前后快照或持久化读回，确认实际变化方向；不写入",
+        "actual_expected": "只读核对需求依据原文与同一对象实际取值，区分预期缺失与实现差异；不写入",
+        "observed_anomaly_unverified": "只读复现同一对象同一操作并采集页面/入口证据；不写入",
+        "missing_required_semantic": "只读补取声明的必需语义/缺失侧事实，不推断未观察层；不写入",
+    }
+    return mapping.get(base_kind, "只读核对同一对象、同版本、同记录的缺失侧事实或对照；不写入")
+
+
+def _followup_clue_id(object_ref, record_ref, version, kinds, missing_sides):
+    raw = "|".join([str(object_ref or ""), str(record_ref or ""), str(version or ""),
+                    ",".join(sorted(str(k) for k in kinds)),
+                    ",".join(sorted(str(m) for m in missing_sides))])
+    return "FOLLOWUP-" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+
+
+def _followup_fingerprint(payload):
+    text = json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def resume_pool(cases, report, candidates, auth, workspace, context, observations, rules,
+                live_attempts=None, previous_followups=None):
+    """只派生业务待办。每次从当前设计、事件链和观察重算，不签发授权。
+
+    live_attempts 仅在调用方能证明对应尝试仍由存活进程持有写锁时传入；未传时
+    未收尾尝试一律按 result_unknown 处理（禁止重放），不得按日志时间猜测存活。
+    """
     import execution_ledger as ledger
     from observation_review import review
     if 'execution_status' in cases:
@@ -933,6 +994,9 @@ def resume_pool(cases, report, candidates, auth, workspace, context, observation
         elif ident not in summary['ready']:
             task.update(disposition='blocked', reason=result['status'])
     seen = set()
+    followup_by_id = {}
+    followup_order = []
+    clean_observations = []
     for obs in observations:
         oid = obs['id']
         if not oid or oid in seen:
@@ -940,23 +1004,176 @@ def resume_pool(cases, report, candidates, auth, workspace, context, observation
         seen.add(oid)
         rule = rules.get(oid, {})
         actual = obs.get('actual', obs.get('observed_behavior', obs.get('observed')))
-        facts = {k:obs[k] for k in ('saved','reread','before','after','shown','page_a','page_b','anomaly') if k in obs}
-        facts.update({k:rule[k] for k in ('expected','reference','basis','expect_change') if k in rule})
-        facts.update(id=oid, actual=actual, evidence=obs.get('evidence_paths') or obs.get('evidence'))
+        fact_keys = ('saved', 'reread', 'before', 'after', 'shown', 'page_a', 'page_b',
+                     'anomaly', 'object', 'object_id', 'record_id', 'answer_id', 'version',
+                     'layer', 'cross_layer', 'required_comparisons', 'comparisons_required',
+                     'checks', 'declared_comparisons', 'expect_consistency', 'require_reread',
+                     'require_saved_shown', 'require_page_consistency', 'require_expected',
+                     'not_applicable_comparisons', 'comparisons_not_applicable',
+                     'required_semantics', 'required_facts')
+        facts = {k: obs[k] for k in fact_keys if k in obs}
+        facts.update({k: rule[k] for k in ('expected', 'reference', 'basis', 'expect_change')
+                      if k in rule})
+        evidence_value = obs.get('evidence_paths') or obs.get('evidence')
+        facts.update(id=oid, actual=actual, evidence=evidence_value)
         check = review([facts])
-        reasons = [r['kind'] for r in check['findings'] + check['pending_confirmation']]
+        reasons = [r.get('kind') for r in check['findings'] + check['pending_confirmation']
+                   if r.get('kind')]
+        for r in check['not_checked']:
+            if r.get('kind') and r['kind'] not in reasons:
+                reasons.append(r['kind'])
         if not facts['evidence'] or actual is None or check['not_checked']:
             reasons.append('补取观察或判据')
         if not rule.get('basis') or 'expected' not in rule:
             reasons.append('独立复核业务预期')
         if obs.get('lead') or obs.get('blind_spot'):
             reasons.append('追查原始线索或盲区')
-        if reasons:
-            pool['tasks'].append(dict(id='review:'+oid, source='observation', disposition='review',
-                case_id=obs.get('case_id'), reason=reasons, evidence=facts['evidence'],
-                next_action='核实同一对象、入口与判据，必要时补登记关联场景'))
+        obj_ref = obs.get('object') or obs.get('object_id') or rule.get('object')
+        record_ref = obs.get('record_id') or obs.get('answer_id')
+        version = obs.get('version')
+        if not reasons:
+            clean_observations.append({"object": obj_ref, "object_id": obs.get('object_id'),
+                                       "record_id": record_ref, "version": version,
+                                       "evidence": evidence_value})
+            continue
+        clue_kinds = []
+        missing_sides = []
+        for entry in (check['findings'] + check['pending_confirmation']
+                      + check['not_checked']):
+            kind = entry.get('kind')
+            if kind and kind not in clue_kinds:
+                clue_kinds.append(kind)
+            for side in entry.get('missing_sides') or []:
+                if side not in missing_sides:
+                    missing_sides.append(side)
+        if not clue_kinds:
+            clue_kinds = ['needs_readonly_verification']
+        clue_id = _followup_clue_id(obj_ref, record_ref, version, clue_kinds, missing_sides)
+        readonly_action = _readonly_followup_action(clue_kinds[0])
+        policy = auth if isinstance(auth, dict) else {}
+        ctx = context if isinstance(context, dict) else {}
+        env = obs.get('environment') or policy.get('environment') or ctx.get('environment')
+        role = obs.get('role') or policy.get('role')
+        if not role:
+            roles = ctx.get('role_scope') or ctx.get('roles')
+            if isinstance(roles, list) and roles:
+                role = roles[0]
+        operation = {"object": obj_ref or oid, "action": readonly_action,
+                     "requires_write": False, "environment": env, "role": role}
+        auth_decision = classify_authorization(operation, policy)
+        budget_exhausted = bool(obs.get('budget_exhausted') or ctx.get('budget_exhausted'))
+        side_pending = obs.get('side_effect_pending') is True
+        result_unknown = obs.get('result_unknown') is True or side_pending
+        write_unknown = (obs.get('write_unknown') is True
+                         or str(obs.get('write_state') or '').lower() == 'unknown')
+        if auth_decision.get('decision') != 'allowed':
+            clue_status, block_reason = 'approval_required', auth_decision.get('reason')
+        elif side_pending or result_unknown or write_unknown:
+            clue_status = 'blocked'
+            block_reason = '存在结果未知/未核副作用/写属性未知：先核实状态，不直接重放'
+        elif budget_exhausted:
+            clue_status, block_reason = 'blocked', '预算耗尽：保留线索与下一步，不继续执行'
+        else:
+            clue_status, block_reason = 'ready_readonly', None
+        ev_list = evidence_value if isinstance(evidence_value, list) else (
+            [evidence_value] if evidence_value else [])
+        initial_evidence = obs.get('initial_evidence') or ev_list
+        new_evidence = obs.get('new_evidence') or (ev_list if obs.get('is_followup') else [])
+        fp_payload = {"facts": {k: v for k, v in facts.items() if k != 'id'},
+                      "evidence": evidence_value}
+        fingerprint = _followup_fingerprint(fp_payload)
+        clue = {
+            "clue_id": clue_id, "object": obj_ref, "object_id": obs.get('object_id'),
+            "record_id": record_ref, "version": version, "observation_id": oid,
+            "observation_ids": [oid], "kinds": clue_kinds,
+            "missing_sides": sorted(set(missing_sides)),
+            "readonly_check": readonly_action, "requires_write": False,
+            "auto_pass": False, "requires_human_adjudication": True,
+            "authorization": auth_decision, "status": clue_status,
+            "executable_readonly": clue_status == 'ready_readonly',
+            "blocked_reason": block_reason, "evidence_fingerprint": fingerprint,
+            "initial_evidence": initial_evidence, "new_evidence": new_evidence,
+            "evidence_history": list(obs.get('evidence_history') or []),
+            "updated": False,
+        }
+        if clue_id in followup_by_id:
+            existing = followup_by_id[clue_id]
+            if existing["evidence_fingerprint"] == fingerprint:
+                existing["observation_ids"].append(oid)
+            else:
+                # 同一线索仅在新证据/新事实到达时更新，并保留旧证据指纹
+                existing["evidence_history"].append({
+                    "fingerprint": existing["evidence_fingerprint"],
+                    "evidence": existing.get("new_evidence") or existing.get("initial_evidence")})
+                existing["kinds"] = clue_kinds
+                existing["missing_sides"] = clue["missing_sides"]
+                existing["new_evidence"] = new_evidence or ev_list
+                existing["evidence_fingerprint"] = fingerprint
+                existing["status"] = clue_status
+                existing["executable_readonly"] = clue_status == 'ready_readonly'
+                existing["blocked_reason"] = block_reason
+                existing["authorization"] = auth_decision
+                existing["updated"] = True
+            continue
+        followup_by_id[clue_id] = clue
+        followup_order.append(clue_id)
+        task = dict(id='review:'+oid, source='observation', disposition='review',
+                    case_id=obs.get('case_id'), reason=reasons, evidence=facts['evidence'],
+                    object=obj_ref, entry=obs.get('entry'), operation=readonly_action,
+                    expected=rule.get('expected'), authorization=auth_decision,
+                    requires_write=False, side_effect_pending=obs.get('side_effect_pending'),
+                    next_action=readonly_action, followup=clue)
+        task['permit'] = classify_permit(task)
+        pool['tasks'].append(task)
     if set(rules)-seen:
         raise ValueError('判据存在未绑定观察')
+    previous_list = previous_followups if isinstance(previous_followups, list) else []
+    resolved_followups, not_reobserved = [], []
+    for prior in previous_list:
+        if not isinstance(prior, dict):
+            continue
+        cid = prior.get('clue_id')
+        if cid in followup_by_id:
+            current = followup_by_id[cid]
+            if prior.get('evidence_fingerprint') and prior['evidence_fingerprint'] != current['evidence_fingerprint']:
+                current["updated"] = True
+                if not current["initial_evidence"]:
+                    current["initial_evidence"] = prior.get("initial_evidence") or prior.get("new_evidence") or []
+                current["evidence_history"].append({
+                    "fingerprint": prior.get("evidence_fingerprint"),
+                    "evidence": prior.get("new_evidence") or prior.get("initial_evidence")})
+            elif prior.get('evidence_fingerprint') == current['evidence_fingerprint']:
+                current["updated"] = False
+                current["deduplicated_from_previous"] = True
+            continue
+        def _same_scope(clean, prior):
+            """只有同对象标识/记录/版本的新观察才允许关闭旧线索；缺绑定或错对象保持未解决。"""
+            def norm(value):
+                text = str(value).strip() if value is not None else ""
+                return text or None
+            if not any(norm(prior.get(key)) for key in ("object_id", "record_id",
+                                                        "answer_id")):
+                return False
+            if norm(prior.get("version")) != norm(clean.get("version")):
+                return False
+            for key in ("object", "object_id", "record_id", "answer_id"):
+                expected = norm(prior.get(key))
+                if expected is not None and expected != norm(clean.get(key)):
+                    return False
+            return True
+
+        matched_clean = [c for c in clean_observations if _same_scope(c, prior)]
+        if matched_clean:
+            resolved_followups.append({
+                "clue_id": cid, "status": "resolved", "object": prior.get("object"),
+                "record_id": prior.get("record_id"), "version": prior.get("version"),
+                "previous_evidence": prior.get("new_evidence") or prior.get("initial_evidence"),
+                "counter_evidence": matched_clean[0].get("evidence"),
+                "reason": "新证据下同对象/同版本观察一致，原复核线索关闭；不代表产品通过",
+            })
+        else:
+            not_reobserved.append({**prior, "status": "not_reobserved_open",
+                                   "reason": "本轮未重观察或重观察仍有缺项，原线索保持未解决"})
     # 未决操作只拦住相关任务（自身或同一业务对象），其他独立任务继续，不局部阻塞拖停全部测试。
     pending_objects = {_text(t.get("object")) for t in pool['tasks']
                        if t['id'] in pending and _text(t.get("object"))}
@@ -971,12 +1188,23 @@ def resume_pool(cases, report, candidates, auth, workspace, context, observation
                 blocked_local.append(task['id'])
     for task in pool['tasks']:
         if task['source'] == 'formal' and task['id'] in summary['outcomes']:
-            task['recovery'] = classify_recovery(summary['outcomes'][task['id']])
+            task['recovery'] = classify_recovery(summary['outcomes'][task['id']],
+                                                 live_attempts or ())
     from collections import Counter
     counts = Counter(t['disposition'] for t in pool['tasks'])
+    recovery_states = {}
+    for task in pool['tasks']:
+        state = (task.get('recovery') or {}).get('state')
+        if state:
+            recovery_states.setdefault(state, []).append(task['id'])
     pool.update(counts=dict(counts), ready_count=counts['ready'], needs_reconcile=sorted(pending),
                 round_id=summary['round_id'], retest_candidates=summary['retest_candidates'],
-                observations_checked=len(seen), verdict_ceiling=summary['verdict_ceiling'])
+                observations_checked=len(seen), verdict_ceiling=summary['verdict_ceiling'],
+                recovery_states=recovery_states,
+                followups=[followup_by_id[cid] for cid in followup_order],
+                resolved_followups=resolved_followups,
+                not_reobserved_followups=not_reobserved,
+                writer_lock=ledger._writer_lock_state(workspace))
     return pool
 
 

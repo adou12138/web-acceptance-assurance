@@ -31,6 +31,56 @@
 - **沿用既有链路**：`observation_bridge → closed_loop → task_pool → 宿主操作 → execution_ledger → followup` 按各脚本实际输入输出对接，不假定互相自动喂数据；已有适配直接复用。每个新观察关联已有对象、任务标识与证据；已有正式尝试不得用 `collection_to_ledger` 重复生成；观察截断只补读相关区域；一个动作的多条业务断言分别留结果。
 - **StepwiseExecutor/CLI 事实边界**：`stepwise next` 每次从 state 文件恢复任务快照，`next_step` 只按 `self.tasks` 重算许可，跨进程调用不会自动读取外部对象状态、前置条件或权限变化；CLI 也没有把新事实带入下一步的更新入口（跨进程核对：修改 state 内 `precondition.satisfied=false` 仍返回 `authorized/ready`，只有 `result_unknown` 等状态才触发 `permit_changed`；正常路径下外部事实变化对 `next` 不可见）。因此宿主必须在每个 `next` 步骤实际执行前自行核对最新对象、前置条件、权限与对象变化；发现变化立即暂停当前步骤、保留未执行项，走既有任务池/重新规划入口按新事实重排，不静默覆盖旧记录、不把快照当实时凭据。这只是逐步执行安全网，不得宣称实时中断已接通；默认关闭的批量优化不是必经路径。
 
+### 执行阶段安全并发（LH-PARALLEL-01）
+
+第二阶段等待独立业务动作（外部生成、异步任务、慢加载）时，可在**同一已授权批次**内推进无关已授权任务，不增加确认节点。单主控、多条受限执行线：宿主提供真实动作，脚本只做确定性冲突检查、派发与收回，不让通用程序猜业务语义。
+
+- **入口**：`scripts/exploration_runner.py` 的 `execute_batch(batch, bindings, perform, *, capacity=1, on_result=None, evidence_root=None, timeout=None)`；实现位于 `scripts/parallel_execution.py`（`run_ready`）。`batch` 为 `build_batch_plan()` 生成的可执行批次（对象只取 `batches[0]`，不从 `blocked_with_recovery` 或 `bindings` 扩充范围），也可直接传当前批次条目 ID 列表。`execute_batch` 不得自动跨批次、跨阶段或在失败中重放写操作。
+- **bindings（按真实条目 ID 的本轮临时信息，不改原用例/台账 schema）**：`authorized`（严格 bool，明确授权）、`side_effect`（`readonly`/`write`）、`isolation`（`true` 已确认独立上下文/存储/会话；`false` 或缺省=隔离未知）、`resources`（完整资源键集合，规范化 NFKC/去空白/大小写折叠后按集合交集判冲突，账号、会话、对象、租户共享配额、证据输出等任一共享单键都不得重叠）、`depends_on`（本批次依赖 ID）、`write_scope`（写操作必填；每项按 resource 同口径规范化后作为资源标识键，合并进占用、冲突与冻结集合；与 `resources` 共享同一冲突判定，写写同目标、写范围与读取资源交叉都不得重叠；含非法/空键含混杂在合法键中一律拒绝执行，不静默丢弃；主控仍须主动声明完整 `resources`）。缺授权、非法布尔、未知副作用、写作用域不明确一律不执行；授权明确的只读但隔离未知只能独占串行。重复 ID 在任何动作前拒绝；未知依赖、环、前置失败不执行后继。逐项结果带 `resources`、`write_scope` 与合并后的 `conflict_keys` 供追溯。
+- **容量**：默认 `capacity=1` 串行。只在宿主确认具备多路隔离上下文（如独立 Chromium context/驱动，而非同一页面驱动）、授权额度与剩余预算允许时主动传入更大容量（取各上限中的小值），不要求用户指定。只有单页能力时保持串行。
+- **perform / on_result 契约**：`perform(entry_id, binding, evidence_dir)` 是宿主可信回调，在工作线程内独立创建并销毁自己的 Playwright 驱动/浏览器上下文，禁止跨线程共享同步 Playwright 对象；返回 `{"status": "completed"|"failed", "item_id": entry_id, ...}`（`completed` 只表示动作真实完成、结果已知，不等价于验证通过；不写 verdict/PASS/FAIL 裁决）。异常、未知返回、超时不会自动重试或伪装成功；写入结果不明或出现 `side_effect_pending`/`result_unknown` 时冻结冲突资源并触发安全联锁停机。证据按条目分目录（`evidence_root/<条目ID>`，已存在拒绝复用/覆盖），结果必须携带等于当前条目 ID 的 `item_id`（缺 `item_id` 按 `rejected/identity_missing` 拒绝，绝不释放依赖后继；带 `entry_id` 时也必须一致），`evidence_id` 错配/重复覆盖会被拒绝。`on_result(record)` 只在主线程按真实完成顺序串行调用，负责按原票据/预算/台账规则处理证据；返回 `{"stop": true, "reason": "..."}` 可请求停派（在途排空后在途结果仍收回，未派发项记 `not_executed`）。主控不得从 worker 写共享台账、阶段状态或裁决。宿主动作自身必须设置有限超时；`timeout` 触发后只停派并冻结资源，仍等待已提交线程真实结束后才返回。
+- **等待外部动作时**：保留原对象占用（资源键不释放），只推进无冲突的无关任务；回收后重新检查原对象状态，不靠固定等待或盲重放。新发现由主控在 `on_result` 中调整后续任务并发出停派信号；未收齐不收尾。不新增审批、比例门禁、固定分工或强制逐条填表。
+
+最小可运行示例（宿主把 `perform` 换成真实浏览器动作；真实双隔离 Chromium + 双回环服务完整验收见 `tests/test_parallel_execution.py::test_real_two_chromium_contexts_overlap_causal_order_and_isolation`）：
+
+```python
+from pathlib import Path
+from exploration_runner import execute_batch
+
+def perform(item_id, binding, evidence_dir):
+    out = Path(evidence_dir) / f"{item_id}.json"
+    out.write_text('{"item_id": "%s"}' % item_id, encoding="utf-8")
+    return {"status": "completed", "item_id": item_id, "evidence": [str(out)]}
+
+plan = {"schema": "batch-plan/1", "batches": [["EXP-1", "EXP-2"]]}
+bindings = {
+    "EXP-1": {"authorized": True, "side_effect": "readonly", "isolation": True,
+              "resources": ["account:alice", "tenant:acme", "evidence:run-1"], "depends_on": []},
+    "EXP-2": {"authorized": True, "side_effect": "readonly", "isolation": True,
+              "resources": ["account:bob", "tenant:acme2", "evidence:run-2"], "depends_on": []},
+}
+summary = execute_batch(plan, bindings, perform, capacity=2,
+                        evidence_root="/tmp/lh-evidence",
+                        on_result=lambda rec: print("主线程收回", rec["item_id"], rec["status"]))
+```
+
+范围与局限：仅承诺本地宿主可显式调用的受限并发与主流程接入；不宣称任意宿主自动并行、真实业务站已提速、现有任务会自动切换，或多会话共享写入安全。普通宿主没有并发能力仍按原串行批次执行。
+
+### 断点接续与等待期推进（LH-USABILITY-01）
+
+- **等待不等于停摆**：外部生成、异步任务、慢加载等待期间，先在同一已授权批次内推进无冲突的独立可做项（`parallel_execution.run_ready` / `exploration_runner.execute_batch`）；保留原对象占用与资源冻结，不重置预算、不释放未知写入占用的资源键。独立可做项先推进与受阻项核对并行不悖。
+- **统一恢复视图（真实 CLI 入口）**：`scripts/execution_ledger.py resume <workspace/runs/轮次> <design.json> <context.json> [--summary <ledger-summary.json>] [--phase-state <phase-state.json>] [--delivery-manifest <final/delivery-manifest.json>]` 只从可信台账派生，不追加/改写事件、不清锁、不凭日志时间猜进程退出。输出明确区分 `active`（写锁进程仍存活且有未收尾尝试）、`unknown`（有 BEGIN 无 FINISH，写入/回执未知，禁止直接重放）、`executable`（`ready` 中可独立推进）、`blocked`（需先核对受阻依据与最新恢复证据）、`done`（PASS/FAIL/SKIPPED 既有终态不重复执行）、`pending_finalize`（已 FINISH 但摘要未写/过期、报告未生成或交付未登记）。`next_actions` 先列独立可做项，再列独立读回/恢复验证/收尾；重复查询结果稳定、事件数不变。真实任务摘要若落任务根而非 `runs/<轮次>/`，用 `--summary <任务根>/ledger-summary.json` 显式指定；库 API `execution_ledger.resume_view(...)` 仍保留。
+- **未知写入先独立读回**：回执丢失时不得重发写请求；先用独立通道读回对象当前状态并存证，确认已生效则据回执为原尝试补 `FINISH`（`finish`），确认未生效且具备阻塞解除证据时才经 `blockage_recovery.new_linked_attempt` 新建带 `resumed_from` 的关联尝试（该动作当前仍是 Python API，无独立 CLI）。受阻恢复必须满足 `verify_recovery`（恢复证据晚于阻塞时间、副作用未决为 false、条件匹配），恢复只重排不等于通过（`auto_pass=false`）。
+- **崩溃收尾不重放（真实 CLI 入口）**：最后一次 FINISH 后进程退出、摘要未写或过期时，运行 `python scripts/execution_ledger.py finalize <workspace/runs/轮次> <design.json> <context.json> [--summary-out <ledger-summary.json>] [--phase-state <phase-state.json>] [--delivery-manifest <final/delivery-manifest.json>]`；它只从事件重算并原子写摘要，事件数不变，摘要已一致时返回 `changed=false`/`already_finalized=true` 且不重写；不触碰报告、交付清单或阶段状态。报告生成后阶段登记前退出，由 `resume` 报 `delivery_unregistered`（或 `report_missing`），收尾走原 `phase_gate.complete` / 既有登记入口，不重复渲染或重签。库 API `execution_ledger.finalize_summary(...)` 仍保留。
+- **集合转换只追加**：`collection_to_ledger.adapt(..., force=True)` 恢复时不再删除旧目录；已有合法台账只跳过已 FINISH 的记录、补写半途尝试，`replayed=0`、`already_converted_skipped` 披露跳过项；设计/上下文不兼容或目录损坏时拒绝覆盖。
+- **并发重启恢复**：`execute_batch(..., resume_log=<路径>)` / `run_ready` 将终态与未决写入快照原子落盘。重启后复用原绑定签名、已完成/失败结果与冻结键；已完成项不重跑，unknown 写入不重放且保持冻结，原安全联锁（halt/stop_dispatch）优先；绑定变化标 `resume_binding_mismatch` 并停机，不借旧完成状态。预算仍由 `budget-consumption.json`/`loop-state.json` 累计，不因重启清零。
+
+### 现场体验与过程区分（LH-USABILITY-01）
+
+- **现场异常驱动反证与下一步**：出现与预期不符的现场现象时，先保留第一现场与操作前状态，列出可区分的解释，选择影响最小的真实观察或反证动作，再决定追查/换入口/保留未决/停止；每个异常都带具体下一步，不只抱怨现象。`exploration_state._next_actions` 会排序 `linked_fail`/`recheck`/`fail_candidates`，`exploration_runner review-strategy` 会给出 `anomaly_untraced` 信号，但现场异常仍需宿主手工登记证据并串联到下一动作，脚本不自动构造反证动作或驱动浏览器执行。
+- **待处理线索自动带入**：观察/候选/待复核条目由既有桥接链进入待办与下一步输出（`observation_bridge → task_pool → execution_ledger → followup`）；`task_pool.resume_pool` 会把外部传入的 observations 归一为 `review:<id>` 通用待办，但不自动读取/喂入新观察，宿主仍需显式传入或经桥接落盘；未复核线索只作待办，不直接计缺陷。
+- **脚本预置动作与模型临场发现分开报告**：报告/日志分别列「脚本按计划预置执行的动作」与「执行中模型根据观察新发现并追加的动作/线索」，避免把脚本固定流程算作探索能力，也避免把模型临场发现混成预置覆盖。
+
 ## 候选展开、变体与回灌（见 discovery-capabilities）
 
 探索调度在"清单可执行项（ordered）"之外，还有两类机械候选生成端与一条回灌链，统一登记于 `discovery-capabilities.md`：
@@ -155,6 +205,8 @@ CSV派生“界面样式”“交互易用性”“基础无障碍”“功能�
 - `observed.network[].status:500` 这类取值是**可观测事实**，不是裁决字段；但 `severity`/`verdict`/`conclusion`/`classification`/`root_cause` 等裁决字段**不得出现在记录的任何嵌套层**（含 `observed`/`lead` 的值内部）——`scan_collection_records` **迭代遍历完整子树**（`judgement_key_nested`；不做深度截断，对象身份去重只防循环引用；12 层深嵌套与循环引用用例已锁定），只扫顶层绕不过去（测试 `test_nested_severity_in_observed_is_rejected` 锁定）。
 - `collected` 状态必须有非空 `evidence_paths`（`no_evidence` 违规）；DOM/截图路径与 `observed.dom/screenshot` 重复是允许的，但 `evidence_paths` 仍须显式列出（校验器读这一项）。`observation_to_lead.py` 新增可选 `--action-type`、`--target-ref`、`--before`、`--after`；CLI 的后两者为 JSON **对象字符串**（`convert` 也接受字典），可含 `page_url`/`role`/`client_state`，转换器不额外校验其内部键。四者缺失任一仍保留已采集事实与候选，但 `collection_state=partial`（`scan-collection` 不接受 `incomplete`），并在 `missing_fields` 与 `blind_spot` 披露；补齐后才可为 `collected`。旧调用不传这些参数不会被拒绝，但产物不再冒充完整动作链。`collection_notice` 固定说明空结果仅代表本动作窗口已返回事实，不等于无异常或全页面覆盖。
 - 「网络失败→是否缺陷」不在采集层判定，交裁决阶段；预期校验失败（4xx 表单校验、取消请求、轮询）保留为观察，不自动升级为缺陷；5xx/未捕获异常可作高优先级候选，仍需裁决核 `observed_*`。
+- **异步查询/操作（LH-OBJECTIVE-01 二轮）**：采集记录可在 `observed.async_trace` 记录轨迹；页面等待用 `scripts/async_query_wait.js` 的 `AsyncQueryWait.runOnce({trigger, read, operationId, timeoutMs})`——只调用一次 `trigger`（禁重复写），用 `requestAnimationFrame` 检查同 `operation_id` 终态与截止时间（禁固定睡眠）。轨迹 `async_trace` 至少含 `operation_id`、`wait.method=condition_wait`、`wait.timeout_ms`、`wait.elapsed_ms`、`write`/`attempts`、`events[]`（`request_started`/`response`/`ui`/`action`，带 `operation_id`、`status`、`result`、`at_ms`）与 `ui.displayed_result`；`python scripts/async_query.py --input trace.json` 确定性判读：等待中旧结果→`pending_wait`（不判失败），超时无终态→`pending_verification`（待核实），终态失败→`failed`，终态成功且页面与同操作结果一致→`settled_success`/`settled_no_change`，乱序旧响应晚到但页面保持终态→`out_of_order` 忽略，旧结果覆盖终态→`failed`；固定睡眠/重复写→`invalid`。`scan-collection` 对固定睡眠/重复写阻断，超时只出 notice；缺陷条目带 `async_trace` 未到终态不得按缺陷交付。
+- **规则-读回裁决**：明确适用规则与同范围独立读回矛盾交 `observation_review.py rule-readback`/`adjudicate_rule_readback`；规则须 `applicable=true`、有原文/来源/预期且无歧义/冲突，读回须 `independent=true`、scope 同对象/字段/版本且有 evidence。满足才 `confirmed_conflict`；歧义、证据不足、范围/独立性不足、规则或读回冲突返回 `pending_counter_evidence` 与 `counter_evidence` 反证动作，不盲升；缺陷条目带 `rule_readback` 未证实升级被 `phase_gate` 拒签。
 - 动作前安装观察钩子（复用 `skills/figma-ui-parity/scripts/node/run_journeys.cjs` 的 `page.addInitScript` 前置注入），避免把交互前的异常计入动作后观察；无法前置安装时记 `blind_spot`。
 - 观察钩子采集带**增量游标**（`__vpObs.lastRead`，`collect` 返回 `sinceLastRead`/`cursor`）：台账与 OBS-ACT- 记录只对 `sinceLastRead` 入账，重复采集同一事件不重复计数——游标随页面生命周期归零，跨页应逐动作采集而非跨页累积（spike 001 实证，本地方案留存，不入库）。
 - **旧产物只有累计 findings（无 `windowFindings` 字段）且有 finding 可归属时**，转换（`observation_to_lead.py`）在记录 `blind_spot` 披露「窗口归属待核对」——回退累计视图不静默当作本窗口新增（受控试点 2026-11-30 实测缺口后修复）。
@@ -221,7 +273,7 @@ options可含`expectedOrigin`（精确http/https origin，不能含路径、查�
 - 网络与CPU各取两档（如Slow 4G与Fast 3G、1倍与4倍降速），与视口组合成矩阵；每组条件只采集一次，避免同条件多样本混算。冷缓存加载标cold，交互型标warm。
 - 加载型与交互型分开读数：加载型读LCP及其分解、FCP、CLS；交互型读INP，且必须先不刷新开录、真实操作、再停录。
 - 每格必须保留原始追踪文件与SHA-256。阈值必须写明来源（如Core Web Vitals良好线），没有出处的阈值不得用于判定。
-- 用 `scripts/perf_matrix.py` 汇总：`python perf_matrix.py <矩阵数据.json> --output <新矩阵.csv>`。工具校验指标值只能是非负数字或null、同条件不重复、每格证据哈希可核验，导出UTF-8-sig CSV。指标判定（`overall`）与结论（`conclusion`）分开：证据未通过哈希校验时结论一律“待核实”，指标超标也不得作为已证实结论。
+- 用 `scripts/perf_matrix.py` 汇总：`python perf_matrix.py <矩阵数据.json> --output <新矩阵.csv>`。工具校验指标值只能是非负数字或null、同条件不重复、每格证据哈希可核验，导出UTF-8-sig CSV。指标判定（`overall`）与结论（`conclusion`）分开：空指标/全未判为 `not-judged`，缺证据的达标指标为 `unverified`（结论待核实），部分未采为 `partial`，全部有证据且达标才是 `pass`——缺证据不能算通过；摘要给 `matrix_overall`/`matrix_conclusion`/`statistics_boundary`，明确只是单次实验条件格汇总，不是真实人群统计或分位数结论；证据未通过哈希校验时结论一律“待核实”，指标超标也不得作为已证实结论。
 - 移动端还需检查文档是否声明 `width=device-width`；缺少时移动浏览器会按默认布局视口渲染再整体缩放，矩阵里的移动格数据必须同时注明这一点。
 
 矩阵结论只覆盖所列条件组合。同一页面在8格加载中全部达标、却在交互格超出INP阈值是常见结果，说明只测加载会漏掉交互问题；报告须按条件分别陈述，不合并成一句“性能通过”。
@@ -305,6 +357,8 @@ python scripts/render_report_html.py --output <新的报告.html> \
 数字全部来自台账与采集结果，不做手工改写；截图以base64内联，保证单文件搬移到别处仍能看图；输出拒绝覆盖，输入缺失即报错退出2，不产半成品。多数据集时同一记录按ID合并视角，缺失视角取各数据集的交集，单个数据集的缺口仍在门禁表逐行可见。
 
 HTML是阅读视图，不是数据源：台账CSV与采集JSON仍是唯一事实，报告不替代它们，也不因渲染成功而构成验收通过。面向用户的数据结果仍交付CSV。
+
+**统一交付自动收尾（LH-USABILITY-01）**：完整验收走 `phase_gate.py complete <state> --phase adjudicate` 时，无需人工补跑渲染命令——`phase_gate` 自动调用 `delivery_bundle.build(..., explore_report=True)`。自动映射只用本任务确定路径与已登记产物（`01-plan/`、`02-execute/`、`03-adjudicate/` 与轮次目录；禁止全盘递归猜最新/借相邻旧任务文件）：本轮用例 + 合法 `ledger-summary` + 裁决 `findings` + 覆盖门禁（若存在唯一合法门禁）→ 已有结果 CSV 优先；无生产者则由用例与 summary 确定性派生并标注来源。**统一裁决输入与确认口径**：显式 `--findings` 与自动发现共用同一选择器（`delivery_bundle.select_findings`），必须指向同一份文件；缺输入/显式与自动冲突/E2 或非法分类/未达确认条件的缺陷均拒绝签发，`complete` 报错并保持阶段 `in_progress` 可重试，不放行旁路。报告分账语义固定：确认缺陷（E1 且页面实测+四要素）、体验建议（有影响+事实支撑，单列不计缺陷）、风险待补证（依据不足，单列不计缺陷）、纯偏好排除；位置/观察/依据/影响/建议/优先级/验证方法/证据引用贯穿 HTML、门面与 manifest，首屏计数与明细一致并经报告对账核验，不把建议计入缺陷或影响验收。输入缺失门禁时仍复用 `render_report_html.py` 并通过 `--degraded-reason` 生成显著标注「阶段性报告（非完整验收报告）」的 HTML，不伪造门禁；空文件/错误版本/多候选冲突/与上游数字不一致则拒绝正式签发并记 `report_rejected` 缺口。生成后核验文件可读、标题/用例 ID/裁决分账计数与证据引用/记录总数确实落盘，报告摘要哈希写入 manifest，来源在报告生成后变化会被 `verify` 标为过期。生成技术失败保持阶段 `in_progress` 可重试，不更新 done、不用旧文件冒充。手工 `--dataset` 仍兼容，但与本轮自动发现结果表/门禁冲突时拒绝正式签发；旧 manifest 缺新分账字段仍可校验，不误拒合法旧交付。
 
 截图证据先落盘归档再引用。宿主常限制可写目录：只允许写入受控目录（例如系统临时目录）而拒绝工作区路径时，先写入被允许的目录，再复制到证据目录并核对文件大小与SHA-256；也可直接写入证据目录。复制后的文件才是归档证据，临时目录里的原文件不算交付物。
 
