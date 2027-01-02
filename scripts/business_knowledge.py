@@ -258,6 +258,1017 @@ def _merge_item_extras(row, item):
         dst.append(dict(sig))
 
 
+_INVARIANTS_SCHEMA = "business-invariants/1"
+_INV_GENERIC_CHECKABLE = ("回读 source_refs 原文核对本次适用条件",)
+_INV_ADJACENT_KEYS = ("adjacent_object", "adjacent_objects", "linked_object", "linked_objects",
+                      "neighbor_object", "neighbor_objects", "related_object", "related_objects")
+
+
+def _inv_text(value):
+    return str(value or "").strip()
+
+
+def _inv_condition_is_encoded_scope(text):
+    """识别知识增强适配层把 scope 拼成的 condition（如 platform=PC；role=创建者），不当作显式条件。"""
+    parts = [p.strip() for p in str(text or "").split("；") if p.strip()]
+    return bool(parts) and all(re.match(r"^[A-Za-z_][A-Za-z0-9_]*\s*=\s*.+$", p) for p in parts)
+
+
+def _inv_scope(item):
+    """只收显式范围（scope 与顶层 condition/role/terminal），缺失保持缺失，不替调用者补默认值。"""
+    sc = {}
+    raw = item.get("scope") if isinstance(item.get("scope"), dict) else {}
+    for k, v in raw.items():
+        if v not in (None, "") and str(v).strip():
+            sc[str(k)] = str(v).strip()
+    for sig in (item.get("knowledge_signals") or []):
+        ssc = sig.get("scope") if isinstance(sig, dict) and isinstance(sig.get("scope"), dict) else {}
+        for k, v in ssc.items():
+            if k not in sc and v not in (None, "") and str(v).strip():
+                sc[str(k)] = str(v).strip()
+    for k in ("condition", "role", "terminal"):
+        v = item.get(k)
+        if v in (None, "") or not str(v).strip():
+            continue
+        if k == "condition" and _inv_condition_is_encoded_scope(v):
+            continue
+        if (k == "terminal" and "terminal" not in sc and "platform" in sc
+                and str(sc.get("platform")).strip() == str(v).strip()):
+            continue
+        sc[k] = str(v).strip()
+    if ("terminal" not in sc and "platform" not in sc
+            and item.get("platform") not in (None, "") and str(item.get("platform")).strip()):
+        sc["terminal"] = str(item.get("platform")).strip()
+    return sc
+
+
+def _inv_scope_text(sc):
+    if not sc:
+        return "未显式限定角色/条件（须保持同一角色和条件，不得跨角色/条件拼接）"
+    labels = {"role": "角色", "condition": "条件", "terminal": "终端/平台"}
+    parts = []
+    for k in ("role", "condition", "terminal"):
+        if k in sc:
+            parts.append(labels[k] + "=" + str(sc[k]))
+    for k in sorted(sc):
+        if k not in labels:
+            parts.append(str(k) + "=" + str(sc[k]))
+    return "；".join(parts)
+
+
+def _inv_norm(value):
+    return re.sub(r"\s+", "", str(value or "").lower())
+
+
+def _inv_entries(item):
+    out = []
+
+    def push(v):
+        if isinstance(v, (list, tuple)):
+            for x in v:
+                push(x)
+        elif isinstance(v, str):
+            s = v.strip()
+            if s and s not in out:
+                out.append(s)
+
+    push(item.get("entry"))
+    for k in ("related_entries", "read_entries", "entries", "observed_entries"):
+        push(item.get(k))
+    return out
+
+
+def _inv_adjacent(item, obj):
+    out = []
+    for k in _INV_ADJACENT_KEYS:
+        val = item.get(k)
+        vals = val if isinstance(val, (list, tuple)) else ([val] if isinstance(val, str) else [])
+        for v in vals:
+            s = _inv_text(v)
+            if s and s != obj and s not in out:
+                out.append(s)
+    return out
+
+
+def _inv_refs(item):
+    out = []
+
+    def push(v):
+        if v in (None, "", [], {}):
+            return
+        vals = v if isinstance(v, (list, tuple)) else [v]
+        for x in vals:
+            s = _inv_text(x)
+            if s and s not in out:
+                out.append(s)
+
+    push(item.get("source_refs"))
+    for sig in (item.get("knowledge_signals") or []):
+        if isinstance(sig, dict):
+            push(sig.get("source_refs"))
+    ev = item.get("evidence")
+    if isinstance(ev, str):
+        push(ev)
+    elif isinstance(ev, list):
+        for e in ev:
+            if isinstance(e, str):
+                push(e)
+            elif isinstance(e, dict):
+                for k in ("ref", "id", "source"):
+                    if e.get(k):
+                        push(e.get(k))
+    return out
+
+
+def _inv_record_ids(item):
+    out = []
+
+    def push(v):
+        if isinstance(v, (str, int, float)) and not isinstance(v, bool):
+            s = str(v).strip()
+            if s and s not in out:
+                out.append(s)
+
+    push(item.get("record_id"))
+    push(item.get("id"))
+    for sig in (item.get("knowledge_signals") or []):
+        if isinstance(sig, dict):
+            push(sig.get("record_id"))
+    return out
+
+
+def _inv_clean_hyp_text(text):
+    s = _inv_text(text)
+    s = re.sub(r"^\[增强候选[^\]]*\]\s*", "", s)
+    for sep in ("；最有区分度一步验证：", "；排除理由："):
+        if sep in s:
+            s = s.split(sep, 1)[0].strip()
+    return s
+
+
+def _inv_claim(item):
+    """只把显式声称的预期/不变量作为候选文本；假设单列 basis_type，默认核对提示不算依据。"""
+    for k in ("invariant", "expected", "claim", "expected_result"):
+        v = _inv_text(item.get(k))
+        if v:
+            return v, "explicit_assertion"
+    for sig in (item.get("knowledge_signals") or []):
+        if isinstance(sig, dict):
+            v = _inv_text(sig.get("claim"))
+            if v:
+                return v, "explicit_assertion"
+    hyp = _inv_text(item.get("hypothesis"))
+    if hyp:
+        cleaned = _inv_clean_hyp_text(hyp)
+        if cleaned:
+            return cleaned, "hypothesis_only"
+    cr = _inv_text(item.get("checkable_result"))
+    if cr and cr not in _INV_GENERIC_CHECKABLE and not cr.startswith("回读 source_refs"):
+        return cr, "explicit_checkable_result"
+    return "", None
+
+
+def _inv_signal_meta(item):
+    sigs = []
+    for s in (item.get("knowledge_signals") or []):
+        if isinstance(s, dict):
+            sigs.append(s)
+    if _inv_text(item.get("relation_type")):
+        sigs.append(item)
+    conflict_hint = bool(item.get("conflict") is True or item.get("conflicting_rules")
+                         or item.get("conflicts_with"))
+    unknown = []
+    unverified = False
+    changed = False
+    for s in sigs:
+        if s.get("relation_type") == "conflicts_with":
+            conflict_hint = True
+        for u in (s.get("unknowns") or []):
+            uu = _inv_text(u)
+            if uu and uu not in unknown:
+                unknown.append(uu)
+        if s.get("verified_on_site") is False:
+            unverified = True
+        for st in (s.get("source_states") or []):
+            if st not in (None, "unchanged"):
+                changed = True
+        for e in (s.get("evidence") or []):
+            if isinstance(e, dict) and e.get("source_state") not in (None, "unchanged"):
+                changed = True
+    if item.get("verified_on_site") is False:
+        unverified = True
+    for st in (item.get("source_states") or []):
+        if st not in (None, "unchanged"):
+            changed = True
+    return conflict_hint, unknown, unverified, changed
+
+
+def _inv_counterexamples(item):
+    out = []
+    vals = item.get("counterexamples")
+    if isinstance(vals, list):
+        for v in vals:
+            if not isinstance(v, dict):
+                continue
+            cond = _inv_text(v.get("condition"))
+            exp = _inv_text(v.get("expected") or v.get("checkable_result"))
+            if not cond or not exp:
+                continue
+            if (cond.startswith("适用条件") or cond == "本次需求确认该关系适用时"
+                    or cond == "该产品知识尚待确认是否适用"):
+                continue
+            out.append({"condition": cond, "expected": exp})
+    return out
+
+
+def _inv_discriminating(item):
+    out = []
+
+    def push(v):
+        if isinstance(v, str) and v.strip() and v.strip() not in out:
+            out.append(v.strip())
+
+    push(item.get("discriminating_check"))
+    for x in (item.get("discriminating_checks") or []):
+        push(x)
+    return out
+
+
+_INV_ITEM_CONSTRAINT_KEYS = (
+    "item_constraint", "per_item_constraint", "each_constraint",
+    "element_constraint", "multi_element_constraint",
+)
+_INV_ITEM_CONSTRAINT_DEFAULT_CHECKS = (
+    "拒绝该变更（不得接受或部分生效）",
+    "原状态保持不变（变更前对象与元素读回不变）",
+    "关联对象不被误改（占用、明细或关联记录保持原值）",
+    "汇总影响保持不变（金额、数量或统计合计不因被拒变更而改变）",
+)
+
+
+def _inv_item_constraint(item):
+    """解析显式逐项约束的多元素区间/集合（支持变更），并给出最小反例元素对。
+
+    只接受显式结构化声明：约束文本、至少两个元素、明确支持变更。
+    - 显式状态：原始首个元素必须明确 satisfies=True；之后才取首个 satisfies=False 作为违反项。
+      假真假（首项已失败）、首项未知、任一项缺标识、同一元素/同一标识状态自相矛盾均返回 None，不得冒充。
+    - 无任何显式状态时保留假设构造：取前两项作为“首项满足、后项违反”的待验证假设。
+    - range 显式状态保留两个关键锚点（minimal_counterexample.size=2 为证据锚点数），
+      另给 execution_scope 保留原连续范围大小与中间项，执行范围必须包含中间项；set 仍只抽两项。
+    """
+    if not isinstance(item, dict):
+        return None
+    desc = None
+    for key in _INV_ITEM_CONSTRAINT_KEYS:
+        if isinstance(item.get(key), dict):
+            desc = item[key]
+            break
+    if desc is None:
+        return None
+    constraint = ""
+    for key in ("constraint", "rule", "requirement", "expected", "checkable_result",
+                "description", "desc"):
+        v = _inv_text(desc.get(key))
+        if v:
+            constraint = v
+            break
+    if not constraint:
+        return None
+
+    change_action = ""
+
+    def take_change(value):
+        nonlocal change_action
+        if change_action:
+            return
+        if value is True:
+            change_action = "变更"
+        elif isinstance(value, str) and value.strip():
+            change_action = value.strip()
+        elif isinstance(value, dict):
+            v = _inv_text(value.get("action") or value.get("name") or value.get("description"))
+            if v:
+                change_action = v
+
+    for container in (desc, item):
+        for key in ("change_action", "on_change", "change"):
+            take_change(container.get(key))
+        for key in ("supports_change", "mutable", "changeable", "can_change",
+                    "supports_mutation"):
+            if container.get(key) is True:
+                take_change(True)
+        if change_action:
+            break
+    if not change_action:
+        return None
+
+    raw_elements = None
+    for key in ("elements", "items", "values", "members"):
+        v = desc.get(key)
+        if isinstance(v, list):
+            raw_elements = v
+            break
+    if raw_elements is None:
+        rng = desc.get("range")
+        if rng is None:
+            rng = item.get("range")
+        if isinstance(rng, list):
+            raw_elements = rng
+        elif isinstance(rng, dict):
+            for key in ("elements", "items", "values", "members"):
+                v = rng.get(key)
+                if isinstance(v, list):
+                    raw_elements = v
+                    break
+            if raw_elements is None and "start" in rng and "end" in rng:
+                raw_elements = [rng.get("start"), rng.get("end")]
+    if not isinstance(raw_elements, list):
+        return None
+
+    elems = []
+    seen_status = {}
+    for raw in raw_elements:
+        statuses = []
+        if isinstance(raw, dict):
+            label = _inv_text(raw.get("id") or raw.get("label") or raw.get("name")
+                              or raw.get("value") or raw.get("element") or raw.get("key"))
+            for sk in ("satisfies", "satisfied", "meets", "valid", "ok", "passes"):
+                if isinstance(raw.get(sk), bool):
+                    statuses.append(raw[sk])
+            if len(set(statuses)) > 1:
+                return None  # 同一元素自相矛盾
+        else:
+            label = _inv_text(raw)
+        if not label:
+            return None  # 缺标识（含首项缺标识）不能跳过冒充
+        satisfies = statuses[0] if statuses else None
+        if label in seen_status and seen_status[label] is not satisfies:
+            return None  # 同一标识重复出现且状态矛盾
+        seen_status[label] = satisfies
+        elems.append({"label": label, "satisfies": satisfies})
+    if len(elems) < 2:
+        return None
+
+    kind_hint = _inv_text(desc.get("kind") or desc.get("collection_kind")
+                          or desc.get("scope_kind") or desc.get("range_kind")).lower()
+    scope_kind = "range" if (kind_hint in ("range", "interval", "区间", "范围")
+                             or "range" in desc or "interval" in desc) else "set"
+    explicit = any(e["satisfies"] is not None for e in elems)
+    execution_scope = None
+    if explicit:
+        # 显式状态：原始首项必须明确为真，之后才取首个假；未知/首项假不得跳过冒充
+        if elems[0]["satisfies"] is not True:
+            return None
+        first_idx = 0
+        later_idx = next((j for j in range(1, len(elems))
+                          if elems[j]["satisfies"] is False), None)
+        if later_idx is None:
+            return None
+    else:
+        first_idx, later_idx = 0, 1
+    if explicit and scope_kind == "range":
+        labels = [e["label"] for e in elems]
+        execution_scope = {
+            "kind": "range",
+            "continuous": True,
+            "original_size": len(elems),
+            "elements": labels,
+            "intermediate": labels[1:later_idx],
+            "trailing": labels[later_idx + 1:],
+            "first_index": first_idx,
+            "later_index": later_idx,
+        }
+    raw_checks = desc.get("verify_aspects") or desc.get("checks")
+    checks = []
+    if isinstance(raw_checks, list):
+        checks = _dedup_strs([_inv_text(x) for x in raw_checks if isinstance(x, str)])
+    if not checks:
+        checks = list(_INV_ITEM_CONSTRAINT_DEFAULT_CHECKS)
+    out = {
+        "constraint": constraint,
+        "change_action": change_action,
+        "elements": [e["label"] for e in elems],
+        "first": {"label": elems[first_idx]["label"], "index": first_idx},
+        "later": {"label": elems[later_idx]["label"], "index": later_idx},
+        "scope_kind": scope_kind,
+        "verify_aspects": checks,
+        "explicit_status": explicit,
+    }
+    if execution_scope:
+        out["execution_scope"] = execution_scope
+    return out
+
+
+def _inv_base_missing(rec, include_measured=True):
+    miss = []
+    sc = rec["scope"]
+    if not sc.get("role"):
+        miss.append("显式适用角色（role），当前不能跨角色套用")
+    if not sc.get("condition"):
+        miss.append("显式触发条件（condition）")
+    if not rec["refs"] and not rec["record_ids"]:
+        miss.append("来源引用/证据定位（source_refs 或 record_id）")
+    if rec.get("claim_basis") == "hypothesis_only":
+        miss.append("可核对的明确预期（当前仅有待验证假设）")
+    if rec.get("unverified_on_site"):
+        miss.append("来源记录未在现场核实（verified_on_site=false）")
+    if rec.get("source_changed"):
+        miss.append("来源状态已变化，先回读最新原文再验证")
+    for u in (rec.get("unknowns") or []):
+        miss.append("来源未知项：" + str(u))
+    if include_measured:
+        miss.append("本次同对象、同条件/角色的实测读回证据（来源线索不等同于已实测）")
+    return miss
+
+
+def _dedup_strs(values):
+    out = []
+    for v in values or []:
+        s = _inv_text(v) if not isinstance(v, str) else v.strip()
+        if s and s not in out:
+            out.append(s)
+    return out
+
+
+def _norm_inv_item(source, item, source_label=None):
+    if not isinstance(item, dict):
+        return None
+    obj = _inv_text(item.get("object") or item.get("title") or item.get("name"))
+    if not obj:
+        return None
+    sc = _inv_scope(item)
+    claim, claim_basis = _inv_claim(item)
+    entries = _inv_entries(item)
+    conflict_hint, unknown, unverified, changed = _inv_signal_meta(item)
+    state = _inv_text(item.get("state") or item.get("new_state"))
+    signals = [dict(s) for s in (item.get("knowledge_signals") or []) if isinstance(s, dict)]
+    return {
+        "source": source, "raw": item, "object": obj,
+        "action": _inv_text(item.get("action")),
+        "entries": entries, "entry": entries[0] if entries else "",
+        "scope": sc, "claim": claim, "claim_basis": claim_basis,
+        "checkable": (_inv_text(item.get("checkable_result"))
+                      if _inv_text(item.get("checkable_result"))
+                      and _inv_text(item.get("checkable_result")) not in _INV_GENERIC_CHECKABLE
+                      and not _inv_text(item.get("checkable_result")).startswith("回读 source_refs") else ""),
+        "refs": _inv_refs(item), "record_ids": _inv_record_ids(item),
+        "adjacent": _inv_adjacent(item, obj),
+        "relation_text": _inv_text(item.get("relation") or item.get("link_relation")
+                                   or item.get("adjacent_relation")),
+        "counterexamples": _inv_counterexamples(item),
+        "discriminating": _inv_discriminating(item),
+        "conflict_hint": conflict_hint, "unknowns": unknown,
+        "unverified_on_site": unverified, "source_changed": changed,
+        "state": state,
+        "field": _inv_text(item.get("field")),
+        "before": item.get("before"), "after": item.get("after"),
+        "has_before": ("before" in item) and _inv_text(item.get("before")) != "",
+        "has_after": ("after" in item) and _inv_text(item.get("after")) != "",
+        "knowledge_signals": signals,
+        "source_label": source_label or RELATION_SOURCES.get(source, source),
+    }
+
+
+def _collect_inv_records(facts):
+    records = []
+
+    def add_rec(source, item):
+        rec = _norm_inv_item(source, item)
+        if rec:
+            records.append(rec)
+
+    req = facts.get("requirement")
+    if isinstance(req, dict):
+        add_rec("requirement", req)
+    elif isinstance(req, list):
+        for x in req:
+            if isinstance(x, dict):
+                add_rec("requirement", x)
+
+    pe = facts.get("page_entries")
+    pe_items = pe if isinstance(pe, list) else ([pe] if pe is not None else [])
+    for x in pe_items:
+        if isinstance(x, dict):
+            add_rec("page_entries", x)
+        elif isinstance(x, str):
+            s = x.strip().replace("->", "→")
+            if "→" in s:
+                obj, entry = [p.strip() for p in s.split("→", 1)]
+                if obj:
+                    add_rec("page_entries", {"object": obj, "entry": entry, "action": "页面入口可达"})
+
+    dc = facts.get("data_changes")
+    dc_items = dc if isinstance(dc, list) else ([dc] if dc is not None else [])
+    for x in dc_items:
+        if isinstance(x, dict):
+            add_rec("data_changes", x)
+
+    pk = facts.get("product_knowledge")
+    pk_items = pk if isinstance(pk, list) else ([pk] if pk is not None else [])
+    for x in pk_items:
+        if isinstance(x, dict):
+            add_rec("product_knowledge", x)
+
+    os_items = facts.get("observed_states")
+    os_list = os_items if isinstance(os_items, list) else ([os_items] if os_items is not None else [])
+    for x in os_list:
+        if isinstance(x, dict):
+            add_rec("observed_states", x)
+    return records
+
+
+def derive_candidate_invariants(facts):
+    """A1 关系到反证：把显式来源/同对象变更/不同入口/相邻对象联系落成可反证的候选不变量。
+
+    只输出候选（verified_dependency=false、applicability=to_confirm）：每条带对象/条件/来源、
+    最小单变量对照动作、缺证据项与影响方向。没有足够显式联系时不输出；不跨角色或条件拼接；
+    冲突并列保留；不从通用生命周期词表或猜测制造不变量；无知识库也可运行。
+    """
+    facts = facts if isinstance(facts, dict) else {}
+    records = _collect_inv_records(facts)
+    cands, index = [], {}
+    basis_rank = {"hypothesis_only": 0, "explicit_checkable_result": 1, "explicit_assertion": 2, "explicit_link": 2}
+
+    def add(kind, obj, action, entry, sc, invariant, sources, basis, condition, checkable,
+            minimal_action, changes_one_factor, expected_if_holds, refute_if,
+            missing_evidence, impact_direction, basis_type="explicit_link",
+            entries=None, source_refs=None, record_ids=None, hypothesis_text=None,
+            conflict_hint=False, knowledge_signals=None, expected_norm=None,
+            dedupe_extra=None):
+        entries = list(entries or ([entry] if entry else []))
+        impact = dict(impact_direction or {})
+        impact_text = "%s → %s（%s）" % (
+            impact.get("from") or obj, impact.get("to") or (entry or "相关入口"),
+            impact.get("expect") or impact.get("direction") or "待验证影响方向")
+        item = {
+            "id": None, "kind": kind,
+            "relation": _relation_text(obj, action, entry or (entries[0] if entries else "")),
+            "object": obj, "action": action, "entry": entry, "entries": entries,
+            "condition": condition or sc.get("condition") or "按显式联系保持同一对象、角色与条件",
+            "condition_source": "explicit" if sc.get("condition") else "derived_from_link",
+            "given_condition": sc.get("condition"),
+            "scope": dict(sc),
+            "candidate_invariant": invariant,
+            "hypothesis": hypothesis_text or invariant,
+            "checkable_result": checkable or expected_if_holds or invariant,
+            "minimal_contrast": {
+                "action": minimal_action,
+                "changes_one_factor": changes_one_factor,
+                "expected_if_holds": expected_if_holds,
+                "refute_if": refute_if,
+            },
+            "minimal_refuting_action": minimal_action,
+            "missing_evidence": _dedup_strs(missing_evidence),
+            "impact_direction": impact,
+            "impact_direction_text": impact_text,
+            "sources": list(sources or []),
+            "source_labels": [RELATION_SOURCES.get(s, s) for s in (sources or [])],
+            "source_refs": _dedup_strs(source_refs or []),
+            "record_ids": _dedup_strs(record_ids or []),
+            "basis": _dedup_strs(basis or []),
+            "basis_type": basis_type,
+            "applicability": "to_confirm",
+            "status": "candidate",
+            "verified_dependency": False,
+            "conflict": bool(conflict_hint),
+            "conflict_group": None,
+            "conflicts_with": [],
+            "note": "候选不变量来自显式来源/联系，尚未实测；须按最小单变量对照动作验证，不得当作已证实结论或缺陷",
+            "_kind": kind,
+            "_conflict_hint": bool(conflict_hint),
+            "_expected_norm": _inv_norm(expected_norm or invariant),
+            "_dedupe": (kind, obj, action, entry, tuple(sorted(entries)),
+                        tuple(sorted(sc.items())), _inv_norm(invariant), dedupe_extra or ""),
+        }
+        if knowledge_signals:
+            item["knowledge_signals"] = knowledge_signals
+        key = item["_dedupe"]
+        old = index.get(key)
+        if old is not None:
+            old["conflict"] = old["conflict"] or item["conflict"]
+            old["_conflict_hint"] = old["_conflict_hint"] or item["_conflict_hint"]
+            for f in ("sources", "source_refs", "record_ids", "basis", "missing_evidence"):
+                old[f] = _dedup_strs(old[f] + item[f])
+            old["source_labels"] = [RELATION_SOURCES.get(s, s) for s in old["sources"]]
+            if basis_rank.get(item["basis_type"], 0) > basis_rank.get(old["basis_type"], 0):
+                old["basis_type"] = item["basis_type"]
+            if item.get("knowledge_signals"):
+                sigs = old.setdefault("knowledge_signals", [])
+                seen = {json.dumps(s, ensure_ascii=False, sort_keys=True) for s in sigs}
+                for s in item["knowledge_signals"]:
+                    k = json.dumps(s, ensure_ascii=False, sort_keys=True)
+                    if k not in seen:
+                        seen.add(k)
+                        sigs.append(s)
+            return old
+        cands.append(item)
+        index[key] = item
+        return item
+
+    # 1) 已有来源的显式声明 + 相邻对象明确联系
+    for rec in records:
+        obj, sc, action, entries = rec["object"], rec["scope"], rec["action"], rec["entries"]
+        entry = rec["entry"]
+        scope_text = _inv_scope_text(sc)
+        base_miss = _inv_base_missing(rec)
+        refs, rids, sigs = rec["refs"], rec["record_ids"], rec["knowledge_signals"]
+
+        if rec["adjacent"]:
+            for adj in rec["adjacent"]:
+                rel_text = rec["relation_text"]
+                if rec["claim"]:
+                    inv = f"对对象「{obj}」执行「{action or '声明动作'}」时，相邻对象「{adj}」的明确联系应满足：{rec['claim']}"
+                elif rel_text:
+                    inv = (f"对象「{obj}」与相邻对象「{adj}」的关联「{rel_text}」在同一条件/角色下保持一致："
+                           f"对「{obj}」执行「{action or '声明动作'}」后不得丢失或误改「{adj}」")
+                else:
+                    inv = (f"对象「{obj}」与相邻对象「{adj}」存在明确关联：对「{obj}」执行「{action or '声明动作'}」后，"
+                           f"相邻对象「{adj}」在入口「{entry or '相关入口'}」的关联应保持一致，不被误改或丢失")
+                ce = rec["counterexamples"][0] if rec["counterexamples"] else None
+                if rec["discriminating"]:
+                    act = (f"固定对象「{obj}」、相邻对象「{adj}」与范围「{scope_text}」，按已有区分检查只执行一步："
+                           f"{rec['discriminating'][0]}；若结果不支持候选不变量则推翻。")
+                elif ce:
+                    act = (f"固定对象「{obj}」、相邻对象「{adj}」与范围「{scope_text}」，只把条件改为反例条件"
+                           f"「{ce['condition']}」并读回「{ce['expected']}」；若观察到该反例结果，即推翻候选不变量"
+                           f"「{inv}」（冲突并列，不直接判缺陷）。")
+                else:
+                    act = (f"固定对象「{obj}」与范围「{scope_text}」，执行「{action or '声明动作'}」后只读回相邻对象"
+                           f"「{adj}」（入口「{entry or '相关入口'}」）与关联标识，并以未关联的同类对象作正常对照；"
+                           f"若「{adj}」被误改或关联丢失（排除错对象/异步延迟后），即推翻候选。")
+                exp_hold = rec["claim"] or rel_text or f"相邻对象「{adj}」的关联保持一致或按声明方向同步"
+                miss = base_miss + ([f"相邻对象「{adj}」操作后的独立读回证据",
+                                     "未关联同类对象的正常对照"]
+                                    + ([] if (rec["claim"] or rel_text) else
+                                       ["相邻对象间预期关系原文或方向（当前仅有相邻对象名称）"]))
+                add("adjacent_object", obj, action, entry, sc, inv, [rec["source"]],
+                    [f"{rec['source_label']}：对象「{obj}」与相邻对象「{adj}」的明确联系"],
+                    sc.get("condition") or "对「%s」执行声明动作后" % obj,
+                    rec["checkable"] or inv, act,
+                    "只执行对源对象的声明动作；相邻对象、入口、角色、条件与版本保持不变",
+                    exp_hold,
+                    f"同一对象/条件/角色下，相邻对象「{adj}」的关联丢失、被误改或未按声明联系表现"
+                    f"（需附独立读回证据并排除错对象/延迟）",
+                    miss,
+                    {"from": obj, "to": adj, "direction": "adjacent_object_link",
+                     "expect": "对源对象操作后相邻对象联系保持一致或按声明同步", "affected": [obj, adj]},
+                    basis_type=rec["claim_basis"] or "explicit_link",
+                    entries=entries, source_refs=refs, record_ids=rids,
+                    hypothesis_text=rec["claim"] or None,
+                    conflict_hint=rec["conflict_hint"], knowledge_signals=sigs or None,
+                    expected_norm=rec["claim"] or rel_text or inv)
+            continue
+
+        if rec["claim"]:
+            # 多入口且声明仅为可核对结果时，交给跨入口候选承载，避免同一预期重复多条
+            if len(entries) >= 2 and action and rec["claim_basis"] == "explicit_checkable_result":
+                continue
+            inv = rec["claim"]
+            ce = rec["counterexamples"][0] if rec["counterexamples"] else None
+            if rec["discriminating"]:
+                act = (f"固定对象「{obj}」与范围「{scope_text}」，按已有区分检查只执行一步："
+                       f"{rec['discriminating'][0]}；若结果不支持候选不变量「{inv}」即推翻。")
+                refute = f"同一对象、同一条件/角色下执行区分检查后的结果与候选不变量「{inv}」不符"
+            elif ce:
+                act = (f"固定对象「{obj}」与范围「{scope_text}」，只把条件改为反例条件「{ce['condition']}」"
+                       f"并读回「{ce['expected']}」；若观察到该反例结果，即推翻候选不变量「{inv}」"
+                       f"（冲突并列，不直接判缺陷）。")
+                refute = (f"在反例条件「{ce['condition']}」下观察到「{ce['expected']}」，"
+                          f"与候选不变量「{inv}」冲突，即推翻")
+            else:
+                act = (f"固定对象「{obj}」与范围「{scope_text}」，只在入口「{entry or '来源声明的入口'}」"
+                       f"执行并读回「{rec['checkable'] or inv}」；若读回值与候选不变量「{inv}」不符"
+                       f"（排除错对象/旧状态后），即推翻候选。")
+                refute = f"同一对象、同一条件/角色下读回值与候选不变量「{inv}」不符（需附原始证据并排除错对象/入口/旧状态）"
+            miss = base_miss + ["同对象、同条件但未触发该不变量条件的正常对照"]
+            add("source_invariant", obj, action, entry, sc, inv, [rec["source"]],
+                [f"{rec['source_label']}：{obj}" + (f" @ {entry}" if entry else "")], sc.get("condition") or "来源声明适用条件未显式给出",
+                rec["checkable"] or inv, act,
+                "只改变被检验的条件/输入；对象、入口、角色、条件与版本保持不变",
+                inv, refute, miss,
+                {"from": f"来源约束（{rec['source_label']}）", "to": f"{obj}@{entry or '相关入口'}",
+                 "direction": "source_claim→observed_behavior", "expect": inv, "affected": [obj]},
+                basis_type=rec["claim_basis"], entries=entries, source_refs=refs,
+                record_ids=rids, hypothesis_text=inv, conflict_hint=rec["conflict_hint"],
+                knowledge_signals=sigs or None, expected_norm=inv)
+
+    # 1b) 显式逐项约束的多元素区间/集合（支持变更）：生成首项满足、后项违反的最小反例
+    for rec in records:
+        ic = _inv_item_constraint(rec.get("raw"))
+        if not ic:
+            continue
+        obj, sc, entry = rec["object"], rec["scope"], rec["entry"]
+        change = rec["action"] or ic["change_action"]
+        scope_text = _inv_scope_text(sc)
+        scope_word = "区间" if ic["scope_kind"] == "range" else "集合"
+        first, later = ic["first"], ic["later"]
+        constraint = ic["constraint"]
+        aspects = "；".join(ic["verify_aspects"])
+        es = ic.get("execution_scope")
+        miss_extra = []
+        if es:
+            total = es["original_size"]
+            inter = es.get("intermediate") or []
+            trailing = es.get("trailing") or []
+            scope_detail = f"连续区间原范围全部 {total} 项"
+            if inter:
+                scope_detail += f"（包含中间项「{'、'.join(inter)}」，不得只抽首尾两项）"
+            else:
+                scope_detail += "（首项与后项相邻，无中间项）"
+            if trailing:
+                scope_detail += f"，原区间后续项「{'、'.join(trailing)}」同在本次执行范围内"
+            act = (f"固定对象「{obj}」与范围「{scope_text}」，对{scope_detail}执行变更「{change}」："
+                   f"首项「{first['label']}」满足约束「{constraint}」，"
+                   f"后项「{later['label']}」违反约束「{constraint}」（首个违反项），"
+                   f"提交变更「{change}」；"
+                   f"核对：{aspects}。不得用全部项满足或首项违反替代；"
+                   f"若变更未被拒绝、部分生效，或原状态/关联对象/汇总影响改变（排除错对象/旧状态后），即推翻候选。")
+            one_factor = (f"固定为原连续区间全部 {total} 项（含中间项/后续项），仅把后项元素改为违反约束、"
+                          "首项保持满足；不全部满足也不让首项先违反；"
+                          "对象、入口、角色、条件与版本保持不变")
+            if inter or trailing:
+                miss_extra.append(f"原连续区间全部 {total} 项（含中间项/后续项）随同提交的核对")
+        else:
+            act = (f"固定对象「{obj}」与范围「{scope_text}」，构造仅含 2 项的最小反例："
+                   f"首项「{first['label']}」满足约束「{constraint}」，"
+                   f"后项「{later['label']}」违反约束「{constraint}」，提交变更「{change}」；"
+                   f"核对：{aspects}。不得用全部项满足或首项违反替代；"
+                   f"若变更未被拒绝、部分生效，或原状态/关联对象/汇总影响改变（排除错对象/旧状态后），即推翻候选。")
+            one_factor = ("仅把后项元素改为违反约束、首项保持满足；固定为最小 2 项，"
+                          "不全部满足也不让首项先违反；对象、入口、角色、条件与版本保持不变")
+        inv = (f"同一对象「{obj}」在范围「{scope_text}」下支持对多元素{scope_word}执行变更「{change}」时，"
+               f"{scope_word}中每一项都必须满足显式约束「{constraint}」；任一项违反即应拒绝变更，"
+               f"且原状态、关联对象与汇总影响保持不变")
+        miss = _inv_base_missing(rec) + [
+            "最小反例提交后的拒绝或整体不生效证据",
+            f"首项「{first['label']}」满足约束与后项「{later['label']}」违反约束的独立核对",
+            "变更前后原状态、关联对象与汇总影响的独立读回对照",
+        ] + miss_extra
+        item = add(
+            "item_constraint", obj, change, entry, sc, inv, [rec["source"]],
+            [f"{rec['source_label']}：显式逐项约束「{constraint}」（对象「{obj}」）"],
+            sc.get("condition") or f"对「{obj}」的多元素{scope_word}执行变更时",
+            f"首项满足、后项违反约束「{constraint}」的最小反例应被拒绝，原状态、关联对象与汇总影响保持不变",
+            act,
+            one_factor,
+            "最小反例被整体拒绝/不生效，原状态、关联对象与汇总影响保持不变",
+            "该最小反例未被拒绝或部分生效，或原状态、关联对象、汇总影响发生改变"
+            "（需附原始证据并排除错对象/旧状态）",
+            miss,
+            {"from": f"{obj} 的多元素{scope_word}逐项约束（{constraint}）",
+             "to": f"{obj}@{entry or '变更入口'} 及关联对象/汇总",
+             "direction": "per_item_constraint→reject_and_preserve",
+             "expect": "任一项违反即拒绝变更，原状态、关联对象与汇总影响保持不变",
+             "affected": [obj]},
+            basis_type=rec["claim_basis"] or "explicit_link",
+            entries=rec["entries"] or ([entry] if entry else []),
+            source_refs=rec["refs"], record_ids=rec["record_ids"],
+            hypothesis_text=constraint,
+            conflict_hint=rec["conflict_hint"],
+            knowledge_signals=rec["knowledge_signals"] or None,
+            expected_norm="per-item-constraint:" + constraint,
+            dedupe_extra=f"{ic['scope_kind']}:{first['label']}>{later['label']}",
+        )
+        item.setdefault("item_constraint", {
+            "constraint": constraint,
+            "scope_kind": ic["scope_kind"],
+            "elements": ic["elements"],
+            "supports_change": True,
+            "change_action": change,
+        })
+        if es:
+            item["item_constraint"]["execution_scope"] = es
+        minimal_counterexample = {
+            "size": 2,
+            "first": {"element": first["label"], "index": first["index"], "satisfies": True},
+            "later": {"element": later["label"], "index": later["index"], "satisfies": False},
+            "all_satisfy": False,
+            "first_fails": False,
+            "verify_aspects": list(ic["verify_aspects"]),
+        }
+        if es:
+            minimal_counterexample["original_size"] = es["original_size"]
+            minimal_counterexample["execution_scope"] = es
+        item.setdefault("minimal_counterexample", minimal_counterexample)
+
+    # 2) 同一对象变更
+    for rec in records:
+        if rec["source"] != "data_changes":
+            continue
+        obj, sc, entry = rec["object"], rec["scope"], rec["entry"]
+        field, before, after = rec["field"], rec["before"], rec["after"]
+        if not (field or rec["has_before"] or rec["has_after"]):
+            continue
+        action = rec["action"] or (f"变更「{field}」" if field else "数据变化")
+        scope_text = _inv_scope_text(sc)
+        if field and (rec["has_before"] or rec["has_after"]):
+            change_desc = "「%s」由「%s」变为「%s」" % (
+                field, before if rec["has_before"] else "未给出", after if rec["has_after"] else "未给出")
+        elif field:
+            change_desc = "「%s」发生数据变化" % field
+        else:
+            change_desc = "状态由「%s」变为「%s」" % (
+                before if rec["has_before"] else "未给出", after if rec["has_after"] else "未给出")
+        target = after if rec["has_after"] else "变更后的值"
+        inv = (f"同一对象「{obj}」在同一条件/角色下，{change_desc} 后，在「{entry or '受影响入口'}」"
+               f"读回应体现变更后的值「{target}」，且未声明变更的字段保持原值")
+        miss = _inv_base_missing(rec)
+        if not rec["has_before"]:
+            miss.append("变更前基线值（before）")
+        if not rec["has_after"]:
+            miss.append("变更后预期值（after）")
+        if not field:
+            miss.append("明确变更字段（field）")
+        if not entry:
+            miss.append("明确受影响的读取入口（entry）")
+        miss += ["未声明变更字段（正常对照）的读回值"]
+        act = (f"固定对象「{obj}」与范围「{scope_text}」，完成声明的变更后只重读入口「{entry or '受影响入口'}」，"
+               f"与变更前基线「{before if rec['has_before'] else '待补基线'}」及变更值「{target}」比较，"
+               f"并抽查一个未声明变更字段作正常对照；若仍为旧值/其他值或未变更字段改变（排除错对象/延迟后），即推翻。")
+        add("change_consistency", obj, action, entry, sc, inv, [rec["source"]],
+            [f"真实业务数据变化：{obj} / {field or '状态'}（{change_desc}）"],
+            sc.get("condition") or f"「{obj}」发生声明的数据变化后",
+            f"入口「{entry or '受影响入口'}」读回体现变更后值「{target}」，未声明变更字段保持原值",
+            act, "只切换变更前后/读取时机；对象、入口、角色、条件与版本保持一致",
+            f"入口「{entry or '受影响入口'}」读回变更后值「{target}」，未变更字段保持不变",
+            f"同一对象、同一条件与角色下，入口仍返回旧值「{before if rec['has_before'] else '旧值'}」/其他值，"
+            f"或未声明变更字段一并改变（需附独立读回证据）",
+            miss,
+            {"from": f"{obj}.{field or '状态'}", "to": entry or "受影响入口",
+             "direction": "same_object_change→readback",
+             "expect": "应体现变更后值；未声明变更范围保持不变", "affected": [obj]},
+            basis_type="explicit_link", entries=rec["entries"] or ([entry] if entry else []),
+            source_refs=rec["refs"], record_ids=rec["record_ids"],
+            conflict_hint=rec["conflict_hint"], knowledge_signals=rec["knowledge_signals"] or None,
+            expected_norm=inv)
+
+    # 3) 当前操作观察到的新状态（已有显式声明时由声明候选承载）
+    for rec in records:
+        if rec["source"] != "observed_states" or rec["claim"] or not rec["state"]:
+            continue
+        obj, sc, entry, state = rec["object"], rec["scope"], rec["entry"], rec["state"]
+        action = rec["action"] or "新观察状态"
+        scope_text = _inv_scope_text(sc)
+        inv = (f"同一对象「{obj}」在同一条件/角色下处于状态「{state}」时，在入口「{entry or '当前观察入口'}」"
+               f"读回应一致显示或保持该状态「{state}」")
+        miss = _inv_base_missing(rec)
+        if not entry:
+            miss.append("明确观察/读回入口（entry）")
+        miss += ["未进入该状态同范围对象的正常对照"]
+        act = (f"固定对象「{obj}」与范围「{scope_text}」，在入口「{entry or '当前观察入口'}」独立重读并确认状态"
+               f"「{state}」，再用未进入该状态的同范围对象作正常对照；若读回不是该状态，或未进入对象出现同状态"
+               f"（排除错对象后），即推翻候选。")
+        add("observed_state", obj, action, entry, sc, inv, [rec["source"]],
+            [f"当前操作观察：{obj} 出现 {state}" + (f"（入口：{entry}）" if entry else "")],
+            sc.get("condition") or f"观察到「{obj}」处于状态「{state}」时",
+            f"入口「{entry or '当前观察入口'}」独立读回显示/保持状态「{state}」",
+            act, "只改变对象状态/观察时机；入口、角色、条件与版本保持一致",
+            f"入口「{entry or '当前观察入口'}」读回显示状态「{state}」",
+            f"同对象同条件在入口读回不是状态「{state}」，或未进入该状态的对象出现相同状态且排除错对象后，推翻候选",
+            miss,
+            {"from": f"{obj}（状态 {state}）", "to": entry or "当前观察入口",
+             "direction": "state→entry_visibility", "expect": "入口读回与状态一致", "affected": [obj]},
+            basis_type="explicit_link", entries=rec["entries"] or ([entry] if entry else []),
+            source_refs=rec["refs"], record_ids=rec["record_ids"],
+            conflict_hint=rec["conflict_hint"], knowledge_signals=rec["knowledge_signals"] or None,
+            expected_norm=inv)
+
+    # 4) 同一对象/动作/显式范围下的不同入口（缺角色/条件不等，不跨范围拼接）
+    groups = {}
+    for rec in records:
+        if rec["source"] not in ("requirement", "page_entries", "product_knowledge", "observed_states"):
+            continue
+        if not rec["object"] or not rec["action"]:
+            continue
+        key = (rec["object"], rec["action"], tuple(sorted(rec["scope"].items())))
+        groups.setdefault(key, []).append(rec)
+    for key, recs in groups.items():
+        entries = []
+        for r in recs:
+            for e in r["entries"]:
+                if e not in entries:
+                    entries.append(e)
+        if len(entries) < 2:
+            continue
+        claim_norms = []
+        expected = ""
+        for r in recs:
+            if r["claim"]:
+                cn = _inv_norm(r["claim"])
+                if cn and cn not in claim_norms:
+                    claim_norms.append(cn)
+                    expected = r["claim"]
+        if len(claim_norms) > 1:
+            continue  # 声明互斥由显式声明候选并列承载
+        obj, action, scope_key = key
+        sc = dict(scope_key)
+        scope_text = _inv_scope_text(sc)
+        if expected:
+            inv = (f"同一对象「{obj}」在同一条件/角色下执行「{action}」时，入口「{entries[0]}」与"
+                   f"「{'」「'.join(entries[1:])}」都应一致满足：{expected}")
+        else:
+            inv = (f"同一对象「{obj}」在同一条件/角色下执行「{action}」时，入口「{entries[0]}」与"
+                   f"「{'」「'.join(entries[1:])}」对同一字段/状态的结果应一致")
+        sources = []
+        refs, rids, basis = [], [], []
+        missing = []
+        conflict_hint = False
+        sigs = []
+        for r in recs:
+            if r["source"] not in sources:
+                sources.append(r["source"])
+            refs += r["refs"]
+            rids += r["record_ids"]
+            basis.append(f"{r['source_label']}：{obj} @ {'、'.join(r['entries'])}")
+            conflict_hint = conflict_hint or r["conflict_hint"]
+            sigs += r["knowledge_signals"]
+            missing += _inv_base_missing(r, include_measured=False)
+        if not sc.get("role"):
+            missing.append("显式适用角色（role），当前不能跨角色套用")
+        if not sc.get("condition"):
+            missing.append("显式触发条件（condition）")
+        for e in entries:
+            missing.append(f"入口「{e}」的同对象同条件独立读回证据")
+        if not expected:
+            missing.append("各入口应一致的明确预期值/口径（当前仅由多入口联系推导一致性）")
+        missing.append("本次同对象、同条件/角色的实测读回证据（来源线索不等同于已实测）")
+        miss_def = missing
+        act = (f"固定同一对象「{obj}」、动作「{action}」与范围「{scope_text}」，先读入口「{entries[0]}」记录基线，"
+               f"再只切换入口为「{entries[1]}」读回同一字段/结果；不要改数据或其它条件。"
+               f"若两入口结果不一致（排除错对象/缓存/条件不同后），即推翻跨入口一致性候选。")
+        add("cross_entry_consistency", obj, action, entries[0], sc, inv, sources, basis,
+            sc.get("condition") or f"同一对象「{obj}」执行「{action}」且保持同一角色/条件时",
+            expected or f"入口「{entries[0]}」与「{entries[1]}」读回同一字段/结果一致",
+            act, "只切换读取入口；对象、动作、条件、角色与版本保持一致",
+            expected or f"入口「{entries[0]}」与「{entries[1]}」对同一对象同一条件结果一致",
+            "同一对象同条件在不同入口读回不一致且排除错对象/缓存/条件差异后，推翻跨入口一致性候选",
+            miss_def,
+            {"from": entries[0], "to": " ↔ ".join(entries[1:]) if len(entries) > 2 else entries[1],
+             "direction": "cross_entry_consistency",
+             "expect": "同一对象同一条件跨入口结果一致", "affected": entries},
+            basis_type="explicit_link", entries=entries, source_refs=refs, record_ids=rids,
+            hypothesis_text=expected or None, conflict_hint=conflict_hint,
+            knowledge_signals=sigs or None,
+            expected_norm=expected or "cross-entry-consistency")
+
+    # 冲突并列：显式冲突信号与同键多声明各成组，互不覆盖、不合并成单一结论
+    n = len(cands)
+    parent = list(range(n))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    def union(a, b):
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[max(ra, rb)] = min(ra, rb)
+
+    claim_groups = {}
+    signal_groups = {}
+    for i, c in enumerate(cands):
+        c["id"] = "INV-%02d" % (i + 1)
+        if c["_kind"] == "source_invariant":
+            ck = (c["object"], c["action"], c["entry"], tuple(sorted(c["scope"].items())))
+            claim_groups.setdefault(ck, []).append(i)
+        if c["_conflict_hint"]:
+            sk = (c["object"], c["action"], tuple(sorted(c["scope"].items())))
+            signal_groups.setdefault(sk, []).append(i)
+    for idxs in claim_groups.values():
+        if len({cands[i]["_expected_norm"] for i in idxs}) > 1:
+            for j in idxs[1:]:
+                union(idxs[0], j)
+    for idxs in signal_groups.values():
+        for j in idxs[1:]:
+            union(idxs[0], j)
+    comps = {}
+    for i in range(n):
+        comps.setdefault(find(i), []).append(i)
+    conf_no = 0
+    for root in sorted(comps, key=lambda r: min(comps[r])):
+        idxs = comps[root]
+        if len(idxs) == 1 and not cands[idxs[0]]["_conflict_hint"]:
+            continue
+        conf_no += 1
+        gid = "CONF-%02d" % conf_no
+        ids = [cands[i]["id"] for i in idxs]
+        for i in idxs:
+            c = cands[i]
+            c["conflict"] = True
+            c["conflict_group"] = gid
+            c["conflicts_with"] = [x for x in ids if x != c["id"]]
+            note = ("存在并列冲突候选，须按各自对象/条件/来源分别对照，不擅自择一" if len(ids) > 1
+                    else "来源标记存在互斥规则，须并列核对冲突来源，不擅自择一")
+            c["missing_evidence"] = _dedup_strs(c["missing_evidence"] + [note])
+
+    for c in cands:
+        for k in ("_kind", "_conflict_hint", "_expected_norm", "_dedupe"):
+            c.pop(k, None)
+    return cands
+
+
 def discover_relations(facts):
     """E1-02 业务关系发现：按六类来源收集关系候选并保留来源，防止遗失或冒充实证。
 
@@ -587,6 +1598,24 @@ def discover_relations(facts):
             used[source] = used.get(source, 0) + 1
     missing = [{"source": source, "label": label, "reason": "未提供该来源信息"}
                for source, label in RELATION_SOURCES.items() if source not in provided]
+    invariants = derive_candidate_invariants(facts)
+    for inv in invariants:
+        inv_entries = set(inv.get("entries") or ([inv.get("entry")] if inv.get("entry") else []))
+        rid_list = []
+        for row in relations:
+            if row.get("object") != inv.get("object"):
+                continue
+            if inv.get("action") and row.get("action"):
+                same_action = (inv["action"] == row["action"] or inv["action"] in row["action"]
+                               or row["action"] in inv["action"])
+            else:
+                same_action = True
+            same_entry = (not row.get("entry") or not inv_entries or row.get("entry") in inv_entries
+                          or inv.get("entry") == row.get("entry"))
+            if same_action or same_entry:
+                rid_list.append(row["id"])
+        if rid_list:
+            inv["related_relation_ids"] = rid_list
     out = {
         "schema": _RELATIONS_SCHEMA, "tool_version": TOOL_VERSION,
         "relations": relations, "count": len(relations),
@@ -595,9 +1624,13 @@ def discover_relations(facts):
                             for source, label in RELATION_SOURCES.items()},
         "sources_missing": missing, "generic_reminders": generic,
         "generic_reminder_count": len(generic),
+        "candidate_invariants": invariants,
+        "candidate_invariant_count": len(invariants),
         "limits": ("全部关系为带来源的待确认候选，不是已验证依赖或缺陷结论；"
                    "通用词表方向单列于 generic_reminders 且 verified_dependency=false；"
-                   "没有来源的关系不生成；缺来源按 sources_missing 披露。"),
+                   "没有来源的关系不生成；缺来源按 sources_missing 披露；"
+                   "candidate_invariants 由显式联系派生，全部未实测（verified_dependency=false），"
+                   "无足够依据不输出，冲突并列且不跨角色/条件拼接。"),
     }
     if guard_list:
         out["guardrails_considered"] = sum(1 for g in guard_list if isinstance(g, dict) and g.get("rule_status") != "excluded")
@@ -1259,6 +2292,10 @@ def main(argv=None):
     e_kb.add_argument("--no-kb", dest="no_kb", action="store_true",
                       help="单次显式关闭知识增强：不探测目录、不启子进程，优先于 QA_KB_HOME/KB_PATH")
     e_kb.add_argument("--out")
+    f_inv = sub.add_parser("invariants", help="精简按需入口：从关系来源派生可反证候选不变量（无知识库可运行）")
+    f_inv.add_argument("--input", required=True, help="关系来源 facts JSON 文件")
+    f_inv.add_argument("--object", default=None, help="可选：仅输出该对象的候选不变量")
+    f_inv.add_argument("--out")
     args = ap.parse_args(argv)
     try:
         if args.cmd == "select":
@@ -1291,6 +2328,19 @@ def main(argv=None):
                                     json.loads(args.entries) if args.entries.strip().startswith("[") else args.entries.split(","), obs)
         elif args.cmd == "relations":
             result = discover_relations(json.loads(Path(args.input).read_text(encoding="utf-8-sig")))
+        elif args.cmd == "invariants":
+            facts = json.loads(Path(args.input).read_text(encoding="utf-8-sig"))
+            invs = derive_candidate_invariants(facts)
+            if args.object:
+                invs = [x for x in invs if x.get("object") == args.object]
+            result = {
+                "schema": _INVARIANTS_SCHEMA, "tool_version": TOOL_VERSION,
+                "object_filter": args.object,
+                "candidate_invariants": invs, "count": len(invs),
+                "limits": ("仅输出由显式来源/同对象变更/不同入口/相邻对象联系派生的候选不变量；"
+                           "全部未实测、verified_dependency=false，需按最小单变量对照动作验证；"
+                           "无足够依据不输出，冲突并列且不跨角色/条件拼接，无知识库也可运行。"),
+            }
         elif args.cmd == "relations-from-kb":
             extra_facts = json.loads(Path(args.facts).read_text(encoding="utf-8-sig")) if args.facts else None
             if getattr(args, "no_kb", False):

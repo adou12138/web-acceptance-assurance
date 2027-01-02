@@ -7,6 +7,7 @@
 from __future__ import annotations
 import argparse
 import difflib
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -164,12 +165,650 @@ def adjudicate_rule_readback(packet):
     return base
 
 
-def review(observations, comparisons=None, evidence_index=None):
+_SELF_CORRECTION_SCHEMA = "self-correction/1"
+_ALL_QUANTIFIERS = {"all", "全部", "every", "all_objects", "all_items"}
+_FAIL_OUTCOMES = {"failed", "fail", "failure", "all_failed", "失败", "全部失败"}
+_NORMAL_OUTCOMES = {"normal", "succeeded", "success", "ok", "passed", "正常", "成功"}
+_ABNORMAL_OUTCOMES = {"failed", "fail", "failure", "abnormal", "异常", "失败"}
+_NON_TERMINAL_STATES = {
+    "pending", "running", "in_progress", "queued", "waiting", "awaiting",
+    "not_final", "unknown", "timeout", "pending_verification", "pending_wait",
+    "未终态", "进行中", "等待中",
+}
+_FINAL_TERMINAL_STATES = {
+    "final", "settled", "terminal", "done", "completed", "finished",
+    "终态", "已完成", "已稳定",
+}
+_EVIDENCE_KEYS = ("evidence", "evidence_refs", "evidence_paths")
+
+
+def _sc_text(value):
+    return str(value).strip() if value is not None else ""
+
+
+def _sc_evidence(item):
+    values = []
+    if not isinstance(item, dict):
+        return values
+    for key in _EVIDENCE_KEYS:
+        raw = item.get(key)
+        if isinstance(raw, str):
+            raw = [raw]
+        if isinstance(raw, (list, tuple)):
+            for value in raw:
+                text = _sc_text(value)
+                if text and text not in values:
+                    values.append(text)
+    return values
+
+
+def _sc_scope(item, explicit_keys=("claim_scope", "scope")):
+    """只接受显式范围（对象/条件/角色/入口/版本/环境等）；缺失返回空。"""
+    if not isinstance(item, dict):
+        return {}
+    for key in explicit_keys:
+        value = item.get(key)
+        if isinstance(value, dict):
+            norm = {str(k): _sc_text(v) for k, v in value.items() if _sc_text(v)}
+            if norm:
+                return norm
+    norm = {}
+    for key in ("object", "object_id", "condition", "role", "entry", "version", "environment"):
+        value = _sc_text(item.get(key))
+        if value:
+            norm[key] = value
+    return norm
+
+
+def _claim_signal(obs):
+    if not isinstance(obs, dict):
+        return None
+    quantifier = _sc_text(obs.get("claim_quantifier", obs.get("quantifier"))).lower()
+    behavior = _sc_text(obs.get("claim_behavior", obs.get("claim_outcome",
+                                                          obs.get("claim_state")))).lower()
+    if quantifier not in _ALL_QUANTIFIERS or behavior not in _FAIL_OUTCOMES:
+        return None
+    return {"quantifier": quantifier, "behavior": behavior,
+            "scope": _sc_scope(obs, ("claim_scope", "scope")),
+            "id": _sc_text(obs.get("id"))}
+
+
+def _sc_terminal_state(obs):
+    """异步/终态判断：任何显式未终态信号都不能当反证；同步无异步标记视为已稳定。"""
+    saw_final = False
+    if obs.get("terminal") is True or obs.get("settled") is True or obs.get("is_final") is True:
+        saw_final = True
+    if obs.get("terminal") is False or obs.get("settled") is False or obs.get("is_final") is False:
+        return "nonfinal"
+    if obs.get("pending") is True or obs.get("in_progress") is True or obs.get("pending_result") is True:
+        return "nonfinal"
+    for key in ("terminal", "terminal_state", "async_state", "async_status", "operation_state"):
+        value = obs.get(key)
+        if isinstance(value, str):
+            text = value.strip().lower()
+            if text in _NON_TERMINAL_STATES:
+                return "nonfinal"
+            if text in _FINAL_TERMINAL_STATES:
+                saw_final = True
+    if saw_final:
+        return "final"
+    if obs.get("is_async") is True or any(k in obs for k in ("async_state", "async_status")):
+        return "nonfinal"
+    return "sync"
+
+
+def _control_signal(obs):
+    if not isinstance(obs, dict):
+        return None
+    raw_outcome = obs.get("control_observation")
+    if raw_outcome is None:
+        raw_outcome = obs.get("control_result", obs.get("observed_behavior"))
+    outcome_text = _sc_text(raw_outcome).lower()
+    normal = outcome_text in _NORMAL_OUTCOMES or obs.get("is_normal_control") is True
+    abnormal = outcome_text in _ABNORMAL_OUTCOMES and not normal
+    if not (normal or abnormal):
+        return None
+    return {"outcome": "normal" if normal else "abnormal",
+            "scope": _sc_scope(obs, ("control_scope", "scope")),
+            "evidence": _sc_evidence(obs),
+            "terminal_state": _sc_terminal_state(obs),
+            "id": _sc_text(obs.get("id"))}
+
+
+def _is_sc_observation(obs):
+    return _claim_signal(obs) is not None or _control_signal(obs) is not None
+
+
+def _as_invariant_list(value):
+    if isinstance(value, dict):
+        if isinstance(value.get("candidate_invariants"), list):
+            return [x for x in value["candidate_invariants"] if isinstance(x, dict)]
+        return []
+    if isinstance(value, (list, tuple)):
+        return [x for x in value if isinstance(x, dict)]
+    return []
+
+
+def _match_invariants(scope, invariants):
+    """只按同对象与显式条件/角色匹配 A1 候选不变量；不跨角色/条件拼接。"""
+    obj = _sc_text(scope.get("object") or scope.get("object_id"))
+    matched = []
+    if not obj:
+        return matched
+    for inv in invariants or []:
+        if _sc_text(inv.get("object")) != obj:
+            continue
+        iscope = inv.get("scope") if isinstance(inv.get("scope"), dict) else {}
+        ok = True
+        for key in ("role", "condition"):
+            expected = _sc_text(iscope.get(key))
+            if expected and _sc_text(scope.get(key)) != expected:
+                ok = False
+                break
+        if not ok:
+            continue
+        sentry = _sc_text(scope.get("entry"))
+        entries = {str(x).strip() for x in (inv.get("entries") or [])
+                   if str(x).strip()}
+        if _sc_text(inv.get("entry")):
+            entries.add(_sc_text(inv.get("entry")))
+        if sentry and entries and sentry not in entries:
+            continue
+        matched.append(inv)
+    return matched
+
+
+def _step_done(completed, step):
+    step_id = _sc_text(step.get("step_id"))
+    iid = _sc_text(step.get("candidate_invariant_id"))
+    keys = {step_id}
+    if iid:
+        keys.add(f"invariant:{iid}")
+    if any(key in completed for key in keys if key):
+        return True
+    return _sc_text(step.get("action")) in completed
+
+
+def _scope_text(scope):
+    return "，".join(f"{k}={v}" for k, v in sorted((scope or {}).items()))
+
+
+def _build_correction(claim, matched_controls, invariants):
+    obs = claim["obs"]
+    scope = claim["scope"]
+    cid = claim["id"]
+    matched_invs = _match_invariants(scope, invariants)
+    completed_raw = obs.get("completed_checks") or obs.get("completed_steps") or []
+    if isinstance(completed_raw, str):
+        completed_raw = [completed_raw]
+    completed = {_sc_text(x) for x in completed_raw if _sc_text(x)}
+    scope_text = _scope_text(scope)
+    anomaly_text = (obs.get("anomaly") or obs.get("observed_anomaly")
+                    or obs.get("observed_value"))
+    kept_anomaly = {
+        "observation_id": cid,
+        "anomaly": anomaly_text,
+        "preserved": True,
+        "needs_verification": True,
+        "evidence": _sc_evidence(obs),
+    }
+    steps, skipped = [], []
+    for inv in matched_invs:
+        iid = _sc_text(inv.get("id"))
+        step_id = f"invariant:{iid}" if iid else "candidate_invariant"
+        contrast = inv.get("minimal_contrast") if isinstance(inv.get("minimal_contrast"), dict) else {}
+        action = (_sc_text(contrast.get("action")) or _sc_text(inv.get("minimal_refuting_action"))
+                  or f"按候选不变量「{inv.get('candidate_invariant')}」执行最小单变量对照并独立读回")
+        step = {
+            "step_id": step_id,
+            "alternative": f"候选不变量/预期差异：{_sc_text(inv.get('candidate_invariant'))}",
+            "action": action,
+            "changes_one_factor": contrast.get("changes_one_factor"),
+            "expected_if_holds": contrast.get("expected_if_holds") or inv.get("candidate_invariant"),
+            "refute_if": contrast.get("refute_if") or inv.get("minimal_refuting_action"),
+            "missing_evidence": list(inv.get("missing_evidence") or []),
+            "candidate_invariant_id": inv.get("id"),
+            "conflict": bool(inv.get("conflict")),
+            "conflicts_with": list(inv.get("conflicts_with") or []),
+        }
+        if _step_done(completed, step):
+            skipped.append(step_id)
+        else:
+            steps.append(step)
+    control_ids = [c["id"] for c in matched_controls]
+    generic_steps = [
+        {
+            "step_id": "object_repeat_compare",
+            "alternative": "对象/数据特定差异 vs 范围整体失败",
+            "action": (f"固定范围「{scope_text}」的版本/入口/条件，对原异常对象与正常对照 "
+                       f"{control_ids} 分别重复同一动作并独立读回；仅原异常对象失败则保留原异常并"
+                       "缩小为对象/数据特定，对照也失败则复核对照证据并撤回范围收缩"),
+            "distinguishes": ["对象/数据特定差异", "范围整体失败"],
+        },
+        {
+            "step_id": "independent_entry_readback",
+            "alternative": "入口/缓存/观测时机差异 vs 对象真实异常",
+            "action": (f"固定原异常对象、版本与范围「{scope_text}」，换用另一独立读取入口或"
+                       "等待稳定后只读读回同一字段；区分入口/缓存/未终态差异与真实对象异常，不写入"),
+            "distinguishes": ["入口/缓存/观测时机差异", "对象真实异常"],
+        },
+    ]
+    for step in generic_steps:
+        if _step_done(completed, step):
+            skipped.append(step["step_id"])
+        else:
+            steps.append(step)
+    counterexamples = [{
+        "control_id": c["id"],
+        "outcome": "normal",
+        "terminal_state": c["terminal_state"],
+        "scope": c["scope"],
+        "evidence": c["evidence"],
+        "observed_value": c["obs"].get("observed_value", c["obs"].get("actual")),
+    } for c in matched_controls]
+    counterexample_refs = []
+    for c in matched_controls:
+        for ref in c["evidence"]:
+            if ref not in counterexample_refs:
+                counterexample_refs.append(ref)
+    missing = []
+    for inv in matched_invs:
+        for item in inv.get("missing_evidence") or []:
+            text = _sc_text(item)
+            if text and text not in missing:
+                missing.append(text)
+    for text in ("排除对象/数据特定差异的同范围重复对照证据",
+                 "排除入口/缓存/观测时机差异的独立只读读回证据"):
+        if text not in missing:
+            missing.append(text)
+    impact = None
+    for inv in matched_invs:
+        if isinstance(inv.get("impact_direction"), dict) and inv["impact_direction"]:
+            impact = dict(inv["impact_direction"])
+            break
+    if impact is None:
+        impact = (dict(obs["impact_direction"]) if isinstance(obs.get("impact_direction"), dict)
+                  else {"from": scope.get("object") or cid, "to": f"同范围正常对照 {control_ids}",
+                        "direction": "scope_narrowing", "expect": "原异常保留并区分替代解释"})
+    raw_id = "|".join([cid, json.dumps(scope, ensure_ascii=False, sort_keys=True),
+                       claim["behavior"]])
+    corr_id = "SC-" + hashlib.sha1(raw_id.encode("utf-8")).hexdigest()[:10].upper()
+    conflict_ids = [inv.get("id") for inv in matched_invs
+                    if inv.get("conflict") and inv.get("id")]
+    narrowed_text = (f"在范围「{scope_text}」内并非全部失败（同范围正常对照 "
+                     f"{'、'.join(control_ids)}）；结论适用范围缩小至原异常对象/条件，"
+                     f"原异常「{anomaly_text if anomaly_text is not None else '见原观察'}」仍保留待核实")
+    next_step = steps[0] if steps else None
+    next_action = (next_step["action"] if next_step else
+                   "已完成项不重复；等待新证据并复核原异常是否仍需追查")
+    return {
+        "schema": _SELF_CORRECTION_SCHEMA,
+        "id": corr_id,
+        "status": "narrowed",
+        "claim_id": cid,
+        "control_ids": control_ids,
+        "counterexample_refs": counterexample_refs,
+        "counterexamples": counterexamples,
+        "claim_quantifier": claim["quantifier"],
+        "claim_behavior": claim["behavior"],
+        "quantifier": claim["quantifier"],
+        "behavior": claim["behavior"],
+        "claim_scope": dict(scope),
+        "original_claim": {
+            "quantifier": "all", "behavior": claim["behavior"], "scope": dict(scope),
+            "text": _sc_text(obs.get("claim_text")),
+            "anomaly": anomaly_text,
+        },
+        "kept_anomaly": kept_anomaly,
+        "narrowed_scope": {
+            "quantifier": "some",
+            "original_quantifier": "all",
+            "scope": dict(scope),
+            "excluded_control_ids": list(control_ids),
+            "statement": narrowed_text,
+        },
+        "narrowed_scope_text": narrowed_text,
+        "candidate_invariant_ids": [inv.get("id") for inv in matched_invs if inv.get("id")],
+        "candidate_invariants": [{
+            "id": inv.get("id"), "candidate_invariant": inv.get("candidate_invariant"),
+            "minimal_contrast": inv.get("minimal_contrast"),
+            "missing_evidence": inv.get("missing_evidence"),
+            "impact_direction": inv.get("impact_direction"),
+            "conflict": inv.get("conflict"),
+        } for inv in matched_invs],
+        "conflict_invariant_ids": conflict_ids,
+        "missing_evidence": missing,
+        "impact_direction": impact,
+        "next_steps": steps,
+        "completed_steps_skipped": skipped,
+        "all_steps_completed": not steps,
+        "next_step_id": next_step.get("step_id") if next_step else None,
+        "next_action": next_action,
+        "evidence": list(dict.fromkeys(
+            _sc_evidence(obs) + counterexample_refs)),
+        "note": ("原异常保留；全称结论已被同范围正常对照推翻，适用范围收窄；"
+                 "异步未终态/错范围/无证据不计反证；正常对照不否定原异常，也不代表产品通过"
+                 + ("；候选不变量冲突并列，不择一" if conflict_ids else "")),
+    }
+
+
+def reconcile_claims(observations, candidate_invariants=None):
+    """从显式结构化信号中校正全称结论：同范围正常对照 → 保留原异常、收窄范围、给下一步。"""
+    items = extract_observations_from_records(observations or [])
+    claims, controls = [], []
+    for index, obs in enumerate(items):
+        claim = _claim_signal(obs)
+        if claim:
+            claim_id = claim["id"] or f"CLAIM-{index + 1}"
+            claims.append({"id": claim_id, "obs": obs, **claim})
+            continue
+        control = _control_signal(obs)
+        if control:
+            control_id = control["id"] or f"CONTROL-{index + 1}"
+            controls.append({"id": control_id, "obs": obs, **control})
+    invariants = _as_invariant_list(candidate_invariants)
+    corrections, excluded = [], []
+    claim_ids = {c["id"] for c in claims}
+    for claim in claims:
+        if not claim["scope"]:
+            for ctrl in controls:
+                fc = _sc_text(ctrl["obs"].get("for_claim"))
+                if fc and fc != claim["id"]:
+                    continue
+                excluded.append({"claim_id": claim["id"], "control_id": ctrl["id"],
+                                 "reason": "scope_missing",
+                                 "detail": "全称结论缺少显式范围，无法核对同范围对照"})
+            continue
+        matched = []
+        for ctrl in controls:
+            fc = _sc_text(ctrl["obs"].get("for_claim"))
+            if fc and fc != claim["id"]:
+                continue
+            if not ctrl["scope"]:
+                excluded.append({"claim_id": claim["id"], "control_id": ctrl["id"],
+                                 "reason": "scope_mismatch",
+                                 "detail": "对照缺少显式范围，不能证明与结论同范围"})
+                continue
+            if ctrl["scope"] != claim["scope"]:
+                excluded.append({"claim_id": claim["id"], "control_id": ctrl["id"],
+                                 "reason": "scope_mismatch",
+                                 "detail": f"对照范围 {ctrl['scope']} 与结论范围 {claim['scope']} 不一致"})
+                continue
+            if ctrl["terminal_state"] == "nonfinal":
+                excluded.append({"claim_id": claim["id"], "control_id": ctrl["id"],
+                                 "reason": "async_not_terminal",
+                                 "detail": "对照处于异步未终态，不能作为反证",
+                                 "evidence": ctrl["evidence"], "scope": ctrl["scope"]})
+                continue
+            if not ctrl["evidence"]:
+                excluded.append({"claim_id": claim["id"], "control_id": ctrl["id"],
+                                 "reason": "no_evidence",
+                                 "detail": "对照缺少原始证据，不能作为反证",
+                                 "scope": ctrl["scope"]})
+                continue
+            if ctrl["outcome"] == "normal":
+                matched.append(ctrl)
+        if matched:
+            corrections.append(_build_correction(claim, matched, invariants))
+    for ctrl in controls:
+        fc = _sc_text(ctrl["obs"].get("for_claim"))
+        if fc and fc not in claim_ids:
+            excluded.append({"claim_id": fc, "control_id": ctrl["id"],
+                             "reason": "claim_mismatch",
+                             "detail": "对照声明的结论编号不存在"})
+    return corrections, excluded
+
+
+def abnormal_controls_for_claim(observations, claim_id, scope):
+    """新证据：同范围、有证据且已终态的显式异常对照（用于撤销已不成立的反例）。"""
+    found = []
+    for obs in observations or []:
+        if not isinstance(obs, dict):
+            continue
+        ctrl = _control_signal(obs)
+        if not ctrl or ctrl["outcome"] != "abnormal":
+            continue
+        fc = _sc_text(obs.get("for_claim"))
+        if fc and claim_id and fc != claim_id:
+            continue
+        if ctrl["scope"] != (scope or {}):
+            continue
+        if ctrl["terminal_state"] == "nonfinal" or not ctrl["evidence"]:
+            continue
+        found.append({"control_id": ctrl["id"], "evidence": ctrl["evidence"],
+                      "outcome": "abnormal", "scope": ctrl["scope"]})
+    return found
+
+
+def extract_observations_from_records(records):
+    """从直接观察列表或采集记录（observed.*）中取出显式结构化纠偏观察。"""
+    out = []
+    if isinstance(records, dict):
+        for key in ("observations", "records", "items"):
+            if isinstance(records.get(key), list):
+                records = records[key]
+                break
+    if not isinstance(records, (list, tuple)):
+        return out
+    for index, rec in enumerate(records):
+        if not isinstance(rec, dict):
+            continue
+        if _is_sc_observation(rec):
+            out.append(dict(rec))
+            continue
+        rid = _sc_text(rec.get("id") or rec.get("record_id")) or f"REC-{index + 1}"
+        observed = rec.get("observed") if isinstance(rec.get("observed"), dict) else None
+        if not observed:
+            continue
+        for key in ("claim_observations", "self_correction_observations",
+                    "field_observations"):
+            blocks = observed.get(key)
+            if not isinstance(blocks, list):
+                continue
+            for block in blocks:
+                if not isinstance(block, dict) or not _is_sc_observation(block):
+                    continue
+                item = dict(block)
+                if not _sc_text(item.get("id")):
+                    item["id"] = f"{rid}:{key}:{len(out) + 1}"
+                out.append(item)
+        for field, kind in (("universal_claim", "universal_claim"),
+                            ("normal_control", "normal_control")):
+            raw = observed.get(field)
+            blocks = raw if isinstance(raw, list) else ([raw] if isinstance(raw, dict) else [])
+            for j, block in enumerate(blocks):
+                if not isinstance(block, dict):
+                    continue
+                item = dict(block)
+                item.setdefault("kind", kind)
+                if not _sc_text(item.get("id")):
+                    item["id"] = f"{rid}:{field}" + (f":{j + 1}" if len(blocks) > 1 else "")
+                out.append(item)
+    return out
+
+
+def _finding_universal_claim(finding):
+    if not isinstance(finding, dict):
+        return None
+    raw = finding.get("universal_claim")
+    source = raw if isinstance(raw, dict) else finding
+    if isinstance(raw, dict):
+        quantifier = _sc_text(source.get("quantifier", source.get("claim_quantifier"))).lower()
+        behavior = _sc_text(source.get("behavior", source.get("claim_behavior",
+                                                            source.get("claim_outcome")))).lower()
+        scope_raw = source.get("scope", source.get("claim_scope"))
+    else:
+        quantifier = _sc_text(source.get("claim_quantifier", source.get("quantifier"))).lower()
+        behavior = _sc_text(source.get("claim_behavior", source.get("claim_outcome",
+                                                                    source.get("claim_state")))).lower()
+        scope_raw = source.get("claim_scope")
+    if quantifier not in _ALL_QUANTIFIERS or behavior not in _FAIL_OUTCOMES:
+        return None
+    scope = ({str(k): _sc_text(v) for k, v in scope_raw.items() if _sc_text(v)}
+             if isinstance(scope_raw, dict) else {})
+    if not scope:
+        return None
+    claim_id = _sc_text(source.get("claim_id") or source.get("observation_id")
+                        or finding.get("claim_observation_id"))
+    return {"quantifier": quantifier, "behavior": behavior, "scope": scope,
+            "claim_id": claim_id}
+
+
+def _match_correction(claim, corrections):
+    if claim.get("claim_id"):
+        return next((c for c in corrections
+                     if c["claim_id"] == claim["claim_id"]
+                     and c["claim_scope"] == claim["scope"]
+                     and c["behavior"] == claim.get("behavior")), None)
+    return next((c for c in corrections
+                 if c["claim_scope"] == claim["scope"]
+                 and c["behavior"] == claim.get("behavior")), None)
+
+
+def _correction_to_finding_sc(corr):
+    keys = ("schema", "id", "status", "claim_id", "control_ids", "counterexample_refs",
+            "counterexamples", "claim_scope", "original_claim", "kept_anomaly",
+            "narrowed_scope", "narrowed_scope_text", "candidate_invariant_ids",
+            "candidate_invariants", "conflict_invariant_ids", "missing_evidence",
+            "impact_direction", "next_steps", "completed_steps_skipped",
+            "all_steps_completed", "next_step_id", "next_action", "evidence", "note")
+    out = {k: corr.get(k) for k in keys if k in corr}
+    out["correction_id"] = corr.get("id")
+    return out
+
+
+def _self_correction_issues(finding):
+    sc = finding.get("self_correction") if isinstance(finding, dict) else None
+    if not isinstance(sc, dict):
+        return ["missing_self_correction"]
+    issues = []
+    if sc.get("status") != "narrowed":
+        issues.append("status_not_narrowed")
+    narrowed = sc.get("narrowed_scope")
+    applicable = finding.get("applicable_scope")
+    if not (isinstance(narrowed, dict) and narrowed) and not (isinstance(applicable, dict) and applicable):
+        issues.append("narrowed_scope_missing")
+    kept = sc.get("kept_anomaly")
+    if not kept:
+        issues.append("kept_anomaly_missing")
+    elif isinstance(kept, dict) and not any(kept.get(k) for k in
+                                            ("anomaly", "observation_id", "evidence", "preserved")):
+        issues.append("kept_anomaly_missing")
+    refs = sc.get("counterexample_refs") or sc.get("control_ids") or []
+    if not isinstance(refs, list) or not [r for r in refs if _sc_text(r)]:
+        issues.append("counterexample_refs_missing")
+    steps = sc.get("next_steps")
+    has_next = bool(_sc_text(sc.get("next_action"))) or (
+        isinstance(steps, list)
+        and any(isinstance(s, dict) and _sc_text(s.get("action")) for s in steps))
+    if not has_next:
+        issues.append("next_action_missing")
+    return issues
+
+
+def apply_corrections_to_findings(findings, observations=None, candidate_invariants=None,
+                                   collection_records=None):
+    """把显式反例校正写入声明了全称结论的裁决条目（保留原判断/原异常，仅加收窄与下一步）。"""
+    items = []
+    if observations is not None:
+        items.extend(extract_observations_from_records(observations))
+    if collection_records is not None:
+        items.extend(extract_observations_from_records(collection_records))
+    corrections, excluded = reconcile_claims(items, candidate_invariants)
+    updated_list, applied = [], []
+    for index, finding in enumerate(findings or []):
+        if not isinstance(finding, dict):
+            updated_list.append(finding)
+            continue
+        claim = _finding_universal_claim(finding)
+        corr = _match_correction(claim, corrections) if claim else None
+        if not corr:
+            updated_list.append(finding)
+            continue
+        existing = finding.get("self_correction") if isinstance(finding.get("self_correction"), dict) else None
+        if existing and not _self_correction_issues(finding) \
+                and (existing.get("correction_id") or existing.get("id")) == corr["id"]:
+            updated_list.append(finding)
+            continue
+        updated = dict(finding)
+        sc_obj = _correction_to_finding_sc(corr)
+        updated["self_correction"] = sc_obj
+        updated["scope_narrowed"] = True
+        updated["applicable_scope"] = dict(corr["claim_scope"])
+        updated["narrowed_scope"] = corr["narrowed_scope"]
+        updated["narrowed_scope_statement"] = corr["narrowed_scope_text"]
+        updated["counterexample_refs"] = list(corr["counterexample_refs"])
+        updated["kept_anomaly"] = corr["kept_anomaly"]
+        updated_list.append(updated)
+        applied.append({"finding_id": finding.get("id") or f"#{index + 1}",
+                        "correction_id": corr["id"], "claim_id": corr["claim_id"],
+                        "control_ids": corr["control_ids"],
+                        "narrowed_scope_text": corr["narrowed_scope_text"],
+                        "next_action": corr["next_action"]})
+    return {"schema": _SELF_CORRECTION_SCHEMA, "applied": len(applied),
+            "applied_refs": applied, "corrections": corrections,
+            "excluded_counterexamples": excluded, "findings": updated_list}
+
+
+def audit_findings(findings, collection_records=None, observations=None,
+                   candidate_invariants=None):
+    """正式报告/裁决前校验：已被同范围正常对照推翻的全称判断不得无提示保留。"""
+    items = []
+    if observations is not None:
+        items.extend(extract_observations_from_records(observations))
+    if collection_records is not None:
+        items.extend(extract_observations_from_records(collection_records))
+    corrections, _excluded = reconcile_claims(items, candidate_invariants) if items else ([], [])
+    violations = []
+    for index, finding in enumerate(findings or []):
+        if not isinstance(finding, dict):
+            continue
+        ident = finding.get("id") or f"#{index}"
+        claim = _finding_universal_claim(finding)
+        corr = _match_correction(claim, corrections) if claim else None
+        sc = finding.get("self_correction")
+        if corr:
+            issues = _self_correction_issues(finding)
+            if isinstance(sc, dict) and sc.get("correction_id") and sc.get("correction_id") != corr["id"]:
+                if "correction_mismatch" not in issues:
+                    issues.append("correction_mismatch")
+            if isinstance(sc, dict) and sc.get("claim_id") and sc.get("claim_id") != corr["claim_id"]:
+                if "claim_mismatch" not in issues:
+                    issues.append("claim_mismatch")
+            if issues:
+                violations.append({
+                    "index": index, "id": ident, "code": "universal_claim_refuted_unaddressed",
+                    "correction_id": corr["id"], "claim_id": corr["claim_id"],
+                    "control_ids": corr["control_ids"],
+                    "counterexample_refs": corr["counterexample_refs"],
+                    "narrowed_scope_text": corr["narrowed_scope_text"],
+                    "next_action": corr["next_action"],
+                    "kept_anomaly": corr["kept_anomaly"],
+                    "missing": issues,
+                    "message": ("全称判断已被同范围正常对照推翻，正式报告不得无提示保留原判断；"
+                                "须保留原异常、缩小适用范围并给出可区分替代解释的下一步"
+                                "（运行 observation_review.py apply-corrections 或补齐 self_correction）"),
+                })
+        elif isinstance(sc, dict):
+            issues = _self_correction_issues(finding)
+            if issues:
+                violations.append({
+                    "index": index, "id": ident, "code": "self_correction_incomplete",
+                    "missing": issues,
+                    "message": "self_correction 缺少收窄范围/保留原异常/正常对照引用/下一步，"
+                               "不得以不完整纠偏呈现",
+                })
+    return violations
+
+
+def review(observations, comparisons=None, evidence_index=None, candidate_invariants=None):
     """observations: [{"id","action","before","after","reread","page_a","page_b","saved","shown","actual","expected","target","reference"}]
     每条仅按显式字段做机械比对；明确声明但缺少一侧/必需语义时登记未检查，
     明确不适用单列；差异只形成待复核线索，不自动判缺陷。
     带 rule + readback 的条目走 adjudicate_rule_readback：明确适用规则与同范围独立读回
-    矛盾直接裁决；歧义/证据不足/冲突只列待补反证，不盲目升级。"""
+    矛盾直接裁决；歧义/证据不足/冲突只列待补反证，不盲目升级。
+    显式结构化全称结论 + 同范围正常对照：输出 self_corrections（保留原异常、收窄范围、给出可区分替代解释的下一步）
+    与 excluded_counterexamples（异步未终态/错范围/无证据不得当反证）。"""
     rows, findings, pending, not_checked, not_applicable = [], [], [], [], []
     comparisons = comparisons or []
     rule_results = []
@@ -343,13 +982,18 @@ def review(observations, comparisons=None, evidence_index=None):
         if isinstance(obs, dict) and obs.get("anomaly") and not any(f.get("observation_id") == obs.get("id") for f in findings):
             pending.append({"observation_id": obs.get("id"), "kind": "observed_anomaly_unverified",
                             "anomaly": obs.get("anomaly"), "reason": "已观察到异常但无验证结论，需复核"})
-    return {"schema": SCHEMA, "tool_version": TOOL_VERSION, "observations_checked": len(rows),
-            "findings": findings, "pending_confirmation": pending, "not_checked": not_checked,
-            "not_applicable": not_applicable, "rule_readback": rule_results,
-            "limits": "仅比较显式提供的观察字段；明确声明但缺侧/缺必需语义的登记未检查；"
-                      "明确不适用单列；差异先形成待复核线索，不替代证据链与缺陷裁决。"
-                      "规则-读回仅在规则明确适用且同范围独立读回有证据矛盾时裁决冲突；"
-                      "歧义/证据不足/冲突只列反证动作，不盲目升级。"}
+    result = {"schema": SCHEMA, "tool_version": TOOL_VERSION, "observations_checked": len(rows),
+              "findings": findings, "pending_confirmation": pending, "not_checked": not_checked,
+              "not_applicable": not_applicable, "rule_readback": rule_results,
+              "limits": "仅比较显式提供的观察字段；明确声明但缺侧/缺必需语义的登记未检查；"
+                        "明确不适用单列；差异先形成待复核线索，不替代证据链与缺陷裁决。"
+                        "规则-读回仅在规则明确适用且同范围独立读回有证据矛盾时裁决冲突；"
+                        "歧义/证据不足/冲突只列反证动作，不盲目升级。"}
+    corrections, excluded_controls = reconcile_claims(observations, candidate_invariants)
+    if corrections or excluded_controls:
+        result["self_corrections"] = corrections
+        result["excluded_counterexamples"] = excluded_controls
+    return result
 
 
 def challenge_views(observations=None, existing_conclusions=None):
@@ -447,6 +1091,7 @@ def main(argv=None):
     a = sub.add_parser("review")
     a.add_argument("--observations", required=True)
     a.add_argument("--comparisons")
+    a.add_argument("--invariants", help="A1 business_knowledge invariants/relations 输出或候选数组")
     a.add_argument("--out")
     b = sub.add_parser("challenge")
     b.add_argument("--observations")
@@ -462,11 +1107,40 @@ def main(argv=None):
     e = sub.add_parser("rule-readback")
     e.add_argument("--input", required=True)
     e.add_argument("--out")
+    f = sub.add_parser("apply-corrections",
+                       help="把显式同范围正常对照的纠偏写入声明全称结论的 findings，保留原异常并收窄范围")
+    f.add_argument("--observations", required=True, help="观察 JSON/JSONL，或采集记录文件（含 observed.*）")
+    f.add_argument("--findings", required=True, help="findings JSONL/JSON 数组")
+    f.add_argument("--invariants", help="可选：A1 candidate_invariants 输出/relations 输出/数组")
+    f.add_argument("--out", help="写出更新后的 findings（缺省只回显 JSON）")
     args = ap.parse_args(argv)
+
+    def load(p):
+        if not p:
+            return None
+        return json.loads(Path(p).read_text(encoding="utf-8-sig"))
+
+    def load_records(p):
+        path = Path(p)
+        text = path.read_text(encoding="utf-8-sig")
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError:
+            rows = [json.loads(line) for line in text.splitlines() if line.strip()]
+            return rows
+        if isinstance(parsed, dict):
+            for key in ("records", "observations", "findings", "items"):
+                if isinstance(parsed.get(key), list):
+                    return parsed[key]
+            return [parsed]
+        return parsed
+
     try:
-        load = lambda p: json.loads(Path(p).read_text(encoding="utf-8-sig")) if p else None
         if args.cmd == "review":
-            res = review(load(args.observations), load(args.comparisons))
+            obs = load_records(args.observations)
+            if isinstance(obs, dict) and isinstance(obs.get("observations"), list):
+                obs = obs["observations"]
+            res = review(obs, load(args.comparisons), candidate_invariants=load(args.invariants))
         elif args.cmd == "challenge":
             res = challenge_views(load(args.observations), load(args.conclusions))
         elif args.cmd == "amplify":
@@ -475,6 +1149,25 @@ def main(argv=None):
             res = group_findings(load(args.findings))
         elif args.cmd == "rule-readback":
             res = adjudicate_rule_readback(load(args.input))
+        elif args.cmd == "apply-corrections":
+            obs = load_records(args.observations)
+            if isinstance(obs, dict) and isinstance(obs.get("observations"), list):
+                obs = obs["observations"]
+            findings = load_records(args.findings)
+            if isinstance(findings, dict) and isinstance(findings.get("findings"), list):
+                findings = findings["findings"]
+            res = apply_corrections_to_findings(findings, observations=obs,
+                                                candidate_invariants=load(args.invariants))
+            if args.out:
+                out_path = Path(args.out)
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                if out_path.suffix.lower() == ".jsonl":
+                    out_path.write_text("".join(
+                        json.dumps(row, ensure_ascii=False) + "\n"
+                        for row in res["findings"]), encoding="utf-8")
+                else:
+                    out_path.write_text(json.dumps(res["findings"], ensure_ascii=False, indent=2),
+                                        encoding="utf-8")
         else:
             res = None
         if res is None:
@@ -484,7 +1177,7 @@ def main(argv=None):
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2
     text = json.dumps(res, ensure_ascii=False, indent=2)
-    if args.out:
+    if args.out and args.cmd != "apply-corrections":
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(text, encoding="utf-8")
     print(text)

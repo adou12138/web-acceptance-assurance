@@ -35,6 +35,7 @@ from pathlib import Path
 
 OBS_SCHEMA_HINT = "OBS-ACT-"
 CLASSES = ("expected-4xx", "background-noise", "real-failure")
+LOCAL_FIELD_SCHEMA = "local-field-observations/1"
 LEAD_BASIS = {
     "7.35": "独立通道：console 增量 / page error / unhandled rejection 采集",
     "7.36": "独立通道：网络响应采集（非页面回显）",
@@ -121,9 +122,43 @@ def _json_object_argument(text):
     return value
 
 
+def _field_observation_lead(block):
+    """现场字段采集块 → lead 三键（只记可疑与依据，不做判定）。"""
+    kind = str(block.get("kind") or "").lower()
+    uncertainty = block.get("uncertainty")
+    pending_note = "（观察器未能自动判定，保留待核实）" if uncertainty else ""
+    if kind in ("universal_claim", "normal_control") or any(
+            k in block for k in ("claim_quantifier", "control_observation")):
+        return ("现场采集字段：全称判断范围与同范围正常对照事实待核对"
+                f"{pending_note}（见 observed.field_observations）")
+    if kind in ("rule_hint", "rule_prompt", "rule_readback") or any(
+            k in block for k in ("hint_text", "hint", "rule", "readback")):
+        hint = block.get("hint_text")
+        if not hint and isinstance(block.get("hint"), dict):
+            hint = block["hint"].get("text")
+        return (f"现场采集字段：规则提示「{str(hint or '')[:60]}」与现场读回是否完整一致待核对"
+                f"{pending_note}（见 observed.field_observations）")
+    before = block.get("before")
+    after = block.get("after")
+    return (f"现场采集字段：动作前后同对象选择 {before!r}→{after!r}"
+            "（稳定读数 " + str(block.get("settled_after") or block.get("after_settled")) + "）"
+            f"是否丢失及复跑开销待核对{pending_note}（见 observed.field_observations）")
+
+
+def _observer_blocks(observer_result):
+    """校验并取出 browser_observer.js 局部观察接口的输出（local-field-observations/1）。"""
+    if not isinstance(observer_result, dict) or observer_result.get("schema") != LOCAL_FIELD_SCHEMA:
+        raise ValueError("observer_result: 必须为 browser_observer.js 的 local-field-observations/1 结果")
+    blocks = observer_result.get("fieldObservations")
+    if not isinstance(blocks, list) or any(not isinstance(item, dict) for item in blocks):
+        raise ValueError("observer_result.fieldObservations: 必须为JSON对象列表")
+    return [dict(item) for item in blocks]
+
+
 def convert(collect, action_id, tc_ref, page_url, evidence, report_class,
             action_type=None, target_ref=None, before=None, after=None,
-            invalid_input=False, expected_statuses=None, whitelist_reason=None):
+            invalid_input=False, expected_statuses=None, whitelist_reason=None,
+            field_observations=None, observer_result=None):
     """返回 (obs_record, candidates)。report_class 决定是否生成候选与盲区表述。
 
     **窗口归属（审核缺陷修复）**：优先使用 `windowFindings`（本窗口新增事件触发的判定，
@@ -138,6 +173,18 @@ def convert(collect, action_id, tc_ref, page_url, evidence, report_class,
         findings = collect.get("findings") or []
     obs_id = f"{OBS_SCHEMA_HINT}{action_id}"
     observed = _facts_from(collect)
+    if field_observations is None:
+        field_observations = collect.get("fieldObservations") or []
+        if collect.get("schema") == LOCAL_FIELD_SCHEMA:
+            field_observations = _observer_blocks(collect)
+    if not isinstance(field_observations, list) or any(
+            not isinstance(item, dict) for item in field_observations):
+        raise ValueError("field_observations: 必须为JSON对象列表")
+    field_observations = [dict(item) for item in field_observations]
+    if observer_result is not None:
+        field_observations.extend(_observer_blocks(observer_result))
+    if field_observations:
+        observed["field_observations"] = field_observations
     statuses = [r.get("status") for r in observed["network"]
                 if isinstance(r.get("status"), int)]
     server_errors = sorted({s for s in statuses if s >= 500})
@@ -217,6 +264,12 @@ def convert(collect, action_id, tc_ref, page_url, evidence, report_class,
             })
 
     # 未命中任何 finding 但出现 5xx/网络错误时（real-failure），补一条候选由裁决核
+    for field_block in field_observations:
+        leads.append({
+            "suspicion": _field_observation_lead(field_block),
+            "basis": "独立通道：现场采集字段（DOM/只读读回）",
+            "where": page_url,
+        })
     if real_failure and not findings:
         failures = [r for r in observed["network"] if isinstance(r.get("status"), int) and r["status"] >= 500]
         if failures:
@@ -360,16 +413,28 @@ def main(argv=None):
                              "「预期 4xx 未登记白名单」")
     parser.add_argument("--whitelist-reason",
                         help="白名单业务理由（非空才认，避免「预期」二字成为滤噪开关）")
+    parser.add_argument("--field-observation", action="append", type=_json_object_argument,
+                        default=[],
+                        metavar="JSON",
+                        help="现场采集字段块（可重复；selection/rule_hint），只落 observed 与 lead")
+    parser.add_argument("--observer",
+                        help="browser_observer.js 局部观察接口输出 JSON 文件"
+                             "（local-field-observations/1），自动消费其 fieldObservations")
     args = parser.parse_args(argv)
 
     collect = json.loads(Path(args.collect).read_text(encoding="utf-8-sig"))
+    observer_result = None
+    if args.observer:
+        observer_result = json.loads(Path(args.observer).read_text(encoding="utf-8-sig"))
     record, candidates = convert(collect, args.action_id, args.tc_ref,
                                  args.page_url, args.evidence, args.report_class,
                                  action_type=args.action_type, target_ref=args.target_ref,
                                  before=args.before, after=args.after,
                                  invalid_input=args.invalid_input,
                                  expected_statuses=args.expected_statuses,
-                                 whitelist_reason=args.whitelist_reason)
+                                 whitelist_reason=args.whitelist_reason,
+                                 field_observations=args.field_observation,
+                                 observer_result=observer_result)
     Path(args.out_obs).write_text(json.dumps(record, ensure_ascii=False) + "\n", encoding="utf-8")
     if args.out_candidates:
         text = "".join(json.dumps(c, ensure_ascii=False) + "\n" for c in candidates)

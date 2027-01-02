@@ -31,6 +31,30 @@ STORY2 = "1000000000000000002"
 STORY_A = "1000000000000000009"
 ID22 = "9" * 16 + STORY2[-6:]
 
+_KB_ENV_KEYS = ("KB_PATH", "QA_KB_HOME")
+_MASKED_KB_ENV = {}
+
+
+def setUpModule():
+    # 仅在本模块测试作用域内屏蔽宿主知识库配置，缺安装/本地降级前提不受宿主影响；模块结束恢复外部值
+    for key in _KB_ENV_KEYS:
+        if key in os.environ:
+            _MASKED_KB_ENV[key] = os.environ.pop(key)
+
+
+def tearDownModule():
+    os.environ.update(_MASKED_KB_ENV)
+    _MASKED_KB_ENV.clear()
+
+
+def _isolated_kb_env(extra=None):
+    env = dict(os.environ)
+    for key in _KB_ENV_KEYS:
+        env.pop(key, None)
+    if extra:
+        env.update(extra)
+    return env
+
 
 def _write(path: Path, text: str):
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -238,10 +262,7 @@ class KbQueryFixture(unittest.TestCase):
         cls._tmp.cleanup()
 
     def _run(self, args, kb=None, env_extra=None, script=None):
-        env = dict(os.environ)
-        env.pop("KB_PATH", None)
-        if env_extra:
-            env.update(env_extra)
+        env = _isolated_kb_env(env_extra)
         cmd = [sys.executable, "-B", str(script or KB_QUERY)]
         if kb is not False:
             cmd += ["--kb", str(kb or self.kb)]
@@ -307,6 +328,22 @@ class KbQueryFixture(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(d["status"], "ok")
         self.assertTrue(any("--include-enrichment" in w for w in d.get("warnings", [])))
+
+    def test_explicit_fake_shared_config_still_effective_in_isolated_scope(self):
+        # 隔离只屏蔽宿主继承值；显式传入的临时假共享入口与显式 --kb 仍生效
+        fake_home = self.base / "fake_shared_home"
+        fake_home.mkdir(exist_ok=True)
+        (fake_home / "kb.py").write_text(
+            "import json, sys\n"
+            "raw = sys.argv[1:]\n"
+            "kb = raw[raw.index('--kb') + 1]\n"
+            "print(json.dumps({'schema': 'kb-query/1', 'status': 'partial', 'command': 'status',\n"
+            "                  'items': [], 'warnings': ['fake-shared-hit'], 'kb_root': kb}))\n",
+            encoding="utf-8")
+        r, d = self._run(["status"], env_extra={"QA_KB_HOME": str(fake_home), "KB_PATH": "fake-kb-env"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(d["status"], "partial")
+        self.assertIn("fake-shared-hit", d.get("warnings", []))
 
     def test_search_body_beyond_1500_chars_and_help_noise_skipped(self):
         # 长文档：目标词在 2000+ 字之后仍能命中
@@ -488,8 +525,7 @@ class KbQueryFixture(unittest.TestCase):
             "'amb': flow.resolve_contract_from_kb('2000001', r'%s'), "
             "'none': flow.resolve_contract_from_kb('2000003', r'%s')}, ensure_ascii=False))"
             % (FLOW_DIR, self.kb, self.kb, self.kb))
-        env = dict(os.environ)
-        env.pop("KB_PATH", None)
+        env = _isolated_kb_env()
         r = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True,
                            encoding="utf-8", errors="replace", env=env, timeout=120)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -639,10 +675,7 @@ class SharedEngineArchitecture(unittest.TestCase):
         cls._tmp.cleanup()
 
     def _run(self, cmd, env_extra=None, cwd=None):
-        env = dict(os.environ)
-        env.pop("KB_PATH", None)
-        if env_extra:
-            env.update(env_extra)
+        env = _isolated_kb_env(env_extra)
         r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
                            errors="replace", env=env, cwd=cwd, timeout=120)
         data = None
@@ -796,11 +829,7 @@ class KbEngineAuditHardeningTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def _run_kb_query(self, args, env_extra=None):
-        env = dict(os.environ)
-        env.pop("KB_PATH", None)
-        env.pop("QA_KB_HOME", None)
-        if env_extra:
-            env.update(env_extra)
+        env = _isolated_kb_env(env_extra)
         r = subprocess.run([sys.executable, "-B", str(KB_QUERY), "--kb", str(self.kb)] + list(args),
                            capture_output=True, text=True, encoding="utf-8", errors="replace",
                            env=env, timeout=60)
@@ -815,8 +844,7 @@ class KbEngineAuditHardeningTests(unittest.TestCase):
             self.assertEqual(d["error_code"], "invalid_arguments")
 
         # 独立 -m kb_engine 入口同样结构化
-        env = dict(os.environ)
-        env.pop("KB_PATH", None)
+        env = _isolated_kb_env()
         r = subprocess.run([sys.executable, "-B", "-m", "kb_engine", "search"],
                            cwd=str(SCRIPTS), capture_output=True, text=True, encoding="utf-8", env=env)
         self.assertEqual(r.returncode, 2)
@@ -827,7 +855,7 @@ class KbEngineAuditHardeningTests(unittest.TestCase):
         lone.mkdir()
         (lone / "kb_query.py").write_text(KB_QUERY.read_text(encoding="utf-8"), encoding="utf-8")
         r2 = subprocess.run([sys.executable, "-B", str(lone / "kb_query.py"), "search"],
-                            capture_output=True, text=True, encoding="utf-8")
+                            capture_output=True, text=True, encoding="utf-8", env=_isolated_kb_env())
         self.assertEqual(r2.returncode, 2, r2.stdout)
         d2 = json.loads(r2.stdout)
         self.assertEqual(d2["schema"], "kb-query/1")

@@ -458,6 +458,9 @@ def _detail_table(finding, evidence_root, link_base, *, missing_required=False):
     dedup_text = _dedup_note_text(finding)
     if dedup_text:
         parts.append(f"<tr><td style='color:#656d76'>去重关系</td><td>{esc(dedup_text)}</td></tr>")
+    correction_text = sem.self_correction_text(finding)
+    if correction_text:
+        parts.append(f"<tr><td style='color:#656d76'>结论纠偏</td><td>{esc(correction_text)}</td></tr>")
     parts.append("</table>")
     return "".join(parts)
 
@@ -509,6 +512,15 @@ def render_adjudication_section(findings, shots_by_id=None, *, evidence_root=Non
     add(f"<p class='sub'>{esc(sem.count_line(summary))}。"
         "详情取自裁决文件原文，渲染器只呈现、不判定；条目缺字段时显式标注「未提供」，"
         "不做推断补全。体验建议与风险均不计入确认缺陷数，不影响业务裁决。</p>")
+    corrected = [f for f in findings or [] if isinstance(f, dict) and sem.self_correction(f)]
+    if corrected:
+        add("<h3>结论纠偏（反例校正）</h3>")
+        for finding in corrected:
+            fid = finding.get("id") or "—"
+            info = sem.self_correction(finding)
+            cid = f"（{esc(info['id'])}）" if info.get("id") else ""
+            add(f"<p class='sub'><code>{esc(str(fid))}</code>{cid}："
+                f"{esc(sem.self_correction_text(finding))}</p>")
     for index, finding in enumerate(defects, 1):
         ident = finding.get("id") or f"#{index}"
         add(f"<h3>{esc(str(ident))}　{tag(ADJ_CLASS_LABELS, finding.get('classification'))}</h3>")
@@ -519,8 +531,15 @@ def render_adjudication_section(findings, shots_by_id=None, *, evidence_root=Non
         add("<h3>未达确认条件的产品缺陷（待核实，不计入确认缺陷）</h3>")
         for index, finding in enumerate(unconfirmed, 1):
             ident = finding.get("id") or f"#{index}"
+            support_blocked = sem.defect_support_blocks_confirmation(finding)
             add(f"<h4>{esc(str(ident))}　{tag(ADJ_CLASS_LABELS, finding.get('classification'))}"
-                f"　<span class='tag t-amber'>未达 E1 确认条件</span></h4>")
+                f"　<span class='tag t-amber'>"
+                f"{'确认依据不足（待确认）' if support_blocked else '未达 E1 确认条件'}</span></h4>")
+            support_text = sem.support_reason(finding) if support_blocked else ""
+            if support_text:
+                add(f"<p class='sub'><b>待确认原因</b>：{esc(support_text)}。"
+                    "事实观察与证据引用按原文保留，不按确认缺陷计数。"
+                    "可在补充依据后重新裁决，或保持待确认/风险。</p>")
             add(_detail_table(finding, evidence_root, link_base, missing_required=False))
             for shot in shots_by_id.get(str(ident), []):
                 add(shot)

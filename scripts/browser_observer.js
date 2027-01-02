@@ -948,7 +948,553 @@
     return evaluateFacts(facts, options);
   }
 
-  const api = { collect, evaluateFacts, emptyAttackSurface, normalizeAttackSurface };
+  // ---- 可选局部现场观察接口（S3b）：只读显式局部范围，不点击、不注入事件/业务逻辑 ----
+  const LOCAL_SNAPSHOT_SCHEMA = 'local-field-snapshot/1';
+  const LOCAL_FIELD_SCHEMA = 'local-field-observations/1';
+  const LOCAL_SELECTION_CONTROL_LIMIT = 5000;
+  const LOCAL_READBACK_ROW_LIMIT = 200;
+
+  function localText(value, limit) {
+    if (value === null || value === undefined) return '';
+    return String(value).replace(/\s+/g, ' ').trim().slice(0, limit);
+  }
+
+  function localSelector(value, name) {
+    if (typeof value !== 'string' || !value.trim()) {
+      throw new TypeError(name + '必须是非空的明确局部CSS选择器');
+    }
+    const selector = value.trim();
+    if (selector.length > 500) throw new TypeError(name + '过长');
+    if (/^(html|body|:root|\*)$/i.test(selector) || /^html\s+body$/i.test(selector)) {
+      throw new TypeError(name + '必须是明确的局部范围，不能是整页或通配选择器');
+    }
+    return selector;
+  }
+
+  function localScope(options) {
+    if (!isRecord(options.scope)) throw new TypeError('scope必须是包含明确selector的对象');
+    return { selector: localSelector(options.scope.selector, 'scope.selector') };
+  }
+
+  function localObjectId(options, rawScope) {
+    const value = options.objectId !== undefined ? options.objectId
+      : (rawScope && rawScope.objectId !== undefined ? rawScope.objectId : null);
+    if (typeof value !== 'string' || !value.trim()) {
+      throw new TypeError('objectId必须是非空字符串（显式声明观察对象）');
+    }
+    return value.trim().slice(0, 120);
+  }
+
+  function localObjectAttribute(options) {
+    const rawScope = isRecord(options.scope) ? options.scope : {};
+    const raw = rawScope.objectAttribute !== undefined ? rawScope.objectAttribute
+      : (options.objectAttribute !== undefined ? options.objectAttribute : 'data-object-id');
+    if (raw === null || raw === false) return null;
+    if (typeof raw !== 'string' || !/^data-[a-z0-9-]{1,60}$/i.test(raw)) {
+      throw new TypeError('objectAttribute必须是data-*属性名或null');
+    }
+    return raw;
+  }
+
+  function localDuration(value, fallback, min, max, name) {
+    if (value === undefined) return fallback;
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
+      throw new TypeError(name + '必须是' + min + '到' + max + '之间的数字');
+    }
+    return value;
+  }
+
+  function localNow() {
+    try {
+      if (typeof performance !== 'undefined' && performance && typeof performance.now === 'function') {
+        return performance.now();
+      }
+    } catch (_) { /* 回退到时间戳 */ }
+    return Date.now();
+  }
+
+  function localWait(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+  }
+
+  function localRequireBrowser() {
+    if (typeof document === 'undefined' || typeof window === 'undefined') {
+      throw new Error('局部字段观察需要浏览器document和window');
+    }
+  }
+
+  function localPageUrl() {
+    try {
+      return parsePageUrl(window.location.href).url;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function localQuerySingle(selector, label) {
+    let list;
+    try {
+      list = document.querySelectorAll(selector);
+    } catch (_) {
+      throw new TypeError(label + '不是合法CSS选择器');
+    }
+    if (!list || list.length === 0) return { element: null, reason: 'not_found', matches: 0 };
+    if (list.length > 1) return { element: null, reason: 'ambiguous', matches: list.length };
+    const element = list[0];
+    if (!element || element === document.body || element === document.documentElement) {
+      return { element: null, reason: 'not_local', matches: 1 };
+    }
+    return { element, reason: null, matches: 1 };
+  }
+
+  function localAttrValue(element, attribute) {
+    if (!attribute || !element || typeof element.getAttribute !== 'function') return null;
+    const value = element.getAttribute(attribute);
+    return typeof value === 'string' && value.trim() ? value.trim().slice(0, 120) : null;
+  }
+
+  function localClosestAttr(element, attribute) {
+    if (!attribute || !element) return null;
+    try {
+      if (typeof element.closest === 'function') {
+        const marked = element.closest('[' + attribute + ']');
+        if (marked) return localAttrValue(marked, attribute);
+      }
+      return localAttrValue(element, attribute);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function localVisibleText(element, limit) {
+    if (!element) return '';
+    const tag = typeof element.localName === 'string' ? element.localName.toLowerCase() : '';
+    // 永不读取表单控件的输入值/选项原文，也不读取脚本样式原文
+    if (['script', 'style', 'noscript', 'template', 'input', 'textarea', 'select'].includes(tag)) return '';
+    let text = '';
+    try {
+      text = typeof element.innerText === 'string' ? element.innerText : String(element.textContent || '');
+    } catch (_) {
+      text = '';
+    }
+    return localText(text, limit);
+  }
+
+  function localSelectionRead(scope, objectId, objectAttribute) {
+    const lookup = localQuerySingle(scope.selector, 'scope.selector');
+    if (!lookup.element) {
+      return {
+        schema: LOCAL_SNAPSHOT_SCHEMA, kind: 'selection', page_url: localPageUrl(),
+        object_id: objectId, effective_object_id: null, object_attribute: objectAttribute,
+        object_attribute_value: null, object_identity: 'unknown', scope: { selector: scope.selector },
+        found: false, reason: lookup.reason, matches: lookup.matches,
+        selection: null, pending: false, pending_regions: 0, captured_at_ms: Math.round(localNow()),
+        stable: false, stability: 'scope_unavailable', samples: 1
+      };
+    }
+    const root = lookup.element;
+    const attributeValue = localClosestAttr(root, objectAttribute);
+    let identity = 'explicit_only';
+    let effectiveId = objectId;
+    if (attributeValue !== null) {
+      if (attributeValue === objectId) {
+        identity = 'verified';
+      } else {
+        identity = 'mismatch';
+        effectiveId = attributeValue;
+      }
+    }
+    const inputs = Array.from(root.querySelectorAll('input[type="checkbox"], input[type="radio"]'));
+    const selects = Array.from(root.querySelectorAll('select[multiple]'));
+    let total = 0;
+    let selected = 0;
+    let counted = 0;
+    for (const input of inputs) {
+      counted += 1;
+      if (counted > LOCAL_SELECTION_CONTROL_LIMIT) {
+        return {
+          schema: LOCAL_SNAPSHOT_SCHEMA, kind: 'selection', page_url: localPageUrl(),
+          object_id: objectId, effective_object_id: effectiveId, object_attribute: objectAttribute,
+          object_attribute_value: attributeValue, object_identity: identity,
+          scope: { selector: scope.selector }, found: true, reason: 'scope_truncated',
+          selection: null, pending: false, pending_regions: 0, captured_at_ms: Math.round(localNow()),
+          stable: false, stability: 'unmeasurable', samples: 1
+        };
+      }
+      total += 1;
+      if (input.checked === true) selected += 1;
+    }
+    for (const select of selects) {
+      const options = Array.from(select.options || []);
+      counted += options.length;
+      if (counted > LOCAL_SELECTION_CONTROL_LIMIT) {
+        return {
+          schema: LOCAL_SNAPSHOT_SCHEMA, kind: 'selection', page_url: localPageUrl(),
+          object_id: objectId, effective_object_id: effectiveId, object_attribute: objectAttribute,
+          object_attribute_value: attributeValue, object_identity: identity,
+          scope: { selector: scope.selector }, found: true, reason: 'scope_truncated',
+          selection: null, pending: false, pending_regions: 0, captured_at_ms: Math.round(localNow()),
+          stable: false, stability: 'unmeasurable', samples: 1
+        };
+      }
+      total += options.length;
+      for (const option of options) if (option.selected === true) selected += 1;
+    }
+    let pendingRegions = 0;
+    try {
+      const rootPending = typeof root.getAttribute === 'function' &&
+        (root.getAttribute('aria-busy') === 'true' || root.getAttribute('data-loading') === 'true' ||
+          root.getAttribute('data-live-pending') === 'true');
+      const marks = root.querySelectorAll('[aria-busy="true"], [data-loading="true"], [data-live-pending="true"]');
+      pendingRegions = marks.length + (rootPending ? 1 : 0);
+    } catch (_) { pendingRegions = 0; }
+    return {
+      schema: LOCAL_SNAPSHOT_SCHEMA, kind: 'selection', page_url: localPageUrl(),
+      object_id: objectId, effective_object_id: effectiveId, object_attribute: objectAttribute,
+      object_attribute_value: attributeValue, object_identity: identity,
+      scope: { selector: scope.selector }, found: true,
+      reason: total === 0 ? 'no_selectable_controls' : null,
+      selection: total === 0 ? null : { total, selected },
+      pending: pendingRegions > 0, pending_regions: pendingRegions,
+      captured_at_ms: Math.round(localNow()), stable: null, stability: 'not_checked', samples: 1
+    };
+  }
+
+  async function snapshotSelectionField(options) {
+    localRequireBrowser();
+    const scope = localScope(options);
+    const objectId = localObjectId(options, options.scope);
+    const objectAttribute = localObjectAttribute(options);
+    const waitForStable = options.waitForStable !== false;
+    const quietMs = localDuration(options.quietMs, 200, 0, 5000, 'quietMs');
+    const timeoutMs = localDuration(options.timeoutMs, Math.max(1200, quietMs + 600), 50, 15000, 'timeoutMs');
+    const first = localSelectionRead(scope, objectId, objectAttribute);
+    if (!first.found || first.reason) return first;
+    if (!waitForStable) return Object.assign(first, { stable: null, stability: 'not_checked', samples: 1 });
+    const start = localNow();
+    let lastSig = JSON.stringify([first.selection, first.object_identity, first.object_attribute_value, first.pending]);
+    let lastChange = start;
+    let samples = 1;
+    while (true) {
+      await localWait(16);
+      const read = localSelectionRead(scope, objectId, objectAttribute);
+      samples += 1;
+      if (!read.found || read.reason) {
+        return Object.assign(read, { stable: false, stability: read.found ? 'unmeasurable' : 'scope_unavailable', samples });
+      }
+      const now = localNow();
+      const sig = JSON.stringify([read.selection, read.object_identity, read.object_attribute_value, read.pending]);
+      if (sig !== lastSig) {
+        lastSig = sig;
+        lastChange = now;
+      }
+      if (!read.pending && now - lastChange >= quietMs) {
+        return Object.assign(read, {
+          stable: true, stability: 'stable', samples, stable_for_ms: Math.round(now - lastChange)
+        });
+      }
+      if (now - start >= timeoutMs) {
+        return Object.assign(read, { stable: false, stability: 'timeout', samples });
+      }
+    }
+  }
+
+  function snapshotRuleHintField(options) {
+    localRequireBrowser();
+    const objectId = localObjectId(options, options.scope);
+    const objectAttribute = localObjectAttribute(options);
+    const hintCfg = isRecord(options.hint) ? options.hint : {};
+    const readbackCfg = isRecord(options.readback) ? options.readback : {};
+    const hintSelector = localSelector(hintCfg.selector !== undefined ? hintCfg.selector : options.hintSelector,
+      'hint.selector');
+    const readbackSelector = localSelector(readbackCfg.selector, 'readback.selector');
+    const rowSelector = localSelector(readbackCfg.fieldRowSelector || 'tr', 'readback.fieldRowSelector');
+    const labelSelector = localSelector(readbackCfg.fieldLabelSelector || 'th', 'readback.fieldLabelSelector');
+    const valueSelector = localSelector(readbackCfg.fieldValueSelector || 'td', 'readback.fieldValueSelector');
+    const uncertainty = [];
+    let hintText = null;
+    const hintSource = localText(hintCfg.source || options.hintSource || '页面规则提示（同页只读）', 120);
+    const hintLookup = localQuerySingle(hintSelector, 'hint.selector');
+    if (!hintLookup.element) {
+      uncertainty.push('hint_scope_' + hintLookup.reason);
+    } else {
+      const attr = localClosestAttr(hintLookup.element, objectAttribute);
+      if (attr !== null && attr !== objectId) uncertainty.push('hint_object_mismatch');
+      hintText = localVisibleText(hintLookup.element, 300);
+      if (!hintText) {
+        hintText = null;
+        uncertainty.push('hint_text_unavailable');
+      }
+    }
+    let fields = null;
+    const rbLookup = localQuerySingle(readbackSelector, 'readback.selector');
+    if (!rbLookup.element) {
+      uncertainty.push('readback_scope_' + rbLookup.reason);
+    } else {
+      const attr = localClosestAttr(rbLookup.element, objectAttribute);
+      if (attr !== null && attr !== objectId) {
+        uncertainty.push('readback_object_mismatch');
+      } else {
+        let rows;
+        try {
+          rows = Array.from(rbLookup.element.querySelectorAll(rowSelector));
+        } catch (_) {
+          throw new TypeError('readback.fieldRowSelector不是合法CSS选择器');
+        }
+        if (rows.length === 0) {
+          uncertainty.push('readback_rows_unavailable');
+        } else if (rows.length > LOCAL_READBACK_ROW_LIMIT) {
+          uncertainty.push('readback_rows_truncated');
+        } else {
+          fields = {};
+          for (const row of rows) {
+            let labelEl = null;
+            let valueEl = null;
+            try {
+              labelEl = row.querySelector(labelSelector);
+              valueEl = row.querySelector(valueSelector);
+            } catch (_) {
+              throw new TypeError('readback字段选择器不是合法CSS选择器');
+            }
+            if (!labelEl) continue;
+            const label = localVisibleText(labelEl, 80);
+            if (!label) continue;
+            if (Object.prototype.hasOwnProperty.call(fields, label)) {
+              fields[label] = null;
+              uncertainty.push('readback_duplicate_field');
+              continue;
+            }
+            const valueTag = valueEl && typeof valueEl.localName === 'string' ? valueEl.localName.toLowerCase() : '';
+            if (!valueEl || ['input', 'textarea', 'select'].includes(valueTag)) {
+              fields[label] = null;
+              uncertainty.push(valueEl ? 'readback_value_is_input' : 'readback_value_unavailable');
+            } else {
+              const value = localVisibleText(valueEl, 80);
+              fields[label] = value || null;
+            }
+          }
+          if (Object.keys(fields).length === 0) uncertainty.push('readback_fields_unavailable');
+        }
+      }
+    }
+    let expectedFields = [];
+    if (options.expectedFields !== undefined && !Array.isArray(options.expectedFields)) {
+      throw new TypeError('expectedFields必须是字符串数组（来自规则/需求的显式字段清单）');
+    }
+    for (const raw of options.expectedFields || []) {
+      if (typeof raw !== 'string') throw new TypeError('expectedFields每项必须是字符串');
+      const name = localText(raw, 80);
+      if (name && !expectedFields.includes(name)) expectedFields.push(name);
+    }
+    if (expectedFields.length === 0) uncertainty.push('expected_fields_not_declared');
+    const readback = {
+      source: localText(readbackCfg.source || '同页DOM只读（非独立通道）', 120),
+      independent: false,
+      scope: { object_id: objectId },
+      fields
+    };
+    if (readbackCfg.evidence !== undefined) {
+      const evidence = typeof readbackCfg.evidence === 'string' ? [readbackCfg.evidence] : readbackCfg.evidence;
+      if (!Array.isArray(evidence) || evidence.some(item => typeof item !== 'string')) {
+        throw new TypeError('readback.evidence必须是字符串或字符串数组');
+      }
+      const cleaned = evidence.map(item => localText(item, 300)).filter(Boolean);
+      if (cleaned.length) readback.evidence = cleaned;
+    }
+    return {
+      schema: LOCAL_SNAPSHOT_SCHEMA, kind: 'rule_hint', page_url: localPageUrl(),
+      object_id: objectId, object_attribute_value: localClosestAttr(hintLookup.element, objectAttribute),
+      hint: { selector: hintSelector, source: hintSource, found: Boolean(hintLookup.element), text: hintText },
+      readback: {
+        selector: readbackSelector, fields, source: readback.source,
+        independent: false, evidence: readback.evidence || null
+      },
+      expected_fields: expectedFields, uncertainty: Array.from(new Set(uncertainty)), captured_at_ms: Math.round(localNow())
+    };
+  }
+
+  async function snapshotLocalField(options = {}) {
+    if (!isRecord(options)) throw new TypeError('options必须是对象');
+    if (options.kind === 'selection') return snapshotSelectionField(options);
+    if (options.kind === 'rule_hint') return snapshotRuleHintField(options);
+    throw new TypeError('kind必须是 selection 或 rule_hint');
+  }
+
+  function localNormalizeRerun(raw) {
+    if (raw === undefined || raw === null) return { payload: { observed: false }, unverifiable: false };
+    if (!isRecord(raw)) return { payload: { observed: false }, unverifiable: true };
+    const observedFlag = raw.observed === true || raw.performed === true || raw.measured === true;
+    const keys = ['extra_clicks', 'extra_operations', 'extra_steps', 'extra_actions',
+      'clicks', 'operations', 'steps', 'actions'];
+    let count = null;
+    for (const key of keys) {
+      if (Number.isInteger(raw[key]) && raw[key] >= 0) { count = raw[key]; break; }
+    }
+    if (observedFlag && count !== null) return { payload: { observed: true, extra_clicks: count }, unverifiable: false };
+    if (raw.observed === false && count === null) return { payload: { observed: false }, unverifiable: false };
+    return { payload: { observed: false }, unverifiable: true };
+  }
+
+  function localDigest(snapshot) {
+    if (!snapshot || !snapshot.found || !snapshot.selection) return null;
+    return {
+      object_id: snapshot.effective_object_id || snapshot.object_id,
+      selected: snapshot.selection.selected,
+      total: snapshot.selection.total
+    };
+  }
+
+  function localSnapshotProblem(snapshot, label, objectId, requireStable, requireIdentityAttribute) {
+    const codes = [];
+    if (!isRecord(snapshot) || snapshot.schema !== LOCAL_SNAPSHOT_SCHEMA || snapshot.kind !== 'selection') {
+      return [label + '_snapshot_invalid'];
+    }
+    if (snapshot.object_id !== objectId) codes.push(label + '_object_id_mismatch');
+    if (!snapshot.found) {
+      codes.push(label + '_' + (snapshot.reason || 'unavailable'));
+      return codes;
+    }
+    if (snapshot.object_identity === 'mismatch') codes.push(label + '_object_mismatch');
+    if (requireIdentityAttribute && snapshot.object_identity === 'explicit_only') {
+      codes.push(label + '_object_identity_missing');
+    }
+    if (!snapshot.selection) codes.push(label + '_' + (snapshot.reason || 'unmeasurable'));
+    if (requireStable && snapshot.stable !== true) codes.push(label + '_not_stable');
+    return codes;
+  }
+
+  async function observeSelectionField(options) {
+    const scope = localScope(options);
+    const objectId = localObjectId(options, options.scope);
+    const objectAttribute = localObjectAttribute(options);
+    let after = options.after;
+    let settledAfter = options.settledAfter;
+    if (after === undefined) {
+      after = await snapshotSelectionField({ kind: 'selection', scope: options.scope, objectId, objectAttribute });
+      if (settledAfter === undefined) settledAfter = after;
+    }
+    const before = options.before;
+    const uncertainty = [];
+    uncertainty.push(...localSnapshotProblem(before, 'before', objectId, true, false));
+    const beforeAttrPresent = Boolean(before && before.found && before.object_attribute_value !== null);
+    const settledProvided = settledAfter !== undefined;
+    uncertainty.push(...localSnapshotProblem(after, 'after', objectId, !settledProvided, beforeAttrPresent));
+    if (settledProvided) {
+      uncertainty.push(...localSnapshotProblem(settledAfter, 'settled', objectId, true, beforeAttrPresent));
+    }
+    for (const snapshot of [before, after, settledAfter]) {
+      if (isRecord(snapshot) && snapshot.scope && snapshot.scope.selector !== scope.selector) {
+        uncertainty.push('snapshot_scope_selector_mismatch');
+      }
+      if (isRecord(snapshot) && snapshot.page_url && before && before.page_url &&
+          snapshot.page_url !== before.page_url) {
+        uncertainty.push('snapshot_page_url_mismatch');
+      }
+    }
+    const rerun = localNormalizeRerun(options.rerun);
+    if (rerun.unverifiable) uncertainty.push('rerun_measurement_unverifiable');
+    const block = {
+      kind: 'selection',
+      observer: 'browser_observer.js',
+      observer_schema: LOCAL_FIELD_SCHEMA,
+      object_id: objectId,
+      operation: localText(options.operation, 120),
+      page_url: (before && before.page_url) || localPageUrl(),
+      before: localDigest(before),
+      after: localDigest(after),
+      rerun: rerun.payload
+    };
+    if (settledProvided) block.settled_after = localDigest(settledAfter);
+    if (typeof options.clearTrigger === 'string' && options.clearTrigger.trim()) {
+      block.clear_trigger = localText(options.clearTrigger, 40);
+    }
+    if (typeof options.expectedClear === 'boolean') block.expected_clear = options.expectedClear;
+    if (options.expectedSelectionAfter !== undefined) {
+      if (!Number.isInteger(options.expectedSelectionAfter) || options.expectedSelectionAfter < 0) {
+        throw new TypeError('expectedSelectionAfter必须是非负整数（显式声明的预期选择数）');
+      }
+      block.expected_selection_after = options.expectedSelectionAfter;
+    }
+    const unique = Array.from(new Set(uncertainty));
+    if (unique.length) block.uncertainty = unique;
+    return {
+      schema: LOCAL_FIELD_SCHEMA,
+      kind: 'selection',
+      fieldObservations: [block],
+      limitations: [
+        '仅只读显式局部范围内的选择控件布尔/计数快照；不点击、不注入事件或业务逻辑、不修改页面/存储/网络',
+        '不读取输入值、密码、选项/标签原文；缺失作用域、非稳定快照、对象标识不一致或复跑计数不完整一律保留 uncertainty，不按0、合法清空或已证实处理',
+        '清空语义/预期字段/复跑计数只采信宿主显式声明或实测输入，不从页面文案或按钮标识猜测意图'
+      ]
+    };
+  }
+
+  async function observeRuleHintField(options) {
+    const snapshot = options.snapshot !== undefined ? options.snapshot : snapshotRuleHintField(options);
+    if (!isRecord(snapshot) || snapshot.schema !== LOCAL_SNAPSHOT_SCHEMA || snapshot.kind !== 'rule_hint') {
+      throw new TypeError('snapshot必须是本观察器 rule_hint 快照结果');
+    }
+    const objectId = localObjectId(options, options.scope);
+    const uncertainty = Array.isArray(snapshot.uncertainty) ? snapshot.uncertainty.slice() : [];
+    if (snapshot.object_id !== objectId) uncertainty.push('snapshot_object_id_mismatch');
+    if (options.expectedFields !== undefined) {
+      if (!Array.isArray(options.expectedFields)) {
+        throw new TypeError('expectedFields必须是字符串数组（来自规则/需求的显式字段清单）');
+      }
+      const names = [];
+      for (const raw of options.expectedFields) {
+        if (typeof raw !== 'string') throw new TypeError('expectedFields每项必须是字符串');
+        const name = localText(raw, 80);
+        if (name && !names.includes(name)) names.push(name);
+      }
+      snapshot.expected_fields = names;
+      const stale = uncertainty.indexOf('expected_fields_not_declared');
+      if (stale >= 0) uncertainty.splice(stale, 1);
+      if (names.length === 0) uncertainty.push('expected_fields_not_declared');
+    }
+    const rb = snapshot.readback || {};
+    const readback = {
+      source: localText(rb.source || '同页DOM只读（非独立通道）', 120),
+      independent: false,
+      scope: { object_id: objectId },
+      fields: rb.fields === undefined ? null : rb.fields
+    };
+    if (Array.isArray(rb.evidence) && rb.evidence.length) readback.evidence = rb.evidence.slice();
+    const hint = snapshot.hint || {};
+    const block = {
+      kind: 'rule_hint',
+      observer: 'browser_observer.js',
+      observer_schema: LOCAL_FIELD_SCHEMA,
+      object_id: objectId,
+      operation: localText(options.operation, 120),
+      page_url: snapshot.page_url || localPageUrl(),
+      hint_text: hint.text || '',
+      hint_source: hint.source || localText(options.hintSource || '页面规则提示（同页只读）', 120),
+      expected_fields: Array.isArray(snapshot.expected_fields) ? snapshot.expected_fields.slice() : [],
+      readback
+    };
+    const unique = Array.from(new Set(uncertainty.filter(Boolean)));
+    if (unique.length) block.uncertainty = unique;
+    return {
+      schema: LOCAL_FIELD_SCHEMA,
+      kind: 'rule_hint',
+      fieldObservations: [block],
+      limitations: [
+        '仅只读显式局部范围的可见规则提示文本与读回字段（表格式行/标签/显示值）；不读取表单输入值/密码/源码，不点击、不注入业务逻辑',
+        '同页DOM读回固定 independent=false，不能当独立通道；缺失作用域/字段、重复字段或输入控件值一律保留 uncertainty 或空值，不猜测意图、不自动判缺陷'
+      ]
+    };
+  }
+
+  async function observeLocalField(options = {}) {
+    if (!isRecord(options)) throw new TypeError('options必须是对象');
+    if (options.kind === 'selection') return observeSelectionField(options);
+    if (options.kind === 'rule_hint') return observeRuleHintField(options);
+    throw new TypeError('kind必须是 selection 或 rule_hint');
+  }
+
+  const api = { collect, evaluateFacts, emptyAttackSurface, normalizeAttackSurface,
+    snapshotLocalField, observeLocalField };
   const isNodeMain = typeof module === 'object' && module !== null && typeof module.exports === 'object' &&
     typeof require === 'function' && require.main === module;
   if (isNodeMain) {

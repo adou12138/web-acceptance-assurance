@@ -42,6 +42,13 @@ raw → triaged → accepted / rejected / unresolved
 
 **规则-读回与异步终态裁决（LH-OBJECTIVE-01 二轮）**：明确适用规则（`applicable=true`、原文/来源、无歧义/冲突、可比较预期）与同对象/字段/版本范围独立读回（`independent=true`、有证据）矛盾时，用 `observation_review.adjudicate_rule_readback` 裁决为 `confirmed_conflict` 并带 `rule_readback` 证据；规则歧义、证据不足、范围/独立性不足、规则冲突或读回冲突只返回 `pending_counter_evidence` 与反证动作，不盲升，`phase_gate.check_adjudications` 拒绝未证实的缺陷升级。异步查询/操作未等到同一 `operation_id` 终态前，旧结果不可判失败；超时无终态记待核实；仅终态失败（或终态成功后旧结果覆盖终态/结果不符）可判失败；固定睡眠与重复写为无效证据（`async_query.py` + `scan-collection`/`phase_gate` 校验）。
 
+**确认缺陷支撑（R2）**：确认缺陷在 `defect_support` 显式声明依据：`kind=explicit_rule` 须带规则原文 `rule_text`、来源 `rule_source`（`applicable=false`/歧义/冲突不成立），或 `kind=business_necessity` 须带业务必要性 `necessity` 与证据（`evidence`/`evidence_refs` 或已有证据）；预期仅推断（如刷新/重登后入口消失但仍可直接访问且需求未规定保留入口）标 `kind=inference`（或顶层 `inference_only=true`），转待确认/风险并保留事实观察与证据，不得按确认缺陷交付。`phase_gate.check_adjudications`/`check-adjudication` 与 `delivery_bundle` 交付入口拦截明确仅推断或支撑不全的确认缺陷（`defect_support_inference_only`/`defect_support_incomplete`），展示层转「待确认」且保留事实证据；明确需求约定的对比度不达标（如需求写明 WCAG 4.5:1 实测更低）仍可判缺陷，纯建议不升缺陷。**新任务必须加 `--require-defect-support`**（`check-adjudication` 与 `complete --phase adjudicate` 复用同一开关）：确认缺陷未声明 `defect_support` 或支撑为空同样拦截（`defect_support_missing`/`defect_support_incomplete`），违规项保留 `preserved_facts` 事实快照并提示补规则/业务必要性依据或转待确认；建议与风险不受影响；不传开关的历史记录保持原行为兼容。可照用命令：
+
+```bash
+python scripts/phase_gate.py check-adjudication <workspace>/03-adjudicate/findings.jsonl --require-defect-support
+python scripts/phase_gate.py complete <workspace>/phase-state.json --phase adjudicate --session <当前会话> --findings <workspace>/03-adjudicate/findings.jsonl --require-defect-support
+```
+
 ## 聚类与最小化
 
 - **保留原失败与全部样本**：聚类不覆盖原始记录；重试波动保留每次结果，不撤销首败。

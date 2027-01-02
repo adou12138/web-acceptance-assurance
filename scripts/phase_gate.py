@@ -54,6 +54,8 @@ _DELIVERY = _sibling("delivery_bundle")
 DELIVERY_MANIFEST_SCHEMA = _DELIVERY.MANIFEST_SCHEMA
 _ASYNC_QUERY = _sibling("async_query")
 _OBSERVATION_REVIEW = _sibling("observation_review")
+_FIELD_SIGNALS = _sibling("field_signals")
+_ADJUDICATION_SEMANTICS = _sibling("adjudication_semantics")
 
 SCHEMA = "phase-state/2"
 MODES = ("gated", "autonomous")
@@ -1250,10 +1252,18 @@ def revise(state, phase, attack_coverage=None, exploration=None, collection=None
                 f"{violations[0].get('code')}（{violations[0].get('message', '')[:80]}）；"
                 "修正采集记录后重新 revise")
         old_state = (entry.get("collection") or {}).get("state")
-        entry["collection"] = ({"state": "empty", "records": 0, "violations": [],
-                                "checked_at": _now()} if not records
-                               else {"state": "provided", "records": len(records),
-                                     "violations": [], "checked_at": _now()})
+        try:
+            fs_summary = _FIELD_SIGNALS.summary(
+                _FIELD_SIGNALS.extract_field_signals(records)) if records else None
+        except Exception as exc:  # noqa: BLE001 - 提取失败留痕，不静默
+            fs_summary = {"schema": _FIELD_SIGNALS.SCHEMA, "error": str(exc)}
+        if not records:
+            entry["collection"] = {"state": "empty", "records": 0, "violations": [],
+                                   "checked_at": _now()}
+        else:
+            entry["collection"] = {"state": "provided", "records": len(records),
+                                   "violations": [], "field_signals": fs_summary,
+                                   "checked_at": _now()}
         new_state = entry["collection"]["state"]
         if old_state and old_state != new_state:
             relaxed["collection"] = f"{old_state} -> {new_state}"
@@ -1405,13 +1415,16 @@ def _auto_build_delivery(workspace, task=None):
 def complete(state, phase, note=None, session=None, attack_coverage=None,
              exploration=None, artifacts=None, assumptions=None, regression=None,
              collection=None, ui_handoff=None, findings=None, delivery=None,
-             workspace=None):
+             workspace=None, require_defect_support=False):
     session = _require_session(state, session)
     entry = _entry(state, phase)
     if entry["status"] != "in_progress":
         raise ValueError(f"phase {phase} is not in progress (status={entry['status']})")
     if entry.get("session") and entry["session"] != session:
         raise ValueError(f"阶段 {phase} 在会话 {entry['session']} 中开始，不得在 {session} 中结束")
+    if require_defect_support and phase != "adjudicate":
+        raise ValueError("--require-defect-support 只对 adjudicate 阶段收尾生效"
+                         "（与 check-adjudication 同一开关）")
     if phase == "execute":
         entry["attack_coverage"] = _attack_check(attack_coverage)
         entry["exploration"] = _exploration_check(exploration)
@@ -1437,8 +1450,14 @@ def complete(state, phase, note=None, session=None, attack_coverage=None,
                                        "violations": [], "notices": notices,
                                        "checked_at": _now()}
             else:
+                try:
+                    fs_summary = _FIELD_SIGNALS.summary(
+                        _FIELD_SIGNALS.extract_field_signals(records))
+                except Exception as exc:  # noqa: BLE001 - 提取失败留痕，不静默
+                    fs_summary = {"schema": _FIELD_SIGNALS.SCHEMA, "error": str(exc)}
                 entry["collection"] = {"state": "provided", "records": len(records),
                                        "violations": [], "notices": notices,
+                                       "field_signals": fs_summary,
                                        "checked_at": _now()}
         else:
             entry["collection"] = {"state": "not_provided", "checked_at": _now()}
@@ -1494,17 +1513,25 @@ def complete(state, phase, note=None, session=None, attack_coverage=None,
             selected_path = selection["path"]
             records = _load_records(selected_path)
             collection_records = _load_records(collection) if collection is not None else None
-            violations = check_adjudications(records, collection_records=collection_records)
+            violations = check_adjudications(
+                records, collection_records=collection_records,
+                require_defect_support=bool(require_defect_support))
             notices = [v for v in violations if v.get("notice")]
             blocking = [v for v in violations if not v.get("notice")]
             if blocking:
+                support_hint = ""
+                if any(str(v.get("code") or "").startswith("defect_support_") for v in blocking):
+                    support_hint = ("；确认缺陷须补明确规则原文/来源/适用或可验证业务必要性说明及证据后重交，"
+                                    "或转为待确认/风险（保留事实观察与证据）")
                 raise ValueError(
                     f"裁决条目存在 {len(blocking)} 处结构违规，未收尾："
-                    f"{blocking[0].get('code')}（{blocking[0].get('message', '')[:80]}）；"
+                    f"{blocking[0].get('code')}（{blocking[0].get('message', '')[:80]}）"
+                    f"{support_hint}；"
                     "补齐缺陷四要素/证据等级/证据归因后重新 complete（可重试）——"
                     "交付失败与业务结论分开判定，此处不自动改写业务结论")
             entry["findings"] = {"state": "provided" if records else "empty",
                                  "records": len(records), "violations": [],
+                                 "require_defect_support": bool(require_defect_support),
                                  "notices": notices, "checked_at": _now(),
                                  "path": selected_path,
                                  "selection_source": selection.get("source"),
@@ -1513,7 +1540,8 @@ def complete(state, phase, note=None, session=None, attack_coverage=None,
                                  "evidence_attribution": ("checked" if collection_records is not None
                                                           else "not_run")}
         else:
-            entry["findings"] = {"state": "not_provided", "checked_at": _now()}
+            entry["findings"] = {"state": "not_provided", "checked_at": _now(),
+                                 "require_defect_support": bool(require_defect_support)}
         # 统一交付登记：三阶段产物由 delivery_bundle 收拢到 final/，此处只校验 manifest
         # 自述与磁盘实况一致（verify 单一来源）。缺失/有缺口压待核实但不拒绝收尾——
         # 交付完整性属可补正缺口，与 findings 的"条目不合规拒绝收尾"分账处理。
@@ -1552,7 +1580,8 @@ def complete(state, phase, note=None, session=None, attack_coverage=None,
         else:
             entry["delivery"] = {"state": "not_provided", "checked_at": _now()}
     elif attack_coverage is not None or exploration is not None or collection is not None \
-            or ui_handoff is not None or findings is not None or delivery is not None:
+            or ui_handoff is not None or findings is not None or delivery is not None \
+            or require_defect_support:
         # 这两个结论只对 execute 有意义，check_verdict 也只读 execute。静默丢弃会让
         # 调用方以为"交了、被记录了"，实际没进任何门禁——收尾时最不该有的错觉。
         extra = [n for n, v in (("--attack-coverage", attack_coverage),
@@ -1560,10 +1589,11 @@ def complete(state, phase, note=None, session=None, attack_coverage=None,
                                 ("--collection", collection),
                                 ("--ui-handoff", ui_handoff),
                                 ("--findings", findings),
-                                ("--delivery", delivery)) if v is not None]
+                                ("--delivery", delivery),
+                                ("--require-defect-support", require_defect_support or None)) if v is not None]
         raise ValueError(f"{' / '.join(extra)} 对当前 phase={phase} 不生效："
                          "attack-coverage/exploration/collection/ui-handoff 只对 execute 阶段生效，"
-                         "findings/delivery 只对 adjudicate 阶段生效")
+                         "findings/delivery/require-defect-support 只对 adjudicate 阶段生效")
     # 裁决前置的两份清单：允许在 execute 收尾时提前登记，让「终检会索要什么」在检查点
     # 就可见。此前只有 check_verdict 才索要，执行期结束毫无提示，被迫在下一会话补登
     # ——与「每阶段停会话换模型」直接冲突。登记只做结构校验，不替代终检的独立判断：
@@ -3001,11 +3031,14 @@ def _same_source_groups(findings):
     return related
 
 
-def check_adjudications(findings, collection_records=None):
+def check_adjudications(findings, collection_records=None, require_defect_support=False):
     """裁决阶段合规检查：诚实性规则的机械投影。
 
     判定为违规的是「交付失败」——裁决条目本身不完整或证据错账，阻断的是交付收尾；
     业务结论由 check_verdict 与既有门禁另行合成，此处不自动改写业务结论。
+    require_defect_support=True（新任务 --require-defect-support 开关）：确认缺陷必须
+    声明可核验支撑（明确规则或业务必要性），缺失/空/仅推断/不全均拦截并保留事实；
+    不传时保持历史行为（未声明支撑的旧记录兼容放行）。
     """
     violations = []
     related = _same_source_groups(findings)
@@ -3119,6 +3152,42 @@ def check_adjudications(findings, collection_records=None):
                                    "message": "裁决条目不含现象/复现步骤/预期/实际字段（旧格式）："
                                               "本轮按旧格式兼容放行并留痕，重交时请补齐四要素——"
                                               "否则报告无法呈现缺陷详情"})
+            # R2：确认缺陷支撑。明确仅推断或无规则/业务必要性支撑时拦截（转待确认/补依据），
+            # 保留事实观察与证据；未声明支撑字段的历史记录无开关时保持兼容不新增违规，
+            # 新任务传 --require-defect-support 后缺失/空支撑同样拦截。
+            support_info = _ADJUDICATION_SEMANTICS.defect_support(finding)
+            support_status = support_info["status"]
+            support_code = None
+            if support_status == "inference_only":
+                support_code = "defect_support_inference_only"
+            elif support_status == "incomplete":
+                support_code = "defect_support_incomplete"
+            elif require_defect_support and support_status == "absent" \
+                    and str(grade or "").strip().upper() == "E1" \
+                    and finding.get("page_observed") is True:
+                support_code = "defect_support_missing"
+            if support_code:
+                gaps = list(support_info["gaps"])
+                if support_code == "defect_support_missing" and not gaps:
+                    gaps = ["support_missing"]
+                if support_code == "defect_support_inference_only":
+                    message = ("确认缺陷的预期仅为推断（无明确规则或业务必要性支撑）："
+                               "不得按确认缺陷交付；请转为待确认/风险并保留事实观察与证据，"
+                               "或补充规则原文/来源/适用或业务必要性说明及证据后重交")
+                elif support_code == "defect_support_incomplete":
+                    message = ("确认缺陷支撑声明不完整（"
+                               + "、".join(support_info["gaps"]) + "）：请补明确规则原文/来源/适用"
+                               "或业务必要性说明及证据后重交，或转为待确认并保留事实观察与证据")
+                else:
+                    message = ("确认缺陷未声明支撑依据（缺 defect_support）：请补充明确规则"
+                               "原文/来源/适用或可验证业务必要性说明及证据后重交，"
+                               "或转为待确认/风险并保留事实观察与证据")
+                violations.append({
+                    "index": index, "id": ident, "code": support_code,
+                    "status": support_status, "gaps": gaps,
+                    "pending_confirmation": True,
+                    "preserved_facts": _ADJUDICATION_SEMANTICS.factual_snapshot(finding),
+                    "message": message})
         # 证据归因（可选举证通道）：提供采集记录时，每条 evidence_refs 须能归因到
         # 本轮采集——记录 ID 或登记的 evidence_paths 文件（全路径或文件名均可）。
         # 归因失败即阻断：引用一份与本轮采集无关的证据（如另一任务的截图）看似有据、
@@ -3165,6 +3234,22 @@ def check_adjudications(findings, collection_records=None):
                                "message": "dedup_note 标注为「派生分账」的条目不得分类为 "
                                           "product_defect 计入产品缺陷数；请改为对应分账分类"
                                           "（如 requirement_issue）或更正关系类型"})
+    # S3（LH-GOAL-REVIEW）：现场采集字段提取的信号必须有追查去向，不能只在采集里躺着、
+    # 到交付静默消失；仅有提示/推测/读回不全的待补证信号不得直接按产品缺陷交付。
+    if collection_records is not None:
+        try:
+            violations.extend(_FIELD_SIGNALS.audit_violations(collection_records, findings))
+        except Exception as exc:  # noqa: BLE001 - 提取失败必须阻断，不得静默跳过
+            violations.append({
+                "index": -1, "code": "field_signal_extract_failed",
+                "message": f"现场字段信号提取失败，无法确认信号去向：{exc}"})
+        try:
+            violations.extend(_OBSERVATION_REVIEW.audit_findings(
+                findings, collection_records=collection_records))
+        except Exception as exc:  # noqa: BLE001 - 纠偏审计失败必须阻断，不得静默跳过
+            violations.append({
+                "index": -1, "code": "self_correction_audit_failed",
+                "message": f"全称结论纠偏审计失败，无法确认结论适用范围：{exc}"})
     return violations
 
 
@@ -3290,6 +3375,10 @@ def main(argv=None):
                         "同一输入）。adjudicate 阶段收尾提供则先过裁决合规校验，违规拒绝收尾；"
                         "缺失记 not_provided 留痕；建议同一份文件依次 校验→渲染"
                         "（render_report_html.py --adjudication）→收尾")
+    p.add_argument("--require-defect-support", action="store_true",
+                   help="新任务必须传（与 check-adjudication 同一开关）：确认缺陷须声明可核验支撑"
+                        "（明确规则原文/来源/适用或业务必要性说明+证据）；缺失/空/仅推断/不全"
+                        "一律拒绝收尾并提示补依据或转待确认；不传保持历史兼容行为")
     p.add_argument("--delivery",
                    help="统一交付清单 delivery-manifest.json（delivery_bundle.py 产出）。"
                         "adjudicate 阶段收尾提供则校验清单与磁盘一致；缺失/缺口压结论上限，"
@@ -3362,6 +3451,11 @@ def main(argv=None):
                         "做证据归因校验——引用须能对应到唯一记录 ID 或登记的证据文件："
                         "对应不上报 evidence_unattributed，命中文件内重复身份键报 "
                         "evidence_ambiguous_id（均阻断收尾）")
+    p.add_argument("--require-defect-support", action="store_true",
+                   help="新任务必须传（与 complete --phase adjudicate 同一开关）：确认缺陷须在 "
+                        "defect_support 声明明确规则（原文+来源/适用）或业务必要性（说明+证据）；"
+                        "缺失/空/仅推断/不全一律拦截（rc=1）并保留事实、提示补依据或转待确认；"
+                        "建议与风险不受影响；不传保持历史兼容行为")
 
     args = parser.parse_args(argv)
     try:
@@ -3375,8 +3469,12 @@ def main(argv=None):
             findings = _load_records(args.findings)
             collection_records = (_load_records(args.collection)
                                   if getattr(args, "collection", None) else None)
-            violations = check_adjudications(findings, collection_records=collection_records)
+            require_support = bool(getattr(args, "require_defect_support", False))
+            violations = check_adjudications(
+                findings, collection_records=collection_records,
+                require_defect_support=require_support)
             print(json.dumps({"violations": violations, "count": len(findings),
+                              "require_defect_support": require_support,
                               "ok": not [v for v in violations if not v.get("notice")]},
                              ensure_ascii=False, indent=2))
             return 0 if not [v for v in violations if not v.get("notice")] else 1
@@ -3419,7 +3517,8 @@ def main(argv=None):
                      ui_handoff=getattr(args, "ui_handoff", None),
                      findings=getattr(args, "findings", None),
                      delivery=getattr(args, "delivery", None),
-                     workspace=str(Path(args.state).resolve().parent))
+                     workspace=str(Path(args.state).resolve().parent),
+                     require_defect_support=bool(getattr(args, "require_defect_support", False)))
         elif args.command == "revise":
             revise(state, args.phase,
                    attack_coverage=_read_json_arg(args.attack_coverage),

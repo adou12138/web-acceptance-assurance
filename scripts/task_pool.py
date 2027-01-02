@@ -383,6 +383,65 @@ def summarize_pool(pool, ready_limit=20):
     }
 
 
+def compact_schedule_result(full_result, out_path):
+    """调度精简回传（--compact）：完整结果仅落盘一次，stdout 只回摘要必要信息、路径、
+    推荐顺序、未完成、去重、异常提示及禁行/预算告警；不替代落盘的完整任务池与决策。"""
+    if not isinstance(full_result, dict) or not isinstance(full_result.get("pool"), dict):
+        raise ValueError("--compact 仅配 --schedule --out 使用，需要完整调度结果")
+    schedule = full_result.get("schedule")
+    if not isinstance(schedule, dict):
+        raise ValueError("--compact 仅配 --schedule --out 使用，缺少调度结果")
+    summary = summarize_pool(full_result["pool"])
+    audit = full_result.get("audit") if isinstance(full_result.get("audit"), dict) else None
+    if audit is not None:
+        summary["audit_ok"] = audit.get("ok")
+        summary["audit_problem_count"] = len(audit.get("problems") or [])
+        summary["audit_problem_ids"] = [p.get("task_id") for p in audit.get("problems") or []]
+    enabled = bool(schedule.get("enabled"))
+    warnings = []
+    if not enabled:
+        warnings.append(schedule.get("fallback") or "adaptive_scheduling 未启用：保持原队列顺序")
+    recommended_ids = list(schedule.get("recommended_ids") or []) if enabled else []
+    unfinished_ids = list(schedule.get("unfinished_ids") or []) if enabled else []
+    deduplicated = [{"task_id": row.get("task_id"), "duplicate_of": row.get("duplicate_of"),
+                     "sources": row.get("sources")}
+                    for row in (schedule.get("deduplicated") or [])] if enabled else []
+    forbidden_ids = list(schedule.get("forbidden_ids") or []) if enabled else []
+    budget_limited = bool(enabled and schedule.get("budget_limited"))
+    budget_warning = None
+    if budget_limited:
+        remaining_budget = schedule.get("remaining_budget")
+        if unfinished_ids:
+            message = ("剩余预算 %s 不足，未列入本轮下一步 %d 项（保留待办，未删除）"
+                       % (remaining_budget, len(unfinished_ids)))
+        else:
+            message = "已设置剩余预算 %s，本轮推荐未超出预算" % remaining_budget
+        budget_warning = {"remaining_budget": remaining_budget, "budget_limited": True,
+                          "unfinished_count": len(unfinished_ids), "message": message}
+        if unfinished_ids:
+            warnings.append(message)
+    if forbidden_ids:
+        warnings.append("存在禁行任务（禁止执行）：" + ", ".join(str(x) for x in forbidden_ids))
+    payload = dict(summary)
+    payload.update({
+        "schema": "task-pool-compact/1",
+        "tool_version": TOOL_VERSION,
+        "full_result_path": str(out_path),
+        "schedule_enabled": enabled,
+        "schedule_ordered_ids": list(schedule.get("ordered_ids") or []),
+        "schedule_recommended_ids": recommended_ids,
+        "schedule_recommended_count": len(recommended_ids),
+        "schedule_unfinished_ids": unfinished_ids,
+        "schedule_deduplicated": deduplicated,
+        "schedule_deduplicated_count": len(deduplicated),
+        "schedule_forbidden_ids": forbidden_ids,
+        "schedule_starvation_promoted": list(schedule.get("starvation_promoted") or []),
+        "budget_warning": budget_warning,
+        "warnings": warnings,
+    })
+    return payload
+
+
 def _schedule_value_tier(task):
     """信息价值分层（规则化，不用加权综合分）：有明确线索/缺口者优先。"""
     signals = ("anomaly", "anomaly_signal", "uncertainty", "new_relation", "historical_risk",
@@ -396,10 +455,265 @@ def _schedule_value_tier(task):
     return 1
 
 
-def schedule_tasks(tasks, flags=None, cost_hints=None, deferrals=None, max_defer=3):
-    """计划外调度候选：必测责任 > 业务价值 > 成本/页面复用；高成本重要任务不得饿死。
+_LOSS_LEVELS = {
+    "high": "high", "critical": "high", "severe": "high", "major": "high",
+    "高": "high", "高损失": "high", "重大": "high", "严重": "high", "核心": "high",
+    "medium": "medium", "moderate": "medium", "中": "medium", "中损失": "medium",
+    "中等": "medium", "一般": "medium",
+    "low": "low", "minor": "low", "低": "low", "低损失": "low", "轻微": "low",
+}
+_LOSS_RANK = {"high": 0, "medium": 1, "low": 2}
+
+
+def _loss_level(value):
+    """只承认显式给出的业务损失等级；缺失或无法识别返回 None，不按成本/风险臆造。"""
+    if isinstance(value, dict):
+        for key in ("level", "severity", "business_loss", "loss"):
+            level = _loss_level(value.get(key))
+            if level:
+                return level
+        return None
+    if isinstance(value, str):
+        text = value.strip()
+        return _LOSS_LEVELS.get(text.lower()) or _LOSS_LEVELS.get(text)
+    return None
+
+
+def _schedule_invariants(value):
+    if isinstance(value, dict):
+        items = value.get("candidate_invariants")
+        return [row for row in items if isinstance(row, dict)] if isinstance(items, list) else []
+    if isinstance(value, (list, tuple)):
+        return [row for row in value if isinstance(row, dict)]
+    return []
+
+
+def _sched_norm(value):
+    return " ".join(str(value or "").split())
+
+
+def _schedule_scope(task, followup=None):
+    scope = {}
+    sources = []
+    if isinstance(task.get("fact_context"), dict):
+        sources.append(task["fact_context"])
+    if isinstance(task.get("scope"), dict):
+        sources.append(task["scope"])
+    if isinstance((followup or {}).get("scope"), dict):
+        sources.append(followup["scope"])
+    sources.append(task)
+    for src in sources:
+        for key in ("condition", "role", "version", "environment", "record_id", "object_id"):
+            if _text(src.get(key)):
+                scope[key] = _text(src.get(key))
+    if not scope.get("version") and _text(task.get("application_version")):
+        scope["version"] = _text(task.get("application_version"))
+    return scope
+
+
+def _match_schedule_invariants(task, followup, invariants):
+    """按同对象与显式角色/条件/入口匹配 A1 候选不变量；不跨角色或条件拼接。"""
+    obj = _text(task.get("object")) or _text((followup or {}).get("object"))
+    if not obj or not invariants:
+        return []
+    scope = _schedule_scope(task, followup)
+    matched = []
+    for inv in invariants:
+        iobj = _text(inv.get("object"))
+        iscope = inv.get("scope") if isinstance(inv.get("scope"), dict) else {}
+        if iobj != obj:
+            continue
+        ok = True
+        for key in ("role", "condition"):
+            expected = _text(iscope.get(key)) or _text(inv.get(key))
+            if expected and _text(scope.get(key)) != expected:
+                ok = False
+                break
+        if not ok:
+            continue
+        sentry = _text(task.get("entry")) or _text((followup or {}).get("entry"))
+        entries = {_text(x) for x in (inv.get("entries") or []) if _text(x)}
+        if _text(inv.get("entry")):
+            entries.add(_text(inv.get("entry")))
+        if sentry and entries and sentry not in entries:
+            continue
+        matched.append(inv)
+    return matched
+
+
+def _task_grounding(task, corrections_by_claim, invariants):
+    """从 A1 候选不变量与 A2 自我纠偏/观察线索提取有依据的区分动作与业务损失。"""
+    followup = task.get("followup") if isinstance(task.get("followup"), dict) else {}
+    info = {"distinguishing_action": None, "alternative": None, "step_id": None,
+            "source_kind": None, "source_ref": None, "candidate_invariant_ids": [],
+            "missing_evidence": [], "impact_direction": None,
+            "kept_anomaly_preserved": False, "business_loss": None,
+            "business_loss_source": None, "business_loss_level": None}
+    correction_id = _text(followup.get("correction_id"))
+    claim_id = _text(followup.get("claim_id"))
+    corr = corrections_by_claim.get(claim_id) or corrections_by_claim.get(correction_id)
+    if corr or correction_id:
+        info["source_kind"] = "A2_self_correction"
+        info["source_ref"] = (corr or {}).get("id") or correction_id
+        info["distinguishing_action"] = (_text(followup.get("next_action"))
+                                         or _text((corr or {}).get("next_action")))
+        info["step_id"] = followup.get("next_step_id") or (corr or {}).get("next_step_id")
+        steps = followup.get("next_steps") or (corr or {}).get("next_steps") or []
+        selected = None
+        for step in steps:
+            if isinstance(step, dict) and _text(step.get("step_id")) == _text(info["step_id"]):
+                selected = step
+                break
+        if selected is None and steps and isinstance(steps[0], dict):
+            selected = steps[0]
+        if selected:
+            info["alternative"] = (_text(selected.get("alternative"))
+                                   or "、".join(str(x) for x in (selected.get("distinguishes") or [])))
+        info["candidate_invariant_ids"] = list(dict.fromkeys(
+            _text(x) for x in list(followup.get("candidate_invariant_ids")
+                                   or (corr or {}).get("candidate_invariant_ids") or []) if _text(x)))
+        info["missing_evidence"] = list(followup.get("missing_evidence")
+                                        or (corr or {}).get("missing_evidence") or [])
+        info["impact_direction"] = (corr or {}).get("impact_direction") or followup.get("impact_direction")
+        kept = (corr or {}).get("kept_anomaly") or followup.get("kept_anomaly") or {}
+        info["kept_anomaly_preserved"] = bool(isinstance(kept, dict) and kept.get("preserved") is True)
+        for value, src in (((corr or {}).get("business_loss"), "self_correction.business_loss"),
+                           (followup.get("business_loss"), "followup.business_loss"),
+                           (info["impact_direction"], "impact_direction")):
+            level = _loss_level(value)
+            if level:
+                info["business_loss_level"], info["business_loss_source"] = level, src
+                break
+        if (not info["business_loss_level"] and info["kept_anomaly_preserved"]
+                and isinstance(info["impact_direction"], dict) and info["impact_direction"]):
+            info["business_loss_level"] = "high"
+            info["business_loss_source"] = "A2保留原异常+影响方向（高损失线索）"
+    elif followup and followup.get("executable_readonly") is True:
+        action = _text(followup.get("readonly_check")) or _text(task.get("next_action"))
+        if action:
+            info["source_kind"] = "A2_observation_followup"
+            info["source_ref"] = _text(followup.get("clue_id")) or None
+            info["distinguishing_action"] = action
+            kinds = [str(k) for k in (followup.get("kinds") or []) if _text(k)]
+            info["alternative"] = ("排除观察线索缺项：" + "、".join(kinds)) if kinds else "核对观察线索缺项"
+    matched = _match_schedule_invariants(task, followup, invariants)
+    if matched:
+        inv_ids = [_text(inv.get("id")) for inv in matched if _text(inv.get("id"))]
+        info["candidate_invariant_ids"] = list(dict.fromkeys(info["candidate_invariant_ids"] + inv_ids))
+        if not info["distinguishing_action"] or info["source_kind"] == "A2_observation_followup":
+            first = matched[0]
+            contrast = first.get("minimal_contrast") if isinstance(first.get("minimal_contrast"), dict) else {}
+            action = _text(contrast.get("action")) or _text(first.get("minimal_refuting_action"))
+            if action:
+                info["distinguishing_action"] = action
+                info["alternative"] = (_text(first.get("candidate_invariant"))
+                                       or _text(first.get("relation")) or "候选不变量待验证")
+                info["source_kind"] = "A1_candidate_invariant"
+                info["source_ref"] = _text(first.get("id")) or None
+                info["step_id"] = ("invariant:" + _text(first.get("id"))) if _text(first.get("id")) else "candidate_invariant"
+        if not info["impact_direction"]:
+            for inv in matched:
+                if isinstance(inv.get("impact_direction"), dict) and inv["impact_direction"]:
+                    info["impact_direction"] = dict(inv["impact_direction"])
+                    break
+        missing = list(info["missing_evidence"])
+        for inv in matched:
+            for item in inv.get("missing_evidence") or []:
+                text = _text(item)
+                if text and text not in missing:
+                    missing.append(text)
+        info["missing_evidence"] = missing
+        if not info["business_loss_level"]:
+            for inv in matched:
+                for value in (inv.get("business_loss"), inv.get("impact_direction")):
+                    level = _loss_level(value)
+                    if level:
+                        info["business_loss_level"] = level
+                        info["business_loss_source"] = "A1候选不变量显式损失"
+                        break
+                if info["business_loss_level"]:
+                    break
+    if not info["business_loss_level"]:
+        for value, src in ((task.get("business_loss"), "task.business_loss"),
+                           (task.get("business_impact"), "task.business_impact"),
+                           (task.get("loss"), "task.loss")):
+            level = _loss_level(value)
+            if level:
+                info["business_loss_level"], info["business_loss_source"] = level, src
+                break
+    info["business_loss"] = info["business_loss_level"]
+    return info
+
+
+def _task_schedule_state(task, grounding):
+    auth = task.get("authorization")
+    decision = auth.get("decision") if isinstance(auth, dict) else (auth if isinstance(auth, str) else None)
+    permit = task.get("permit") if isinstance(task.get("permit"), dict) else {}
+    pstate = permit.get("state")
+    if (decision == "denied" or pstate == "denied" or task.get("prohibited") is True
+            or task.get("execution_allowed") is False):
+        return "forbidden"
+    if (pstate == "state_unknown" or task.get("result_unknown") is True
+            or task.get("side_effect_pending") is True):
+        return "not_ready"
+    if task.get("disposition") == "ready":
+        return "ready"
+    followup = task.get("followup") if isinstance(task.get("followup"), dict) else {}
+    if (task.get("disposition") == "review" and followup.get("executable_readonly") is True
+            and _text(followup.get("status")) == "ready_readonly"
+            and task.get("requires_write") is False and grounding.get("distinguishing_action")):
+        return "review_ready"
+    return "not_ready"
+
+
+def _optional_readonly_binding(task, grounding):
+    """严格等价且完全绑定的可选只读探索签名；任一要素缺失或写入属性不明返回 None（不合并）。"""
+    if task.get("source") == "formal" or task.get("disposition") != "ready":
+        return None
+    if task.get("mandatory") is True or task.get("priority") in ("P0", "high", "critical"):
+        return None
+    if task.get("required") is True or task.get("risk") == "high":
+        return None
+    if (task.get("anomaly") is True or task.get("investigating_anomaly") is True
+            or task.get("anomaly_investigation") is True or task.get("needs_business_judgement") is True):
+        return None
+    if grounding.get("source_kind") == "A2_self_correction":
+        return None
+    if task.get("requires_write") is not False:
+        return None
+    op = task.get("operation")
+    if isinstance(op, dict):
+        if op.get("requires_write") is not False:
+            return None
+        action = _text(op.get("action") or op.get("operation") or task.get("action"))
+    else:
+        action = _text(op) or _text(task.get("action"))
+    if task.get("side_effect_pending") is not False:
+        return None
+    if task.get("result_unknown") is True or task.get("write_unknown") is True:
+        return None
+    obj = _text(task.get("object"))
+    entry = _text(task.get("entry")) or (_text(op.get("entry")) if isinstance(op, dict) else "")
+    expected = _text(task.get("expected")) or _text(task.get("oracle"))
+    followup = task.get("followup") if isinstance(task.get("followup"), dict) else None
+    scope = _schedule_scope(task, followup)
+    condition, role, version = scope.get("condition"), scope.get("role"), scope.get("version")
+    env = scope.get("environment")
+    if not all((action, obj, entry, expected, condition, role, version)):
+        return None
+    return (_sched_norm(action), _sched_norm(obj), _sched_norm(entry), _sched_norm(expected),
+            _sched_norm(condition), _sched_norm(role), _sched_norm(version), _sched_norm(env),
+            _sched_norm(scope.get("record_id")), _sched_norm(scope.get("object_id")))
+
+
+def schedule_tasks(tasks, flags=None, cost_hints=None, deferrals=None, max_defer=3,
+                   candidate_invariants=None, self_corrections=None, remaining_budget=None):
+    """计划外调度候选：必测责任 > 高损失线索/防饥饿 > 有依据的区分动作 > 成本/页面复用。
 
     受统一优化开关 `adaptive_scheduling` 控制（默认关闭）：关闭时保持输入顺序并返回回退说明。
+    启用时消费 A1 候选不变量与 A2 自我纠偏/观察线索：把有依据的区分动作、业务损失与剩余
+    预算用于选取下一步；严格等价且完全绑定的可选只读探索只推荐一次；范围缺失或写动作不合并；
+    预算不足列未完成；保留来源与所有任务去向，不修改任务自身 disposition。
     """
     from efficiency_policy import is_enabled
     tasks = _rows(tasks)
@@ -410,66 +724,197 @@ def schedule_tasks(tasks, flags=None, cost_hints=None, deferrals=None, max_defer
                 "starvation_promoted": [], "groups": []}
     cost_hints = cost_hints if isinstance(cost_hints, dict) else {}
     deferrals = deferrals if isinstance(deferrals, dict) else {}
+    invariant_list = _schedule_invariants(candidate_invariants)
+    corrections_by_claim = {}
+    for corr in self_corrections or []:
+        if not isinstance(corr, dict):
+            continue
+        for key in ("claim_id", "id", "correction_id"):
+            ident = _text(corr.get(key))
+            if ident:
+                corrections_by_claim.setdefault(ident, corr)
+    budget = None
+    if remaining_budget is not None:
+        if isinstance(remaining_budget, bool):
+            raise ValueError("remaining_budget 必须为非负整数")
+        budget = max(0, int(remaining_budget))
     risk_rank = {"high": 0, "medium": 1, "low": 2}
     rows = []
     for index, task in enumerate(tasks):
         ident = str(task.get("id") or "")
-        if task.get("disposition") != "ready":
-            rows.append((task, index, False, False, 9))
-            continue
-        mandatory = bool(task.get("mandatory") is True or task.get("priority") in ("P0", "high", "critical")
-                         or task.get("risk") == "high")
-        deferred = deferrals.get(ident, task.get("defer_count", 0))
-        deferred = deferred if isinstance(deferred, int) and not isinstance(deferred, bool) else 0
-        important = mandatory or task.get("risk") in ("high", "medium") or _schedule_value_tier(task) == 0
-        starved = important and deferred >= max(0, int(max_defer))
-        cost = cost_hints.get(ident, task.get("cost", 1))
-        cost_bucket = cost if isinstance(cost, (int, float)) and not isinstance(cost, bool) else 1
-        rows.append((task, index, mandatory, starved, cost_bucket))
+        grounding = _task_grounding(task, corrections_by_claim, invariant_list)
+        state = _task_schedule_state(task, grounding)
+        row = {"task": task, "index": index, "id": ident, "state": state,
+               "mandatory": False, "starved": False, "cost_bucket": 1,
+               "grounding": grounding, "loss_level": grounding.get("business_loss_level"),
+               "signature": None, "tier": None, "duplicate_of": None, "recommendation": None}
+        if state in ("ready", "review_ready"):
+            mandatory = bool(task.get("mandatory") is True or task.get("priority") in ("P0", "high", "critical")
+                             or task.get("risk") == "high")
+            deferred = deferrals.get(ident, task.get("defer_count", 0))
+            deferred = deferred if isinstance(deferred, int) and not isinstance(deferred, bool) else 0
+            important = mandatory or task.get("risk") in ("high", "medium") or _schedule_value_tier(task) == 0
+            starved = important and deferred >= max(0, int(max_defer))
+            cost = cost_hints.get(ident, task.get("cost", 1))
+            cost_bucket = cost if isinstance(cost, (int, float)) and not isinstance(cost, bool) else 1
+            row.update(mandatory=mandatory, starved=starved, cost_bucket=cost_bucket)
+            if mandatory:
+                row["tier"] = 0
+            elif grounding.get("business_loss_level") == "high":
+                row["tier"] = 1
+            elif starved:
+                row["tier"] = 2
+            elif grounding.get("distinguishing_action"):
+                row["tier"] = 3
+            else:
+                row["tier"] = 4 + _schedule_value_tier(task)
+            if state == "ready":
+                row["signature"] = _optional_readonly_binding(task, grounding)
+        rows.append(row)
 
-    ready_rows = [r for r in rows if r[0].get("disposition") == "ready"]
-    blocked_rows = [r for r in rows if r[0].get("disposition") != "ready"]
+    ready_rows = [r for r in rows if r["state"] in ("ready", "review_ready")]
+    blocked_rows = [r for r in rows if r["state"] not in ("ready", "review_ready")]
 
-    def tier_of(row):
-        task, _, mandatory, starved, _cost_bucket = row
-        if mandatory:
-            return 0
-        if starved:
-            return 1
-        return 2 + _schedule_value_tier(task)
+    def sort_key(row):
+        risk = risk_rank.get(str(row["task"].get("risk") or "medium"), 1)
+        loss = _LOSS_RANK.get(row.get("loss_level"), 3)
+        return (row["tier"], risk, loss, row["cost_bucket"], row["index"])
 
-    ordered = sorted(ready_rows, key=lambda row: (
-        tier_of(row),
-        risk_rank.get(str(row[0].get("risk") or "medium"), 1),
-        row[4],
-        row[1],
-    ))
+    ordered = sorted(ready_rows, key=sort_key)
     # 同层、同风险、同成本档内按页面/对象聚合，减少重复导航；不跨层、不合并独立任务。
-    buckets, groups, seen = {}, [], {}
+    buckets, groups, group_rows, group_by_key = {}, [], {}, {}
     for row in ordered:
-        task = row[0]
-        base = (tier_of(row), risk_rank.get(str(task.get("risk") or "medium"), 1), row[4])
+        task = row["task"]
+        base = (row["tier"], risk_rank.get(str(task.get("risk") or "medium"), 1), row["cost_bucket"])
         anchor = str(task.get("page") or task.get("object") or task.get("entry") or "")
         key = base + (anchor,)
-        if key not in seen:
-            seen[key] = []
-            groups.append({"tier": base[0], "risk": task.get("risk") or "medium",
-                           "cost_bucket": base[2], "anchor": anchor or None, "ids": seen[key]})
+        if key not in group_rows:
+            group_rows[key] = []
+            group = {"tier": base[0], "risk": task.get("risk") or "medium",
+                     "cost_bucket": base[2], "anchor": anchor or None, "ids": []}
+            groups.append(group)
+            group_by_key[key] = group
             buckets.setdefault(base, []).append(key)
-        seen[key].append(str(task.get("id") or ""))
-    final = [ident for base in sorted(buckets) for key in buckets[base] for ident in seen[key]]
-    not_ready_ids = [str(r[0].get("id") or "") for r in blocked_rows]
+        group_rows[key].append(row)
+        group_by_key[key]["ids"].append(row["id"])
+    ordered_grouped = [row for base in sorted(buckets) for key in buckets[base] for row in group_rows[key]]
+
+    # 严格等价且完全绑定的可选只读探索：同一签名只推荐一次，其余保留来源与去向。
+    primary_by_sig, deduplicated = {}, []
+    for row in ordered_grouped:
+        sig = row.get("signature")
+        if not sig:
+            continue
+        if sig in primary_by_sig:
+            primary = primary_by_sig[sig]
+            row["duplicate_of"] = primary["id"]
+            row["recommendation"] = "duplicate_suppressed"
+            deduplicated.append({
+                "task_id": row["id"], "duplicate_of": primary["id"],
+                "task_ids": [primary["id"], row["id"]],
+                "sources": [primary["task"].get("source"), row["task"].get("source")],
+                "source": row["task"].get("source"),
+                "reason": "严格等价且完全绑定的可选只读探索，仅推荐一次",
+                "preserved_destination": {"id": row["id"],
+                                          "disposition": row["task"].get("disposition"),
+                                          "duplicate_of": primary["id"]},
+            })
+        else:
+            primary_by_sig[sig] = row
+
+    recommended, unfinished, remaining = [], [], budget
+    for row in ordered_grouped:
+        if row.get("duplicate_of"):
+            continue
+        if remaining is None or remaining > 0:
+            row["recommendation"] = "recommend"
+            recommended.append(row)
+            if remaining is not None:
+                remaining -= 1
+        else:
+            row["recommendation"] = "budget_unfinished"
+            unfinished.append(row)
+
+    rec_ids = [row["id"] for row in recommended]
+    unfinished_ids = [row["id"] for row in unfinished]
+    duplicate_ids = [row["id"] for row in ordered_grouped if row.get("duplicate_of")]
+    not_ready_ids = [row["id"] for row in blocked_rows]
+    forbidden_ids = [row["id"] for row in blocked_rows if row["state"] == "forbidden"]
+    final = rec_ids + unfinished_ids + duplicate_ids + not_ready_ids
+
+    tiers = []
+    for row in ordered_grouped:
+        task, g = row["task"], row["grounding"]
+        reason = ("必测责任" if row["mandatory"] else
+                  "高损失线索优先（A1/A2 有依据）" if row["tier"] == 1 else
+                  "长期延后重要任务提权" if row["starved"] else
+                  "有依据的区分动作优先" if row["tier"] == 3 and g.get("distinguishing_action") else
+                  "价值分层+成本/复用排序")
+        item = {"id": row["id"], "tier": row["tier"], "mandatory": row["mandatory"],
+                "starvation_promoted": row["starved"], "reason": reason,
+                "recommendation": row.get("recommendation")}
+        if row.get("duplicate_of"):
+            item["duplicate_of"] = row["duplicate_of"]
+        if g.get("business_loss_level"):
+            item["business_loss"] = g.get("business_loss_level")
+            item["business_loss_source"] = g.get("business_loss_source")
+        if g.get("distinguishing_action"):
+            item["grounding_source"] = g.get("source_kind")
+            if g.get("source_ref"):
+                item["grounding_ref"] = g.get("source_ref")
+            if g.get("step_id"):
+                item["step_id"] = g.get("step_id")
+        tiers.append(item)
+
+    grounded_actions = []
+    for row in ordered_grouped:
+        g = row["grounding"]
+        if not (g.get("distinguishing_action") or g.get("business_loss_level")):
+            continue
+        entry = {"task_id": row["id"], "source": row["task"].get("source")}
+        entry.update({k: g.get(k) for k in (
+            "source_kind", "source_ref", "step_id", "distinguishing_action", "alternative",
+            "candidate_invariant_ids", "missing_evidence", "business_loss",
+            "business_loss_source", "impact_direction") if g.get(k) not in (None, "", [], {})})
+        grounded_actions.append(entry)
+
+    decisions = []
+    for row in rows:
+        rec = row.get("recommendation") or ("forbidden" if row["state"] == "forbidden" else "not_ready")
+        item = {"task_id": row["id"], "source": row["task"].get("source"),
+                "disposition": row["task"].get("disposition"),
+                "recommendation": rec, "scheduled": rec == "recommend"}
+        if row.get("duplicate_of"):
+            item["duplicate_of"] = row["duplicate_of"]
+            item["reason"] = "严格等价且完全绑定的可选只读探索，仅推荐一次"
+        elif rec == "budget_unfinished":
+            item["reason"] = "剩余预算不足，未列入本轮下一步（保留待办）"
+        elif rec == "forbidden":
+            item["reason"] = "禁行（明确禁止）"
+        elif rec == "not_ready":
+            item["reason"] = "未就绪/审批/阻塞/状态未知，不列入下一步推荐"
+        decisions.append(item)
+
     result = {
         "schema": "task-schedule/1", "tool_version": TOOL_VERSION, "enabled": True,
-        "ordered_ids": final + not_ready_ids,
-        "tiers": [{"id": str(r[0].get("id") or ""), "tier": tier_of(r),
-                   "mandatory": r[2], "starvation_promoted": r[3],
-                   "reason": ("必测责任" if r[2] else "长期延后重要任务提权" if r[3]
-                              else "价值分层+成本/复用排序")} for r in ordered],
-        "starvation_promoted": [str(r[0].get("id") or "") for r in ordered if r[3]],
+        "ordered_ids": final,
+        "recommended_ids": rec_ids, "recommended_count": len(rec_ids),
+        "unfinished": [{"task_id": row["id"], "source": row["task"].get("source"),
+                        "reason": "剩余预算不足，未列入本轮下一步（保留待办）"} for row in unfinished],
+        "unfinished_ids": unfinished_ids,
+        "deduplicated": deduplicated, "suppressed_duplicate_ids": duplicate_ids,
+        "grounded_actions": grounded_actions,
+        "forbidden_ids": forbidden_ids,
+        "remaining_budget": budget, "budget_limited": budget is not None,
+        "decisions": decisions,
+        "tiers": tiers,
+        "starvation_promoted": [row["id"] for row in ordered_grouped if row["starved"]],
         "not_ready_ids": not_ready_ids,
         "groups": groups,
-        "note": "必测责任不因成本被跳过；长期延后的重要任务提权；同层同成本档内按页面/对象聚合但保留独立任务身份。",
+        "note": ("必测责任不因成本被跳过；长期延后的重要任务提权；高损失或有依据的区分动作优先；"
+                 "严格等价且完全绑定的可选只读探索只推荐一次（重复项保留来源与去向）；"
+                 "范围缺失/写动作/禁行不合并；预算不足列未完成；同层同成本档内按页面/对象聚合但"
+                 "保留独立任务身份与独立结果，不裁剪、不因成本取消必测。"),
     }
     return result
 
@@ -919,7 +1364,7 @@ def normalize_candidate(row, index=0, source="lead"):
         raise ValueError(f"候选 {ident} 阻塞必须写明恢复条件")
     if disposition == "merged" and not str(row.get("merged_into") or "").strip():
         raise ValueError(f"候选 {ident} 合并去向必须给出等价任务 id")
-    return {"id": ident, "source": source, "title": str(row.get("title") or row.get("action") or ident),
+    item = {"id": ident, "source": source, "title": str(row.get("title") or row.get("action") or ident),
             "operation": str(row.get("operation") or row.get("action") or row.get("title") or ident),
             "object": row.get("object"), "entry": row.get("entry"), "precondition": row.get("precondition"),
             "expected": row.get("expected") or row.get("oracle"), "priority": row.get("priority", "normal"),
@@ -929,6 +1374,13 @@ def normalize_candidate(row, index=0, source="lead"):
             "reason": reason, "merged_into": row.get("merged_into"),
             "recovery": row.get("recovery") or row.get("blocked_reason"),
             "basis": row.get("basis") or row.get("source") or "候选输入"}
+    # 调度只消费显式给出的范围/只读/损失信号；缺失时不臆造，也不参与等价合并。
+    for key in ("condition", "role", "version", "application_version", "environment",
+                "record_id", "object_id", "scope", "fact_context", "side_effect_pending",
+                "mandatory", "risk", "required", "prohibited", "business_loss"):
+        if key in row:
+            item[key] = row[key]
+    return item
 
 
 def build_task_pool(formal_cases=None, exploration_report=None, candidates=None, authorizations=None,
@@ -1032,7 +1484,8 @@ def build_task_pool(formal_cases=None, exploration_report=None, candidates=None,
         for key in ('risk', 'requires_write', 'side_effect_pending', 'page_known', 'new_entry', 'result_unknown',
                     'needs_business_judgement', 'anomaly', 'investigating_anomaly', 'anomaly_investigation', 'required',
                     'project', 'environment', 'application_version', 'version', 'object_type',
-                    'action', 'initial_state', 'fact_context'):
+                    'action', 'initial_state', 'fact_context', 'condition', 'role', 'scope',
+                    'record_id', 'object_id', 'business_loss'):
             if key in original:
                 task[key] = original[key]
         if task['source'] == 'exploration':
@@ -1121,16 +1574,59 @@ def _followup_fingerprint(payload):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
+def _correction_clue_id(claim_id, scope):
+    raw = "self_correction|" + str(claim_id or "") + "|" + json.dumps(
+        scope or {}, ensure_ascii=False, sort_keys=True)
+    return "FOLLOWUP-" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+
+
+def _select_correction_step(steps, completed, prior=None):
+    candidates = []
+    for step in steps or []:
+        if not isinstance(step, dict) or not _text(step.get("action")):
+            continue
+        sid = _text(step.get("step_id"))
+        if sid and sid in (completed or set()):
+            continue
+        candidates.append(step)
+    if isinstance(prior, dict):
+        prior_completed = {str(x) for x in (prior.get("completed_step_ids") or [])}
+        candidates = [s for s in candidates
+                      if not (_text(s.get("step_id")) and _text(s.get("step_id")) in prior_completed)]
+    prior_id = _text(prior.get("next_step_id")) if isinstance(prior, dict) else ""
+    if prior and len(candidates) > 1:
+        alt = next((s for s in candidates if _text(s.get("step_id")) != prior_id), None)
+        if alt is not None:
+            return alt, True, prior_id
+    if candidates:
+        chosen = candidates[0]
+        return chosen, bool(prior and prior_id and _text(chosen.get("step_id")) != prior_id), prior_id
+    return None, False, prior_id
+
+
+def _correction_evidence(corr):
+    claim_ev = list((corr.get("kept_anomaly") or {}).get("evidence") or [])
+    control_ev = []
+    for row in corr.get("counterexamples") or []:
+        if isinstance(row, dict):
+            for ref in row.get("evidence") or []:
+                text = str(ref).strip()
+                if text and text not in control_ev:
+                    control_ev.append(text)
+    return claim_ev, control_ev
+
+
 def resume_pool(cases, report, candidates, auth, workspace, context, observations, rules,
                 live_attempts=None, previous_followups=None, environment_facts=None,
-                environment_context=None, now_ms=None):
+                environment_context=None, now_ms=None, candidate_invariants=None):
     """只派生业务待办。每次从当前设计、事件链和观察重算，不签发授权。
 
     live_attempts 仅在调用方能证明对应尝试仍由存活进程持有写锁时传入；未传时
     未收尾尝试一律按 result_unknown 处理（禁止重放），不得按日志时间猜测存活。
     """
     import execution_ledger as ledger
-    from observation_review import review
+    from observation_review import (review, extract_observations_from_records,
+                                    reconcile_claims, abnormal_controls_for_claim)
     if 'execution_status' in cases:
         raise ValueError('续测不能用手填状态替代事件链')
     summary = ledger.summarize(workspace, cases, context)
@@ -1286,6 +1782,134 @@ def resume_pool(cases, report, candidates, auth, workspace, context, observation
         pool['tasks'].append(task)
     if set(rules)-seen:
         raise ValueError('判据存在未绑定观察')
+    self_obs = extract_observations_from_records(observations or [])
+    corrections, excluded_controls = reconcile_claims(self_obs, candidate_invariants)
+    for corr in corrections:
+        clue_id = _correction_clue_id(corr.get("claim_id"), corr.get("claim_scope"))
+        scope = corr.get("claim_scope") or {}
+        related_ids = {str(corr.get("claim_id") or "")} | {
+            str(x) for x in (corr.get("control_ids") or [])}
+        related_obs = [o for o in self_obs if _text(o.get("id")) in related_ids]
+        policy = auth if isinstance(auth, dict) else {}
+        ctx = context if isinstance(context, dict) else {}
+        env = scope.get("environment") or policy.get("environment") or ctx.get("environment")
+        role = scope.get("role") or policy.get("role")
+        if not role:
+            roles = ctx.get("role_scope") or ctx.get("roles")
+            if isinstance(roles, list) and roles:
+                role = roles[0]
+        next_action_default = _text(corr.get("next_action"))
+        operation = {"object": scope.get("object") or corr.get("claim_id") or "原异常对象",
+                     "action": next_action_default, "requires_write": False,
+                     "environment": env, "role": role}
+        auth_decision = classify_authorization(operation, policy)
+        budget_exhausted = (any(o.get("budget_exhausted") is True for o in related_obs)
+                            or bool(ctx.get("budget_exhausted")))
+        side_pending = any(o.get("side_effect_pending") is True for o in related_obs)
+        result_unknown = side_pending or any(o.get("result_unknown") is True for o in related_obs)
+        write_unknown = any(o.get("write_unknown") is True
+                            or str(o.get("write_state") or "").lower() == "unknown"
+                            for o in related_obs)
+        if auth_decision.get("decision") != "allowed":
+            clue_status, block_reason = "approval_required", auth_decision.get("reason")
+        elif side_pending or result_unknown or write_unknown:
+            clue_status, block_reason = "blocked", "存在结果未知/未核副作用/写属性未知：先核实状态，不重复执行"
+        elif budget_exhausted:
+            clue_status, block_reason = "blocked", "预算耗尽：保留纠偏线索与下一步，不继续执行"
+        else:
+            clue_status, block_reason = "ready_readonly", None
+        claim_ev, control_ev = _correction_evidence(corr)
+        fp_payload = {"claim_id": corr.get("claim_id"), "scope": scope,
+                      "control_ids": corr.get("control_ids"),
+                      "counterexample_refs": corr.get("counterexample_refs"),
+                      "completed_steps_skipped": corr.get("completed_steps_skipped"),
+                      "next_step_ids": [s.get("step_id") for s in corr.get("next_steps") or []
+                                        if isinstance(s, dict)],
+                      "narrowed_scope_text": corr.get("narrowed_scope_text")}
+        fingerprint = _followup_fingerprint(fp_payload)
+        completed_ids = list(corr.get("completed_steps_skipped") or [])
+        step, _adjusted, _prior_id = _select_correction_step(
+            corr.get("next_steps") or [], set(completed_ids))
+        next_action = step["action"] if step else next_action_default
+        clue = {
+            "clue_id": clue_id, "object": scope.get("object"),
+            "object_id": scope.get("object_id") or scope.get("object"),
+            "record_id": scope.get("record_id"), "version": scope.get("version"),
+            "observation_id": corr.get("claim_id"),
+            "observation_ids": [corr.get("claim_id")] + list(corr.get("control_ids") or []),
+            "kinds": ["self_correction_scope_narrowed"] + (
+                ["candidate_invariant_unverified"] if corr.get("candidate_invariant_ids") else []),
+            "missing_sides": [],
+            "readonly_check": next_action,
+            "next_action": next_action,
+            "next_step_id": _text(step.get("step_id")) if step else None,
+            "next_steps": list(corr.get("next_steps") or []),
+            "completed_step_ids": completed_ids,
+            "direction_adjusted": False,
+            "correction_id": corr.get("id"), "claim_id": corr.get("claim_id"),
+            "scope": dict(scope), "control_ids": list(corr.get("control_ids") or []),
+            "counterexample_refs": list(corr.get("counterexample_refs") or []),
+            "scope_narrowed": corr.get("narrowed_scope"),
+            "narrowed_scope_text": corr.get("narrowed_scope_text"),
+            "kept_anomaly": corr.get("kept_anomaly"),
+            "candidate_invariant_ids": list(corr.get("candidate_invariant_ids") or []),
+            "missing_evidence": list(corr.get("missing_evidence") or []),
+            "impact_direction": corr.get("impact_direction"),
+            "requires_write": False, "auto_pass": False,
+            "requires_human_adjudication": True,
+            "authorization": auth_decision, "status": clue_status,
+            "executable_readonly": clue_status == "ready_readonly",
+            "blocked_reason": block_reason, "evidence_fingerprint": fingerprint,
+            "initial_evidence": claim_ev, "new_evidence": control_ev,
+            "evidence_history": [], "updated": False,
+        }
+        if clue_id in followup_by_id:
+            existing = followup_by_id[clue_id]
+            if existing.get("evidence_fingerprint") == fingerprint:
+                existing["observation_ids"].append(corr.get("claim_id"))
+                existing["updated"] = False
+                existing["deduplicated_in_call"] = True
+            else:
+                existing["evidence_history"].append({
+                    "fingerprint": existing.get("evidence_fingerprint"),
+                    "evidence": existing.get("new_evidence") or existing.get("initial_evidence")})
+                existing["new_evidence"] = control_ev or existing.get("new_evidence")
+                existing["evidence_fingerprint"] = fingerprint
+                existing["updated"] = True
+                step2, adj2, prev2 = _select_correction_step(
+                    clue["next_steps"], set(clue["completed_step_ids"]), prior=existing)
+                if step2:
+                    existing["next_action"] = step2["action"]
+                    existing["next_step_id"] = _text(step2.get("step_id"))
+                    existing["direction_adjusted"] = bool(adj2)
+                    existing["previous_next_step_id"] = prev2 or None
+                existing["next_steps"] = clue["next_steps"]
+                existing["completed_step_ids"] = clue["completed_step_ids"]
+                existing["status"] = clue_status
+                existing["executable_readonly"] = clue_status == "ready_readonly"
+                existing["blocked_reason"] = block_reason
+                existing["authorization"] = auth_decision
+            continue
+        followup_by_id[clue_id] = clue
+        followup_order.append(clue_id)
+        task = dict(id="correction:" + str(corr.get("claim_id")), source="observation",
+                    disposition="review",
+                    reason=["self_correction_scope_narrowed", "保留原异常并区分替代解释",
+                            "正常对照不否定原异常"],
+                    evidence=corr.get("counterexample_refs") or claim_ev,
+                    object=scope.get("object"), entry=scope.get("entry"),
+                    operation=next_action,
+                    expected="收窄范围内保留原异常并完成区分替代解释的下一步；不代表产品通过",
+                    authorization=auth_decision, requires_write=False,
+                    side_effect_pending=side_pending,
+                    next_action=next_action, followup=clue,
+                    scope_narrowed=corr.get("narrowed_scope"),
+                    kept_anomaly=corr.get("kept_anomaly"))
+        task["permit"] = classify_permit(task)
+        pool["tasks"].append(task)
+    if corrections or excluded_controls:
+        pool["self_corrections"] = corrections
+        pool["excluded_counterexamples"] = excluded_controls
     previous_list = previous_followups if isinstance(previous_followups, list) else []
     resolved_followups, not_reobserved = [], []
     for prior in previous_list:
@@ -1301,9 +1925,34 @@ def resume_pool(cases, report, candidates, auth, workspace, context, observation
                 current["evidence_history"].append({
                     "fingerprint": prior.get("evidence_fingerprint"),
                     "evidence": prior.get("new_evidence") or prior.get("initial_evidence")})
+                if current.get("correction_id"):
+                    step, adjusted, prev_step = _select_correction_step(
+                        current.get("next_steps") or [],
+                        set(current.get("completed_step_ids") or []), prior=prior)
+                    if step:
+                        current["previous_next_step_id"] = prev_step or prior.get("next_step_id")
+                        current["next_action"] = step["action"]
+                        current["next_step_id"] = _text(step.get("step_id"))
+                        current["direction_adjusted"] = bool(
+                            adjusted or (prev_step and prev_step != _text(step.get("step_id"))))
             elif prior.get('evidence_fingerprint') == current['evidence_fingerprint']:
                 current["updated"] = False
                 current["deduplicated_from_previous"] = True
+            continue
+        if prior.get("correction_id"):
+            abnormal = abnormal_controls_for_claim(self_obs, prior.get("claim_id"), prior.get("scope"))
+            if abnormal:
+                resolved_followups.append({
+                    "clue_id": cid, "status": "resolved", "object": prior.get("object"),
+                    "record_id": prior.get("record_id"), "version": prior.get("version"),
+                    "previous_evidence": prior.get("new_evidence") or prior.get("initial_evidence"),
+                    "counter_evidence": abnormal[0].get("evidence"),
+                    "control_id": abnormal[0].get("control_id"),
+                    "reason": "新证据显示同范围对照不再正常，原反例不成立；原异常仍保留待核实，不代表产品通过",
+                })
+            else:
+                not_reobserved.append({**prior, "status": "not_reobserved_open",
+                                       "reason": "本轮未重观察或重观察仍有缺项，原线索保持未解决"})
             continue
         def _same_scope(clean, prior):
             """只有同对象标识/记录/版本的新观察才允许关闭旧线索；缺绑定或错对象保持未解决。"""
@@ -1514,15 +2163,21 @@ def main(argv=None):
     ap.add_argument("--audit", action="store_true", help="对任务池跑闭环不变量检查（越权/重排/重放/阻塞冒充）")
     ap.add_argument("--summary", action="store_true", help="只输出供模型消费的决策摘要（完整结果仍可用原模式获取）")
     ap.add_argument("--schedule", action="store_true", help="按必测责任/业务价值/成本分层给出调度顺序（启用 adaptive_scheduling）")
+    ap.add_argument("--compact", action="store_true",
+                    help="仅配 --schedule --out：完整结果落盘一次，stdout 只回摘要、路径、推荐顺序、未完成、去重与禁行/预算告警")
     ap.add_argument("--feature-flags", dest="feature_flags", help="feature_flags JSON 字符串或文件")
     ap.add_argument("--cost-hints", dest="cost_hints", help="成本提示 JSON：{任务id: 数值}")
     ap.add_argument("--deferrals", help="延后计数 JSON：{任务id: 次数}")
+    ap.add_argument("--remaining-budget", dest="remaining_budget", type=int,
+                    help="本轮剩余下一步预算（推荐条数）；不足时未推荐任务列入 unfinished，不删除待办")
     ap.add_argument("--batch-plan", action="store_true", help="输出确定性只读步骤的批量计划（启用 deterministic_batch）")
     ap.add_argument("--batch-size", type=int, default=5, help="批量计划最多包含的步骤数")
     ap.add_argument('--ledger')
     ap.add_argument('--context')
     ap.add_argument('--collection')
     ap.add_argument('--rules')
+    ap.add_argument('--invariants',
+                    help="A1 candidate_invariants/relations 输出或数组（续测时用于全称结论纠偏下一步）")
     ap.add_argument('--env-facts', dest='env_facts',
                     help="环境事实库 JSON 路径（剩余任务预检：过期/冲突/缺证据/跨项目不自动采纳）")
     ap.add_argument('--env-context', dest='env_context',
@@ -1531,6 +2186,11 @@ def main(argv=None):
                     help="固定模拟时钟毫秒（环境事实过期判断测试用）")
     ap.add_argument("--out")
     args = ap.parse_args(argv)
+    if args.compact:
+        if args.summary:
+            ap.error("--compact 不能与 --summary 同时使用")
+        if not args.schedule or not args.out or args.check_only:
+            ap.error("--compact 仅配 --schedule --out 使用")
     try:
         from exploration_state import summarize
         exp = _load(args.exploration, {})
@@ -1548,6 +2208,8 @@ def main(argv=None):
             return 0
         inputs = (_load(args.cases), exp, cand, _load(args.authorizations))
         env_context = _load(args.env_context, None) if args.env_context else None
+        invariants_input = _load(args.invariants) if args.invariants else None
+        ctx_loaded = _load(args.context, None) if args.context else None
         if args.ledger or args.context or args.collection or args.rules:
             if not (args.cases and args.context and args.ledger):
                 ap.error('续测需同时提供 cases、context 和 ledger')
@@ -1555,9 +2217,9 @@ def main(argv=None):
             if args.collection:
                 with Path(args.collection).open(encoding='utf-8-sig') as stream:
                     observations = [json.loads(line) for line in stream if line.strip()]
-            res = resume_pool(*inputs, args.ledger, _load(args.context), observations, _load(args.rules, {}),
+            res = resume_pool(*inputs, args.ledger, ctx_loaded, observations, _load(args.rules, {}),
                               environment_facts=args.env_facts, environment_context=env_context,
-                              now_ms=args.now_ms)
+                              now_ms=args.now_ms, candidate_invariants=invariants_input)
         else:
             res = build_task_pool(*inputs, environment_facts=args.env_facts,
                                   environment_context=env_context, now_ms=args.now_ms)
@@ -1576,8 +2238,18 @@ def main(argv=None):
         if args.audit:
             extra["audit"] = audit_tasks(pool_obj.get("tasks"))
         if args.schedule:
-            extra["schedule"] = schedule_tasks(pool_obj.get("tasks"), mode_flags,
-                                               _load(args.cost_hints, None), _load(args.deferrals, None))
+            remaining_budget = args.remaining_budget
+            if remaining_budget is None and isinstance(ctx_loaded, dict):
+                ctx_budget = ctx_loaded.get("remaining_budget")
+                if isinstance(ctx_budget, int) and not isinstance(ctx_budget, bool):
+                    remaining_budget = ctx_budget
+                elif ctx_loaded.get("budget_exhausted") is True:
+                    remaining_budget = 0
+            extra["schedule"] = schedule_tasks(
+                pool_obj.get("tasks"), mode_flags, _load(args.cost_hints, None), _load(args.deferrals, None),
+                candidate_invariants=invariants_input,
+                self_corrections=pool_obj.get("self_corrections") if isinstance(pool_obj, dict) else None,
+                remaining_budget=remaining_budget)
             if isinstance(pool_obj, dict) and isinstance(pool_obj.get("tasks"), list):
                 pool_obj["tasks"] = order_tasks_by_schedule(pool_obj["tasks"], extra["schedule"])
         if args.batch_plan:
@@ -1597,6 +2269,11 @@ def main(argv=None):
             if "schedule" in extra:
                 summary["schedule_ordered_ids"] = extra["schedule"].get("ordered_ids")
                 summary["schedule_starvation_promoted"] = extra["schedule"].get("starvation_promoted")
+                if extra["schedule"].get("enabled"):
+                    summary["schedule_recommended_ids"] = extra["schedule"].get("recommended_ids")
+                    summary["schedule_recommended_count"] = extra["schedule"].get("recommended_count")
+                    summary["schedule_unfinished_ids"] = extra["schedule"].get("unfinished_ids")
+                    summary["schedule_deduplicated_count"] = len(extra["schedule"].get("deduplicated") or [])
             if "batch_plan" in extra:
                 summary["batch_plan_ids"] = extra["batch_plan"].get("step_ids")
                 summary["batch_plan_enabled"] = extra["batch_plan"].get("enabled")
@@ -1610,7 +2287,10 @@ def main(argv=None):
     if args.out:
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(text, encoding="utf-8")
-    print(text)
+    if args.compact:
+        print(json.dumps(compact_schedule_result(res, args.out), ensure_ascii=False, indent=2))
+    else:
+        print(text)
     return 0
 
 

@@ -246,6 +246,8 @@ python scripts/observation_bridge.py <观察.json> --target-url <同源URL> --ap
 
 `scripts/browser_observer.js` 为返回API的IIFE；Node中可`require`后调用纯逻辑`evaluateFacts(facts, options)`；真实浏览器内调用`collect(options)`。测试见 `tests/test_browser_observer.js`。平台支持文件脚本时读取该文件为表达式，再对返回API调用collect；具体传参以当次浏览器工具schema为准。不支持直接把API函数对象作为JSON结果，必须调用collect后返回可序列化结果。平台仅运行脚本文本而不调用返回API时，结果不是一次采集。
 
+可选局部现场观察接口：同一文件另提供`snapshotLocalField(options)`（只读显式局部范围快照：选择控件布尔/计数、可见规则提示文本、显式读回区域字段；不读输入值/密码/控件原文，不点击、不注入业务逻辑）与`observeLocalField(options)`（按`before`/`after`/`settledAfter`稳定快照、同对象标识与宿主显式声明/实测复跑计数输出`local-field-observations/1`的`fieldObservations`；缺失、不稳定、对象不一致或复跑计数不完整保留`uncertainty`待核实）。默认`collect(options)`未传这些选项时不改变输出与开销。触发方式与`observation_to_lead.py --observer`消费示例见`phase-workflow.md`“现场字段信号（S3）”段落。
+
 options可含`expectedOrigin`（精确http/https origin，不能含路径、查询或凭据）、`collectPerformance`（严格布尔）、`maxElements`（1..20000，默认5000）。同源不保证同页面，必须由专家继续核对实际目标路径、状态和角色；URL输出移除查询/片段及凭据，不能据净化路径判断业务实体一致。平台拒绝读取路径时停止该通道，说明阻塞，不换路径或内联复制绕过拒绝。
 
 输出`status`为`observed/incomplete/blocked`，不是PASS。扫描截断为incomplete，错origin为blocked；`findings`均为candidate且needsReview，`confirmedBugs`为空。有限规则涉及横溢出、文本裁切（含祖先容器裁切、后代持文本的常见结构）、图片已完成但零自然宽、交互控件缺可辨名称、控件中心点被其他元素接收、object-fit为fill且比例明显失真的图片、占位链接，以及文档未声明`width=device-width`的viewport元信息。裁切在多层嵌套时只报最内层，`viaDescendant`标明由后代文本触发；`ellipsis`、遮挡与viewport类候选附`needsReviewReason`提示可能合法或误报；viewport检查只按文档声明判断，不代表真机缩放后的实际观感。合法省略、滚动容器、透明浮层和故意隐藏仍可能产生误报。索引仅对应本次事实数组次序，非稳定选择器；回到实时快照或实际页面定位。

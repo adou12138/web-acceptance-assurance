@@ -1,6 +1,6 @@
 {
   "name": "web-acceptance-assurance",
-  "version": "2.13.5",
+  "version": "2.13.6",
   "description": "砺衡测试：Web 验收保障专家（自主测试、证据裁决、三阶段流程）",
   "expertType": "agent",
   "agentName": "web-acceptance-assurance",

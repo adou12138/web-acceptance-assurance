@@ -195,6 +195,60 @@ python scripts/phase_gate.py amend phase-state.json --phase plan --by tester \
 
 **收尾消费**：`complete execute --collection <records.jsonl>` 把上述禁令接入执行阶段收尾——有违规即拒绝收尾（修正后再交）。三态口径：提供且合规记 `provided`；文件为空（0 条记录）记 `empty`，与 `not_provided` 同样在裁决终检压「待核实」并留痕（空清单不构成"已校验通过"）；收尾未提供记 `not_provided`，保留受限交付能力。旧批次状态文件无该字段时按原契约披露，不拒绝。
 
+**现场字段信号（S3，可选字段，不要求无关用例填写）**：采集时若现场观察到两类通用信号，可把事实块放进 `observed.field_observations`（`observation_to_lead.py --field-observation '<JSON>'` 已支持，只落事实与 lead，不做判定）：
+
+- `{"kind": "selection", "object_id", "operation", "before", "after", 可选 "settled_after" / "restored_after_wait" / "clear_trigger" / "expected_clear" / "rerun": {"observed": true, "extra_clicks": N}}`：操作前后同对象选择丢失与可核实复跑开销。正常延迟（等待后恢复）与合法清空（显式清空/切换对象）只记关闭理由；只声明丢失未实测复跑开销记待补证；实测到额外操作才带 `impact_observed=true` 进体验建议。
+- `{"kind": "rule_hint", "object_id", "hint_text", "hint_source", "expected_fields", 可选 "rule" / "expected" / "readback": {"source", "independent", "scope", "value" 或 "fields", "missing_fields", "evidence"}}`：规则提示与现场读回不全。复用规则-读回裁决的缺口与反证动作；仅有提示或读回不全只记待补证风险（附下一步），不自动报缺陷；完整一致读回关闭。
+
+追查与交付：`python scripts/field_signals.py apply --collection <collection.jsonl> --findings <findings.jsonl>` 从采集字段提取/去重观察并生成带 `signal_ref` 的裁决条目（已关闭信号不生成）；`field_signals.py extract` 查看观察与关闭理由，`field_signals.py check` 核对去向。`check-adjudication --collection` 与正式交付总装会核对每条开放信号是否有去向，未进入裁决交付按 `field_signal_unaddressed` 阻断，仅有提示/推测的待补证信号被直接写成 `product_defect` 按 `field_signal_not_confirmed_defect` 阻断。
+
+**现场采集补接（S3b，可选局部观察接口，默认 `collect()` 保持原轻量输出不变）**：`scripts/browser_observer.js` 另有 `snapshotLocalField(options)` 与 `observeLocalField(options)`（只读显式局部范围，不点击、不注入事件/业务逻辑，不读取输入值/密码/选项或控件原文）；观察器输出 `schema=local-field-observations/1` 的 `fieldObservations`，由 `observation_to_lead.py --observer <observer-field.json>`（或 `convert(..., observer_result=...)`）实际消费，之后仍走上面的 `field_signals.py apply` → `check-adjudication --collection` → 正式交付，不另造流程。宿主可复制触发方式（Playwright Python；仅在本地/已授权的明确范围执行）：
+
+```python
+from pathlib import Path
+import json
+from playwright.sync_api import sync_playwright
+
+OBSERVER_JS = Path("scripts/browser_observer.js").read_text(encoding="utf-8")
+def observer_call(page, method, args):
+    js = "(async (a) => { const api = " + OBSERVER_JS + "; return await api." + method + "(a); })"
+    return page.evaluate(js, args)
+
+with sync_playwright() as p:
+    browser = p.chromium.launch(headless=True)
+    page = browser.new_page()
+    page.goto("http://127.0.0.1:8000/local-page")          # 本地/已授权页面
+    scope = {"selector": "#scope", "objectId": "LIST-A"}    # 明确局部选择器 + 对象标识（可选 objectAttribute，默认 data-object-id）
+    before = observer_call(page, "snapshotLocalField", {"kind": "selection", "scope": scope})
+    page.locator("#run").click()                             # 宿主真实操作；观察器不点击
+    after = observer_call(page, "snapshotLocalField", {"kind": "selection", "scope": scope, "waitForStable": False})
+    settled = observer_call(page, "snapshotLocalField", {"kind": "selection", "scope": scope, "quietMs": 220, "timeoutMs": 1200})
+    observed = observer_call(page, "observeLocalField", {
+        "kind": "selection", "scope": scope, "operation": "执行汇总",
+        "before": before, "after": after, "settledAfter": settled,
+        "rerun": {"observed": False},   # 仅实际复跑并计数后传 {"observed": True, "extra_clicks": N}
+        # 仅规则/需求明确该操作就是清空时显式声明 clearTrigger/expectedClear，不凭按钮文案猜意图
+    })
+    # 规则提示与现场读回（同页 DOM 读回固定 independent=false，不自动关闭；期望字段来自规则/需求原文）
+    rule_observed = observer_call(page, "observeLocalField", {
+        "kind": "rule_hint", "objectId": "BILL-A",
+        "hint": {"selector": ".rule-tip", "source": "页面规则提示条"},
+        "expectedFields": ["优惠金额", "剩余额度"],
+        "readback": {"selector": "#bill", "source": "同页结算摘要只读"},
+    })
+    Path("02-execute/observer-field.json").write_text(
+        json.dumps(observed, ensure_ascii=False, indent=2), encoding="utf-8")
+    browser.close()
+```
+
+```powershell
+python scripts/observation_to_lead.py --collect <runtime-collect.json> --observer 02-execute/observer-field.json `
+  --action-id A1 --tc-ref TC-1 --page-url <同页URL> --evidence 02-execute/evidence/observer-a1.json `
+  --class background-noise --out-obs 02-execute/obs-a1.jsonl
+```
+
+缺失作用域、快照不稳定/对象标识不一致或复跑计数不完整时，观察器在采集块写入 `uncertainty` 而不把缺失当 0，`field_signals.py` 保留为待补证风险并给出下一步；正常延迟（立即读数丢失、稳定读数恢复）、显式声明的合法清空、完整一致但非独立读回等分别按 S3 既有口径关闭或待补证，不自动报缺陷。
+
 **漏交的补正入口**：采集缺口属 downgrade 档（B1 起允许受限交付、结论上限压「待核实」），而 `complete` 只能调一次——漏交必须能用 `revise execute --collection <records.jsonl>` 补登，否则补正无门。**`--collection` 补正必须带 `--note` 写明依据（B3）**：该入口无需人工放行即可解除采集缺口，note 连同 `{auto: true, basis}` 写进 history 留痕供人核对——**不防有意伪造**，gated 下防线是停会话/新开会话这两个人工控制点，autonomous 路径按脚本实际约束留痕；不占用 `approval`（后者只记人工放行）。补正走与 `complete` 同一套 `scan-collection` 校验（脏记录照拒、空文件照记 `empty`），只解除「采集未校验」这一档缺口，不改变 attack/exploration 各自算出的上限。交接包的 `pending_inputs` 会点名该缺口并给出补正命令（`remedy` 文案与 `check-verdict` 输出的 `limitations[].remedy` 同源，单一注册表 `REASON_POLICY` 承担）。裁决语义口径（`phase-verdict-check/2`）：`verdict_allowed` 仅由 block 档决定（阶段未完成/未批范围变更/交接未消费）；缺证据类缺口（attack/exploration/采集/假设/回归）允许出具结论但上限压「待核实」，`blocking_reasons` 与 `limitations[]`（code/message/remedy/needs_human）分账呈现；模型路由差异与未声明仅进 `warnings`，不压上限。
 
 ## 4. 阶段三纪律：只依据实际观察裁决
@@ -204,7 +258,7 @@ python scripts/phase_gate.py amend phase-state.json --phase plan --by tester \
 
 **高风险候选先过独立复核再 accepted**：复核者只接收需求判据、观察证据与复现步骤，不接收根因叙述作为事实；检查项与记录口径见 `finding-triage.md`「高风险候选的独立复核」，复核结果写入既有 `finding-reviews`，不另建评审真相库。
 
-`python scripts/phase_gate.py check-adjudication <findings.json>` 机械拒绝：
+`python scripts/phase_gate.py check-adjudication <findings.json> --require-defect-support` 机械拒绝（新任务必须带 `--require-defect-support`，`complete --phase adjudicate --findings <findings.json> --require-defect-support` 复用同一开关；不传保持历史兼容）：
 
 | 违规码 | 触发条件 | 为什么 |
 |---|---|---|
@@ -214,8 +268,13 @@ python scripts/phase_gate.py amend phase-state.json --phase plan --by tester \
 | `script_completed_behavior` | `page_behavior_completed_by_script=true` | **禁止用脚本补全或伪造缺失的页面行为**——页面没做的事不能替它做完再报成功 |
 | `defect_grade_too_low` | 产品缺陷用 E2/E3 证据 | 模拟/静态扫描只能记"待核实" |
 | `defect_not_observed` | 产品缺陷 `page_observed != true` | 页面实际没呈现，就不能判成页面缺陷 |
+| `defect_support_missing` | 带 `--require-defect-support` 时确认缺陷未声明 `defect_support` | 预期缺明确规则或可验证业务必要性依据；保留事实并提示补依据或转待确认 |
+| `defect_support_incomplete` | `defect_support` 为空或规则/业务必要性依据不全 | 支撑不完整不得按确认缺陷交付；保留事实并提示补依据或转待确认 |
+| `defect_support_inference_only` | 支撑声明为仅推断（`kind=inference`/`inference_only=true`） | 推断不可判缺陷；转待确认，建议与风险不受影响 |
 | `evidence_unattributed` | 提供 `--collection` 时，引用对应不上任何记录身份键或登记证据文件（全路径/文件名） | 无落点的引用是错账，台账会带走不属于自己的证据 |
 | `evidence_ambiguous_id` | 提供 `--collection` 时，引用命中文件内重复的身份键 | 歧义引用无法唯一回链；不得靠同名登记文件回退放行 |
+| `field_signal_unaddressed` | 提供 `--collection` 时，现场字段提取的开放信号没有 `signal_ref`/条目引用 | 高价值现场信号不得在交付静默消失 |
+| `field_signal_not_confirmed_defect` | 待补证信号（仅提示/推测/读回不全）被直接写成 `product_defect` | 未证实前不得自动报缺陷 |
 
 **诚实性规则（裁决阶段必读，直接写进裁决记录与报告）**：
 

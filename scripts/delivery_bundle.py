@@ -36,6 +36,8 @@ from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import adjudication_semantics as sem  # noqa: E402
+import field_signals as _FIELD_SIGNALS  # noqa: E402
+import observation_review as _OBSERVATION_REVIEW  # noqa: E402
 
 MANIFEST_SCHEMA = "delivery-manifest/1"
 STANDALONE_HTML = "最终交付.html"
@@ -783,6 +785,16 @@ def render_standalone_html(workspace, final_dir, manifest, title=None, notes=Non
                  f' · 环境故障 {len(env_faults)} 类</p>')
     parts.append("</div>")
 
+    corrected_items = [f for f in findings or [] if isinstance(f, dict) and sem.self_correction(f)]
+    if corrected_items:
+        parts.append("<h2>结论纠偏（反例校正）</h2>")
+        for item in corrected_items:
+            fid = item.get("id") or "未编号"
+            info = sem.self_correction(item)
+            cid = f"（{_esc(info.get('id'))}）" if info.get("id") else ""
+            parts.append(f'<p class="warn"><b>{_esc(fid)}</b>{cid}：'
+                         f'{_esc(sem.self_correction_text(item))}</p>')
+
     # 二、为什么是这个结论：直接搬既有原因，不自造解释。
     reasons = [r.get("text") for r in (headline.get("limitation_reasons") or []) if r.get("text")]
     checks = [c for c in (headline.get("required_checks") or [])
@@ -823,9 +835,16 @@ def render_standalone_html(workspace, final_dir, manifest, title=None, notes=Non
         if item.get("evidence_grade"):
             tags.append(str(item["evidence_grade"]))
         disp = sem.disposition(item)
+        support_blocked = (item.get("classification") == "product_defect"
+                           and sem.defect_support_blocks_confirmation(item))
         if disp == "unconfirmed_defect":
-            tags.append("未达 E1 确认条件（待核实）")
+            tags.append("确认依据不足（待确认）" if support_blocked
+                        else "未达 E1 确认条件（待核实）")
         parts.append('<div class="tags">' + "".join(f"<span>{_esc(t)}</span>" for t in tags) + "</div>")
+        if support_blocked:
+            parts.append(f'<p class="warn"><b>待确认原因：</b>'
+                         f'{_esc(sem.support_reason(item))}；事实观察与证据按原文保留，'
+                         '不按确认缺陷计数。</p>')
         symptom = str(item.get("symptom") or "").strip()
         actual = str(item.get("actual") or "").strip()
         if symptom and actual:
@@ -1147,6 +1166,15 @@ def _check_rendered_html(path, rows, findings):
         if fid and html.escape(fid) not in text:
             problems.append(f"报告缺少裁决条目：{fid}")
             break
+        sc_info = sem.self_correction(finding)
+        if sc_info:
+            if "结论纠偏" not in text:
+                problems.append(f"报告缺少结论纠偏提示：{fid}")
+                break
+            sc_key = sc_info.get("narrowed_scope_text") or sc_info.get("next_action") or ""
+            if sc_key and html.escape(str(sc_key)) not in text:
+                problems.append(f"报告结论纠偏缺少收窄范围/下一步：{fid}")
+                break
         if not sem.is_confirmed_defect(finding):
             continue  # 非确认缺陷条目在报告中只列摘要/建议，不渲染缺陷四要素证据引用
         for ref in finding.get("evidence_refs") or []:
@@ -1219,6 +1247,28 @@ def render_html(workspace, final_dir, title=None, subject=None, notes=None, rend
         selection_block = selection
     else:
         blocking, notices = validate_findings(findings)
+        # S3（LH-GOAL-REVIEW）：现场采集字段提取的开放信号必须有裁决去向才能签发；
+        # 否则高价值信号在交付静默消失。旧报告保全逻辑不变，这里只追加阻断项。
+        collection_entry = next((e for e in by_role.get("collection", [])
+                                 if e.get("status") == "ok" and e.get("path")), None)
+        if collection_entry:
+            collection_records = None
+            try:
+                collection_records = _load_finding_records(collection_entry["path"])
+                blocking = list(blocking) + _FIELD_SIGNALS.audit_violations(
+                    collection_records, findings)
+            except (OSError, ValueError) as exc:
+                blocking = list(blocking) + [{
+                    "index": -1, "code": "field_signal_extract_failed",
+                    "message": f"现场字段信号提取失败，无法确认信号去向：{exc}"}]
+            if collection_records is not None:
+                try:
+                    blocking = list(blocking) + _OBSERVATION_REVIEW.audit_findings(
+                        findings, collection_records=collection_records)
+                except Exception as exc:  # noqa: BLE001 - 纠偏审计失败必须阻断
+                    blocking = list(blocking) + [{
+                        "index": -1, "code": "self_correction_audit_failed",
+                        "message": f"全称结论纠偏审计失败，无法确认结论适用范围：{exc}"}]
         selection_block = dict(selection)
         selection_block["blocking_violations"] = blocking
         selection_block["notices"] = notices
@@ -1660,6 +1710,15 @@ def build(workspace, out_dir=None, title=None, subject=None, notes=None, rendere
             adjudication_summary["findings_sha256"] = _sha256_file(selected_findings_path)
         except (OSError, ValueError):
             adjudication_summary = None
+    field_signals_summary = None
+    collection_item = next((e for e in entries if e.get("role") == "collection"
+                            and e.get("status") == "ok" and e.get("path")), None)
+    if collection_item:
+        try:
+            field_signals_summary = _FIELD_SIGNALS.summary(_FIELD_SIGNALS.extract_field_signals(
+                _load_finding_records(collection_item["path"])))
+        except (OSError, ValueError) as exc:
+            field_signals_summary = {"schema": _FIELD_SIGNALS.SCHEMA, "error": str(exc)}
     manifest = {
         "schema": MANIFEST_SCHEMA,
         "workspace": str(root),
@@ -1673,6 +1732,7 @@ def build(workspace, out_dir=None, title=None, subject=None, notes=None, rendere
         "delivery_gaps": delivery_gaps,
         "html_report": html,
         "adjudication_summary": adjudication_summary,
+        "field_signals": field_signals_summary,
         "csv_index": str(csv_path),
     }
     standalone = render_standalone_html(root, final, manifest, title=title, notes=notes)

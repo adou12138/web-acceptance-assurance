@@ -89,8 +89,11 @@ S2 把位置、状态、可见差异、任务影响线索及证据引用记在�
 8. **大号资格按实测字号复核**：把 12px 文本标成 `text_large` 就能拿 3:1 的宽松阈值蒙过去，所以 `kind` 只是自报，工具会用实测 `font_size_px`/`font_weight` 复算资格，不符则回落 4.5:1 并在备注写明；未给字号时按声明计但备注"未核实"。字重同样要归一（`700`/`"700"`/`"bold"` 等价），否则 19px 粗体会被当 400 判失败，属假失败。
 
 ```bash
-python scripts/ui_metrics.py --input ui-measurements.json --emit-csv ui-metrics.csv --enforce
+python scripts/ui_metrics.py --input ui-measurements.json --emit-csv ui-metrics.csv \
+  --emit-findings wcag-findings.jsonl --enforce
 ```
+
+对比度结果可直接经 `--emit-findings wcag-findings.jsonl` 转入现有建议分账（`classification=not_a_defect`，不自动升缺陷）：fail 有证据→体验建议，缺背景/不可判/缺证据→风险待补证，例外/误报/纯偏好不升建议或缺陷，同位置同量值重复测量合并；条目带标准编号、位置、量值、业务影响、建议、优先级与复测方法，合入 `03-adjudicate/findings.jsonl` 后随正式 `complete` 总装为可见 HTML。
 
 测量文件每条：`{id, page, element, kind, background_source, foreground, background, font_size_px, font_weight, target_width_px, target_height_px, spacing_clear, equivalent_control, inline_in_text, ua_controlled, essential, before_clipped, after_clipped, viewport_width_px, scroll_width_px, two_d_layout_exempt, evidence[]}`；`kind ∈ text_normal/text_large/ui_component/focus_indicator/target/text_spacing_override/reflow`。失败项无证据会被降级为待取证，不进缺陷账。目标记录中 `equivalent_control` 为 `false` 或结构化对象；`null`/缺失表示未知；`essential`、`equivalent_control` 页面取数自动给 `null`（需人工确认），`ui_measure.js` 不再把不可判定项默认成 `false`。`ui_measure.js` 对原生未改尺寸控件判定 `ua_controlled=true`，仅 `display:inline` 才算行内例外；`ui_metrics.py` 输出 `measured.exception_states`（met/not_met/unknown）、`wcag_22_aa_pass` 与 `wcag_25_aaa_pass` 分开标注 AA/AAA。真实浏览器测试见 `tests/test_ui_measure_browser.py`。
 

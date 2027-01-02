@@ -36,15 +36,20 @@
 - 失败项必须附证据路径，否则降级 pending_evidence —— 没证据的"失败"不能进缺陷账。
 - 每条失败须人工裁定 human_ruling：confirmed / exception / false_positive / pending。
   误报率（false_positive / 已裁定）进报告首屏。工具判 fail 只是**候选**，不是缺陷。
+- `--emit-findings` 仅把对比度结果转为现有裁决/建议分账条目：fail→体验建议
+  （classification 恒为 not_a_defect，不自动升缺陷），缺背景/不可判/缺证据→风险，
+  例外/误报/纯偏好不升建议或缺陷；同位置同量值重复测量合并并累计证据。
 
 用法：
     python scripts/ui_metrics.py --input measurements.json
     python scripts/ui_metrics.py --input measurements.json --emit-json out.json --emit-csv out.csv
+    python scripts/ui_metrics.py --input measurements.json --emit-findings wcag-findings.jsonl
     python scripts/ui_metrics.py --input measurements.json --rulings rulings.json --enforce
 """
 
 import argparse
 import csv
+import hashlib
 import json
 import re
 import sys
@@ -89,6 +94,7 @@ LEGACY_KINDS = {"text_spacing": (
 # 背景来源枚举：只有 solid 能直接算对比度
 BACKGROUND_SOURCES = ("solid", "image", "gradient", "unknown")
 RULINGS = ("confirmed", "exception", "false_positive", "pending")
+PREFERENCE_MARKERS = {"preference", "pure_preference", "纯偏好", "偏好"}
 
 # 结果状态全集（counts 恒显这些键）。必须覆盖 _single() 与 _apply_rulings() 会写出的
 # 每一个 status，否则该状态在计数为 0 时从 counts 里消失——人工裁定误报后
@@ -213,10 +219,17 @@ def _evidence(record):
 
 def _result(record, status, standard, measured, threshold, note="", ruling="pending",
             manual=False):
-    return {"id": record.get("id"), "page": record.get("page"), "element": record.get("element"),
-            "kind": record.get("kind"), "status": status, "standard": standard,
-            "measured": measured, "threshold": threshold, "note": note,
-            "evidence": _evidence(record), "ruling": ruling, "manual_review": manual}
+    item = {"id": record.get("id"), "page": record.get("page"),
+            "element": record.get("element"), "kind": record.get("kind"),
+            "status": status, "standard": standard, "measured": measured,
+            "threshold": threshold, "note": note, "evidence": _evidence(record),
+            "ruling": ruling, "manual_review": manual}
+    if record.get("preference_only") is True:
+        item["preference_only"] = True
+    marker = str(record.get("disposition") or record.get("suggestion_kind") or "").strip()
+    if marker:
+        item["disposition"] = marker
+    return item
 
 
 def _background_source(record):
@@ -227,22 +240,28 @@ def _background_source(record):
     return text if text in BACKGROUND_SOURCES else "unknown"
 
 
+def _contrast_standard(kind):
+    if kind in ("ui_component", "focus_indicator"):
+        return "WCAG 2.2 1.4.11 AA（非文本对比度）"
+    return "WCAG 2.2 1.4.3 AA（文本对比度）"
+
+
 def _check_contrast(record, kind):
     source = _background_source(record)
     if source is None:
         # 未声明来源 = 无法分辨传入的背景色是元素真实背景还是取数层的兜底值。
         # 实测过的坑：整页是照片时取数脚本落回 #fff，白字算出 1.0:1，全是假失败。
-        return _result(record, "not_evaluable", "WCAG 2.2 1.4.3 / 1.4.11", None, None,
+        return _result(record, "not_evaluable", _contrast_standard(kind), None, None,
                        "缺 background_source（solid/image/gradient/unknown）："
                        "无法确认背景色是否为实际渲染背景，不得直接算比值")
     if source != "solid":
-        return _result(record, "not_evaluable", "WCAG 2.2 1.4.3 / 1.4.11", None, None,
+        return _result(record, "not_evaluable", _contrast_standard(kind), None, None,
                        f"背景来源为 {source}：须按实际渲染像素或人工判读，"
                        "已转人工视觉通道（manual_review_required）", manual=True)
     try:
         ratio = contrast_ratio(record.get("foreground"), record.get("background"))
     except ColorError as exc:
-        return _result(record, "not_evaluable", "WCAG 2.2 1.4.3 / 1.4.11", None, None,
+        return _result(record, "not_evaluable", _contrast_standard(kind), None, None,
                        str(exc), manual=True)
     # 大号文本资格要按实测字号复核，不能凭 kind 自报：否则把 12px 标成
     # text_large 就能拿 3:1 的宽松阈值蒙过去（声明冒充行为）。
@@ -266,6 +285,8 @@ def _check_contrast(record, kind):
     else:
         threshold, standard = CONTRAST_TEXT_NORMAL, "WCAG 2.2 1.4.3 AA（普通文本）"
     measured = {"ratio": round(ratio, 2),
+                "foreground": record.get("foreground"),
+                "background": record.get("background"),
                 "font_size_px": record.get("font_size_px"),
                 "font_weight": record.get("font_weight"),
                 "background_source": source}
@@ -510,6 +531,230 @@ def evaluate(records, rulings=None):
     }
 
 
+def _contrast_standard_short(standard):
+    text = str(standard or "")
+    match = re.search(r"WCAG\s+2\.2\s+(?:SC\s+)?(1\.4\.\d+)\s*AA", text)
+    if not match:
+        match = re.search(r"(1\.4\.\d+)", text)
+    return f"WCAG 2.2 SC {match.group(1)} AA" if match else "WCAG 2.2 SC 1.4.3 AA"
+
+
+def _contrast_standard_number(standard):
+    match = re.search(r"(1\.4\.\d+)", str(standard or ""))
+    return match.group(1) if match else "1.4.3"
+
+
+def _contrast_dedupe_key(result):
+    measured = result.get("measured") if isinstance(result.get("measured"), dict) else {}
+    ratio = measured.get("ratio")
+    return "|".join((
+        "contrast",
+        _contrast_standard_short(result.get("standard")),
+        str(result.get("page") or "").strip(),
+        str(result.get("element") or "").strip(),
+        str(result.get("kind") or "").strip(),
+        str(measured.get("foreground") or ""),
+        str(measured.get("background") or ""),
+        str(ratio if ratio is not None else ""),
+        "" if ratio is not None else str(result.get("note") or ""),
+    ))
+
+
+def _finding_rank(finding):
+    marker = str(finding.get("disposition") or "").strip().lower()
+    if marker in {"experience_suggestion", "suggestion", "体验建议", "建议"}:
+        return 4
+    if marker in {"risk", "风险"} or finding.get("risk") is True:
+        return 3
+    if finding.get("preference_only") is True or marker in PREFERENCE_MARKERS:
+        return 1
+    return 2
+
+
+def _merge_finding(current, incoming):
+    if _finding_rank(incoming) > _finding_rank(current):
+        merged = dict(incoming)
+    else:
+        merged = dict(current)
+    try:
+        current_count = int(current.get("occurrences") or 1)
+    except (TypeError, ValueError):
+        current_count = 1
+    try:
+        incoming_count = int(incoming.get("occurrences") or 1)
+    except (TypeError, ValueError):
+        incoming_count = 1
+    merged["occurrences"] = current_count + incoming_count
+    for key in ("evidence_refs", "record_ids"):
+        items = list(current.get(key) or [])
+        for value in incoming.get(key) or []:
+            if value not in items:
+                items.append(value)
+        merged[key] = items
+    if isinstance(current.get("measured"), dict) or isinstance(incoming.get("measured"), dict):
+        measured = dict(current.get("measured") or {})
+        measured.update(incoming.get("measured") or {})
+        merged["measured"] = measured
+    return merged
+
+
+def _contrast_finding(result):
+    kind = str(result.get("kind") or "").strip()
+    if kind not in CONTRAST_KINDS:
+        return None
+    status = str(result.get("status") or "").strip()
+    if status == "pass":
+        return None
+    key = _contrast_dedupe_key(result)
+    standard = str(result.get("standard") or _contrast_standard(kind))
+    short = _contrast_standard_short(standard)
+    sc_number = _contrast_standard_number(standard)
+    ident = ("WCAG" + sc_number.replace(".", "") + "-"
+             + hashlib.sha1(key.encode("utf-8")).hexdigest()[:10].upper())
+    measured = result.get("measured") if isinstance(result.get("measured"), dict) else {}
+    evidence = [str(item) for item in (result.get("evidence") or []) if str(item).strip()]
+    page = str(result.get("page") or "").strip()
+    element = str(result.get("element") or "").strip()
+    location = " · ".join(part for part in (page, element) if part)
+    note = str(result.get("note") or "").strip()
+    marker = str(result.get("disposition") or "").strip().lower()
+    preference = result.get("preference_only") is True or marker in PREFERENCE_MARKERS
+    base = {
+        "id": ident,
+        "classification": "not_a_defect",
+        "status": "closed",
+        "title": f"{short} 对比度观察",
+        "location": location,
+        "observation": element,
+        "basis": ["observed_ui", standard],
+        "page_observed": True,
+        "source": "observed",
+        "evidence_refs": evidence,
+        "standard": standard,
+        "metric_status": status,
+        "dedupe_key": key,
+        "measured": measured,
+        "record_ids": [result.get("id")] if result.get("id") else [],
+        "occurrences": 1,
+    }
+    if preference:
+        base.update({
+            "title": f"{short} 纯偏好观察（已排除，不计建议/缺陷）",
+            "preference_only": True,
+            "disposition": "preference",
+            "note": "显式标注纯偏好：不按 WCAG 体验建议或缺陷计。",
+        })
+        return base
+    if status in {"advisory", "false_positive"}:
+        ruling = str(result.get("ruling") or "").strip().lower()
+        if ruling == "exception":
+            reason = "人工裁定属规范例外：不列体验建议、不计缺陷"
+        elif ruling == "false_positive":
+            reason = "人工裁定误报：不列体验建议、不计缺陷"
+        else:
+            reason = "工具未判失败（建议档/例外）：不列体验建议、不计缺陷"
+        base.update({
+            "title": f"{short} 例外/非失败观察（不升建议/缺陷）",
+            "observation": f"{element or '未提供元素'}：{note or reason}",
+            "note": reason,
+        })
+        return base
+    if status == "not_evaluable":
+        reason = note or "无法自动判定对比度"
+        follow_up = ("按实际渲染像素取色或人工视觉复核；补齐可判定测量后重跑 "
+                     "ui_measure.js + ui_metrics.py，未补齐前不得判失败或计缺陷")
+        base.update({
+            "title": f"{short} 对比度不可判定（待人工复核）",
+            "observation": f"{element or '未提供元素'}：{reason}",
+            "disposition": "risk",
+            "risk": True,
+            "impact_observed": False,
+            "impact": "无法确认文字与背景的实际对比度，低对比风险尚未排除（仅潜在风险，尚未证实）",
+            "suggestion": "按实际渲染像素取色或人工视觉复核，并补齐同元素的前景/背景测量",
+            "priority": "P2",
+            "verification_method": f"补齐实际渲染像素或人工判读记录后，复跑 ui_metrics.py 复核 {short}",
+            "manual_review": True,
+            "manual_review_required": True,
+            "follow_up_action": follow_up,
+            "next_action": follow_up,
+        })
+        return base
+    if status not in {"fail", "pending_evidence"}:
+        return None
+    ratio = measured.get("ratio")
+    threshold = result.get("threshold")
+    if isinstance(ratio, (int, float)) and isinstance(threshold, (int, float)):
+        observation = (f"{element or '未提供元素'} 实测对比度 {ratio}:1，阈值 {threshold}:1（{short}）")
+    else:
+        observation = f"{element or '未提供元素'} 对比度未达阈值（{short}）"
+    if measured.get("foreground") or measured.get("background"):
+        observation += (f"；前景 {measured.get('foreground') or '未提供'}，"
+                        f"背景 {measured.get('background') or '未提供'}，"
+                        f"背景来源 {measured.get('background_source') or '未提供'}")
+    if measured.get("font_size_px") is not None:
+        observation += (f"；字号 {measured.get('font_size_px')}px，"
+                        f"字重 {measured.get('font_weight')}")
+    impact = ("未能达到 WCAG AA 最低对比度：低视力、色弱或强光环境下该文本更难辨认，"
+              "影响阅读与信息获取")
+    suggestion = (f"调整文字或背景颜色，使对比度达到 ≥{threshold}:1（{short}）；"
+                  "若属大号文本或规范例外，先按 1.4.3 例外条件人工复核后再决定是否调整")
+    priority = ("P1" if isinstance(ratio, (int, float)) and ratio < CONTRAST_NON_TEXT else "P2")
+    verification = (f"重跑 ui_measure.js 采集同一页面/元素并执行 ui_metrics.py，"
+                    f"确认对比度 ≥{threshold}:1（{short}）")
+    if status == "fail":
+        base.update({
+            "title": f"{short} 对比度不足（{ratio}:1 < {threshold}:1）",
+            "observation": observation,
+            "disposition": "experience_suggestion",
+            "impact": impact,
+            "suggestion": suggestion,
+            "priority": priority,
+            "verification_method": verification,
+        })
+        return base
+    follow_up = "补齐截图或测量文件证据路径后重新运行 ui_metrics.py；补证前仅作风险待核实，不得判缺陷"
+    base.update({
+        "title": f"{short} 对比度不足待取证（{ratio}:1 < {threshold}:1）",
+        "observation": observation + f"；{note or '失败项缺证据，降级待取证'}",
+        "disposition": "risk",
+        "risk": True,
+        "impact_observed": False,
+        "impact": impact + "（当前缺证据，仅作潜在风险）",
+        "suggestion": suggestion,
+        "priority": priority,
+        "verification_method": "先附截图或测量文件证据路径，再复跑 ui_measure.js + ui_metrics.py 核算",
+        "follow_up_action": follow_up,
+        "next_action": follow_up,
+    })
+    return base
+
+
+def contrast_finding_drafts(report):
+    """把 ui_metrics 报告中的对比度结果转为现有裁决/建议分账可消费的条目。
+
+    仅处理对比度检查（WCAG 1.4.3/1.4.11）；pass 不生成条目；fail 生成体验建议
+    （classification 恒为 not_a_defect，不自动升产品缺陷）；缺背景/不可判定与缺证据
+    生成显式待补证风险；人工例外/误报/纯偏好不进入建议或缺陷。相同标准、位置、颜色
+    与比值的重复测量合并为一条并累计 occurrences/证据，避免重复记账。
+    """
+    results = report.get("results") if isinstance(report, dict) else report
+    merged = {}
+    order = []
+    for result in results or []:
+        if not isinstance(result, dict):
+            continue
+        draft = _contrast_finding(result)
+        if not draft:
+            continue
+        key = draft["dedupe_key"]
+        if key in merged:
+            merged[key] = _merge_finding(merged[key], draft)
+        else:
+            merged[key] = draft
+            order.append(key)
+    return [merged[key] for key in order]
+
+
 def _load(path):
     text = Path(path).read_text(encoding="utf-8-sig")
     try:
@@ -571,6 +816,8 @@ def main(argv=None):
     parser.add_argument("--rulings", help="人工裁定表 {记录ID: confirmed/exception/false_positive/pending}")
     parser.add_argument("--emit-json", help="结论输出路径")
     parser.add_argument("--emit-csv", help="CSV 导出路径（UTF-8-sig）")
+    parser.add_argument("--emit-findings",
+                        help="对比度结果转为现有建议分账/裁决条目 JSONL 的输出路径")
     parser.add_argument("--max-fp-rate", type=float, default=0.15,
                         help="允许的工具误报率上限（默认 0.15）")
     parser.add_argument("--enforce", action="store_true",
@@ -588,6 +835,13 @@ def main(argv=None):
                                         encoding="utf-8")
     if args.emit_csv:
         _emit_csv(report, args.emit_csv)
+    if args.emit_findings:
+        findings = contrast_finding_drafts(report)
+        out_path = Path(args.emit_findings)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(
+            "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in findings),
+            encoding="utf-8")
     print(json.dumps(report, ensure_ascii=False, indent=2))
     if args.enforce and verdict == "不通过":
         return 2

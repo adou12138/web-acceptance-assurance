@@ -15,6 +15,21 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import business_knowledge as bk  # noqa: E402
 
+_KB_ENV_KEYS = ("KB_PATH", "QA_KB_HOME")
+_MASKED_KB_ENV = {}
+
+
+def setUpModule():
+    # 仅在本模块测试作用域内屏蔽宿主知识库配置，缺安装/无范围前提不受宿主影响；模块结束恢复外部值
+    for key in _KB_ENV_KEYS:
+        if key in os.environ:
+            _MASKED_KB_ENV[key] = os.environ.pop(key)
+
+
+def tearDownModule():
+    os.environ.update(_MASKED_KB_ENV)
+    _MASKED_KB_ENV.clear()
+
 
 def _rel_item(**kw):
     base = {

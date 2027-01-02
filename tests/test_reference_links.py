@@ -178,8 +178,12 @@ class ReferenceLinkTests(unittest.TestCase):
                       f"README scripts 标题计数需等于磁盘顶层文件数（磁盘 {len(scripts)}）")
         self.assertIn(f"包级 {len(scripts)} 个脚本", readme,
                       "「发现能力工具箱」条目的脚本数需与磁盘一致")
-        self.assertIn(f"的 {len(scripts)} 个脚本不驱动浏览器", readme,
-                      "「能力边界」条目的脚本数需与磁盘一致")
+        self.assertIn(f"根目录 `scripts/` 的 {len(scripts)} 个脚本中，{len(scripts) - 2} 个不驱动浏览器", readme,
+                      "「能力边界」条目的脚本数需与磁盘一致（两个受控只读 UI 例外除外）")
+        self.assertIn("scripts/readonly_ui_workflow.py", readme,
+                      "「能力边界」需显式登记唯一驱动既有 Playwright 的只读 UI 工作流例外")
+        self.assertIn("scripts/ego_browser_channel.py", readme,
+                      "「能力边界」需显式登记 S5 可选 ego-browser 只读通道例外")
         subdirs = sorted(d.name for d in (ROOT / "scripts").iterdir()
                          if d.is_dir() and d.name != "__pycache__")
         for name in subdirs:
